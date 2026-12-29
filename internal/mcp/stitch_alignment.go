@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/stitch"
@@ -23,7 +25,7 @@ type stitchAlignmentStatusArgs struct {
 
 func registerStitchAlignmentTools(srv *mcp.Server, dbc *db.DatabaseConnection) {
 	mcp.AddTool(srv, &mcp.Tool{Name: "request_stitch_alignment", Description: "Queue owned WhisperX caption alignment with an expected project revision."}, requestStitchAlignment(dbc))
-	mcp.AddTool(srv, &mcp.Tool{Name: "get_stitch_alignment_status", Description: "Read an owned Stitch alignment job status and runtime result."}, getStitchAlignmentStatus(dbc))
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_stitch_alignment_status", Description: "Read an owned Stitch alignment job. Returns status, created_at, and updated_at. The job row has no progress column."}, getStitchAlignmentStatus(dbc))
 }
 
 func requestStitchAlignment(dbc *db.DatabaseConnection) func(context.Context, *mcp.CallToolRequest, *stitchAlignmentRequestArgs) (*mcp.CallToolResult, any, error) {
@@ -75,8 +77,30 @@ func getStitchAlignmentStatus(dbc *db.DatabaseConnection) func(context.Context, 
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(j)
+		return jsonResult(stitchAlignmentStatusPayload(j))
 	}
+}
+
+// stitchAlignmentStatusPayload reports status and the row clocks.
+// Progress is omitted because stitch_alignment_jobs has no progress column.
+func stitchAlignmentStatusPayload(j stitch.AlignmentJob) map[string]any {
+	out := map[string]any{
+		"id":            j.ID,
+		"caption_id":    j.CaptionID,
+		"status":        j.Status,
+		"language":      j.Language,
+		"model_version": j.ModelVersion,
+		"alignment_key": j.AlignmentKey,
+		"created_at":    j.CreatedAt.UTC(),
+		"updated_at":    j.UpdatedAt.UTC(),
+	}
+	if len(j.Result) > 0 {
+		out["result"] = json.RawMessage(j.Result)
+	}
+	if j.Error != "" {
+		out["error"] = j.Error
+	}
+	return out
 }
 
 func findAlignmentKey(d stitch.Document, id string) string {

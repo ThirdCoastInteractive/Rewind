@@ -7,6 +7,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -332,6 +333,15 @@ func TestFormatDuration(t *testing.T) {
 	}
 }
 
+func TestFormatDurationPreciseKeepsSubMillisecondTimes(t *testing.T) {
+	if got, want := formatDurationPrecise(33333333*time.Nanosecond), "0.033333333"; got != want {
+		t.Fatalf("precise one-frame duration = %q, want %q", got, want)
+	}
+	if got, want := formatDurationPrecise(2*time.Second), "2.000"; got != want {
+		t.Fatalf("precise whole-second duration = %q, want %q", got, want)
+	}
+}
+
 // =============================================================================
 // Integration tests - require ffmpeg to be installed
 // =============================================================================
@@ -525,6 +535,15 @@ func TestIntegration_ExtractThumbnailShortSourceFallback(t *testing.T) {
 			require.NoError(t, result.Err)
 			require.True(t, thumbnailOutputIsValid(output), "thumbnail is not a valid image")
 		})
+	}
+}
+
+func TestExtractThumbnailMissingFileNamesInput(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.mp4")
+	output := filepath.Join(t.TempDir(), "thumb.jpg")
+	result := ExtractThumbnail(context.Background(), missing, output, &ThumbnailOptions{Offset: time.Second})
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "missing.mp4") {
+		t.Fatalf("err = %v", result.Err)
 	}
 }
 

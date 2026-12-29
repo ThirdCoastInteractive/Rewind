@@ -78,9 +78,23 @@ UPDATE videos SET metadata_refreshed_at = NOW()
 WHERE id IN (
     SELECT v.id FROM videos v
     WHERE v.src IS NOT NULL AND btrim(v.src) <> ''
-      AND (v.metadata_refreshed_at IS NULL
-           OR v.metadata_refreshed_at < NOW() - INTERVAL '7 days')
+      AND v.src ~* '^https?://'
+      AND (
+        v.metadata_refreshed_at IS NULL
+        OR v.metadata_refreshed_at < NOW() - INTERVAL '7 days'
+        OR (
+          v.created_at >= NOW() - INTERVAL '7 days'
+          AND v.src ~* '^https?://(www\.)?kick\.com/livestreams/[^/?#]+/?$'
+          AND v.info->>'rewind_capture_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          AND (v.metadata_refreshed_at IS NULL
+               OR v.metadata_refreshed_at < NOW() - INTERVAL '30 minutes')
+        )
+      )
     ORDER BY
+      CASE WHEN v.created_at >= NOW() - INTERVAL '7 days'
+                 AND v.src ~* '^https?://(www\.)?kick\.com/livestreams/[^/?#]+/?$'
+                 AND v.info->>'rewind_capture_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           THEN 0 ELSE 1 END,
       CASE WHEN EXISTS (
         SELECT 1 FROM watched_channels wc
         WHERE wc.channel_id = v.channel_row_id AND wc.enabled
@@ -90,34 +104,51 @@ WHERE id IN (
     LIMIT $1::int
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, src, archived_by, title, description, uploader, tags, channel_row_id, duration_seconds
+RETURNING id, src, archived_by, title, description, uploader, tags, channel_row_id, duration_seconds, info
 `
 
 type ClaimVideosForMetadataRefreshRow struct {
-	ID              pgtype.UUID `db:"id" json:"ID"`
-	Src             string      `db:"src" json:"Src"`
-	ArchivedBy      pgtype.UUID `db:"archived_by" json:"ArchivedBy"`
-	Title           string      `db:"title" json:"Title"`
-	Description     string      `db:"description" json:"Description"`
-	Uploader        string      `db:"uploader" json:"Uploader"`
-	Tags            []string    `db:"tags" json:"Tags"`
-	ChannelRowID    pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
-	DurationSeconds *int32      `db:"duration_seconds" json:"DurationSeconds"`
+	ID              pgtype.UUID         `db:"id" json:"ID"`
+	Src             string              `db:"src" json:"Src"`
+	ArchivedBy      pgtype.UUID         `db:"archived_by" json:"ArchivedBy"`
+	Title           string              `db:"title" json:"Title"`
+	Description     string              `db:"description" json:"Description"`
+	Uploader        string              `db:"uploader" json:"Uploader"`
+	Tags            []string            `db:"tags" json:"Tags"`
+	ChannelRowID    pgtype.UUID         `db:"channel_row_id" json:"ChannelRowID"`
+	DurationSeconds *int32              `db:"duration_seconds" json:"DurationSeconds"`
+	Info            videoinfo.VideoInfo `db:"info" json:"Info"`
 }
 
 // ClaimVideosForMetadataRefresh atomically claims up to batch_size videos whose
 // metadata is stale (never refreshed, or older than 7 days), marking
-// metadata_refreshed_at so other downloader replicas skip them. Followed-channel
-// videos are claimed first. FOR UPDATE SKIP LOCKED prevents cross-replica
-// double-claims.
+// metadata_refreshed_at so other downloader replicas skip them. Recent legacy
+// Kick captures with a saved broadcast UUID get a bounded 30-minute retry
+// window during their first 7 days. Followed-channel videos are claimed first.
+// Only http(s) sources are claimed. upload://, file://, and stream:// are local.
+// FOR UPDATE SKIP LOCKED prevents cross-replica double-claims.
 //
 //	UPDATE videos SET metadata_refreshed_at = NOW()
 //	WHERE id IN (
 //	    SELECT v.id FROM videos v
 //	    WHERE v.src IS NOT NULL AND btrim(v.src) <> ''
-//	      AND (v.metadata_refreshed_at IS NULL
-//	           OR v.metadata_refreshed_at < NOW() - INTERVAL '7 days')
+//	      AND v.src ~* '^https?://'
+//	      AND (
+//	        v.metadata_refreshed_at IS NULL
+//	        OR v.metadata_refreshed_at < NOW() - INTERVAL '7 days'
+//	        OR (
+//	          v.created_at >= NOW() - INTERVAL '7 days'
+//	          AND v.src ~* '^https?://(www\.)?kick\.com/livestreams/[^/?#]+/?$'
+//	          AND v.info->>'rewind_capture_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+//	          AND (v.metadata_refreshed_at IS NULL
+//	               OR v.metadata_refreshed_at < NOW() - INTERVAL '30 minutes')
+//	        )
+//	      )
 //	    ORDER BY
+//	      CASE WHEN v.created_at >= NOW() - INTERVAL '7 days'
+//	                 AND v.src ~* '^https?://(www\.)?kick\.com/livestreams/[^/?#]+/?$'
+//	                 AND v.info->>'rewind_capture_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+//	           THEN 0 ELSE 1 END,
 //	      CASE WHEN EXISTS (
 //	        SELECT 1 FROM watched_channels wc
 //	        WHERE wc.channel_id = v.channel_row_id AND wc.enabled
@@ -127,7 +158,7 @@ type ClaimVideosForMetadataRefreshRow struct {
 //	    LIMIT $1::int
 //	    FOR UPDATE SKIP LOCKED
 //	)
-//	RETURNING id, src, archived_by, title, description, uploader, tags, channel_row_id, duration_seconds
+//	RETURNING id, src, archived_by, title, description, uploader, tags, channel_row_id, duration_seconds, info
 func (q *Queries) ClaimVideosForMetadataRefresh(ctx context.Context, batchSize int32) ([]*ClaimVideosForMetadataRefreshRow, error) {
 	rows, err := q.db.Query(ctx, claimVideosForMetadataRefresh, batchSize)
 	if err != nil {
@@ -147,6 +178,7 @@ func (q *Queries) ClaimVideosForMetadataRefresh(ctx context.Context, batchSize i
 			&i.Tags,
 			&i.ChannelRowID,
 			&i.DurationSeconds,
+			&i.Info,
 		); err != nil {
 			return nil, err
 		}
@@ -197,20 +229,134 @@ func (q *Queries) ClearVideoAssetErrors(ctx context.Context, id pgtype.UUID) err
 }
 
 const clearVideoFromJobs = `-- name: ClearVideoFromJobs :exec
-UPDATE download_jobs
+WITH cleared_downloads AS (
+    UPDATE download_jobs
+    SET video_id = NULL,
+        updated_at = NOW()
+    WHERE download_jobs.video_id = $1
+    RETURNING id
+)
+UPDATE ingest_jobs
 SET video_id = NULL,
     updated_at = NOW()
-WHERE video_id = $1
+WHERE ingest_jobs.video_id = $1
 `
 
-// ClearVideoFromJobs sets video_id to NULL for all jobs referencing this video.
+// ClearVideoFromJobs sets video_id to NULL for download and ingest jobs
+// referencing this video. ingest_jobs.video_id has no ON DELETE action, so a
+// library delete fails and the UI counts the failure as skipped.
 //
-//	UPDATE download_jobs
+//	WITH cleared_downloads AS (
+//	    UPDATE download_jobs
+//	    SET video_id = NULL,
+//	        updated_at = NOW()
+//	    WHERE download_jobs.video_id = $1
+//	    RETURNING id
+//	)
+//	UPDATE ingest_jobs
 //	SET video_id = NULL,
 //	    updated_at = NOW()
-//	WHERE video_id = $1
+//	WHERE ingest_jobs.video_id = $1
 func (q *Queries) ClearVideoFromJobs(ctx context.Context, videoID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, clearVideoFromJobs, videoID)
+	return err
+}
+
+const closeStaleOpenCaptureVideo = `-- name: CloseStaleOpenCaptureVideo :execrows
+UPDATE videos v
+SET duration_seconds = $1::integer,
+    playable_through = CASE WHEN $1::integer IS NULL
+                            THEN v.playable_through
+                            ELSE $1::integer::double precision END,
+    ingest_open = false,
+    updated_at = NOW()
+WHERE v.id = $2
+  AND v.updated_at = $3
+  AND v.video_path IS NOT DISTINCT FROM $4::text
+  AND v.ingest_open = true
+  AND NOT EXISTS (
+    SELECT 1 FROM download_jobs dj
+    WHERE dj.video_id = v.id AND dj.status = 'processing'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM ingest_jobs ij JOIN download_jobs dj ON dj.id = ij.download_job_id
+    WHERE dj.video_id = v.id AND ij.status IN ('queued', 'processing')
+      AND COALESCE(ij.asset_scope, '') = ''
+  )
+`
+
+type CloseStaleOpenCaptureVideoParams struct {
+	DurationSeconds   *int32             `db:"duration_seconds" json:"DurationSeconds"`
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	ExpectedUpdatedAt pgtype.Timestamptz `db:"expected_updated_at" json:"ExpectedUpdatedAt"`
+	ExpectedVideoPath *string            `db:"expected_video_path" json:"ExpectedVideoPath"`
+}
+
+// CloseStaleOpenCaptureVideo closes only the row version that was probed and
+// rechecks download ownership to avoid racing a new capture owner.
+//
+//	UPDATE videos v
+//	SET duration_seconds = $1::integer,
+//	    playable_through = CASE WHEN $1::integer IS NULL
+//	                            THEN v.playable_through
+//	                            ELSE $1::integer::double precision END,
+//	    ingest_open = false,
+//	    updated_at = NOW()
+//	WHERE v.id = $2
+//	  AND v.updated_at = $3
+//	  AND v.video_path IS NOT DISTINCT FROM $4::text
+//	  AND v.ingest_open = true
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM download_jobs dj
+//	    WHERE dj.video_id = v.id AND dj.status = 'processing'
+//	  )
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM ingest_jobs ij JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	    WHERE dj.video_id = v.id AND ij.status IN ('queued', 'processing')
+//	      AND COALESCE(ij.asset_scope, '') = ''
+//	  )
+func (q *Queries) CloseStaleOpenCaptureVideo(ctx context.Context, arg *CloseStaleOpenCaptureVideoParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeStaleOpenCaptureVideo,
+		arg.DurationSeconds,
+		arg.ID,
+		arg.ExpectedUpdatedAt,
+		arg.ExpectedVideoPath,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const closeVideoIngest = `-- name: CloseVideoIngest :exec
+UPDATE videos
+SET duration_seconds = $1::integer,
+    playable_through = CASE WHEN $1::integer IS NULL
+                            THEN playable_through
+                            ELSE $1::integer::double precision END,
+    ingest_open = false,
+    updated_at = NOW()
+WHERE id = $2
+`
+
+type CloseVideoIngestParams struct {
+	DurationSeconds *int32      `db:"duration_seconds" json:"DurationSeconds"`
+	ID              pgtype.UUID `db:"id" json:"ID"`
+}
+
+// CloseVideoIngest stores the finished length and closes the download.
+// A NULL duration closes a failed/unknown capture without inventing a length.
+//
+//	UPDATE videos
+//	SET duration_seconds = $1::integer,
+//	    playable_through = CASE WHEN $1::integer IS NULL
+//	                            THEN playable_through
+//	                            ELSE $1::integer::double precision END,
+//	    ingest_open = false,
+//	    updated_at = NOW()
+//	WHERE id = $2
+func (q *Queries) CloseVideoIngest(ctx context.Context, arg *CloseVideoIngestParams) error {
+	_, err := q.db.Exec(ctx, closeVideoIngest, arg.DurationSeconds, arg.ID)
 	return err
 }
 
@@ -301,8 +447,64 @@ func (q *Queries) FilterExistingVideoIDs(ctx context.Context, ids []pgtype.UUID)
 	return items, nil
 }
 
+const getEpisodeReadyRetryCursor = `-- name: GetEpisodeReadyRetryCursor :one
+SELECT retry_after_id FROM episode_ready_settings WHERE singleton
+`
+
+// GetEpisodeReadyRetryCursor returns the bounded sweep cursor.
+//
+//	SELECT retry_after_id FROM episode_ready_settings WHERE singleton
+func (q *Queries) GetEpisodeReadyRetryCursor(ctx context.Context) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getEpisodeReadyRetryCursor)
+	var retry_after_id pgtype.UUID
+	err := row.Scan(&retry_after_id)
+	return retry_after_id, err
+}
+
+const getEpisodeReadySource = `-- name: GetEpisodeReadySource :one
+SELECT id, title, uploader, duration_seconds, src, video_path, ingest_open,
+       episode_ready_eligible_at
+FROM videos
+WHERE id = $1 AND deleted_at IS NULL
+FOR UPDATE
+`
+
+type GetEpisodeReadySourceRow struct {
+	ID                     pgtype.UUID        `db:"id" json:"ID"`
+	Title                  string             `db:"title" json:"Title"`
+	Uploader               string             `db:"uploader" json:"Uploader"`
+	DurationSeconds        *int32             `db:"duration_seconds" json:"DurationSeconds"`
+	Src                    string             `db:"src" json:"Src"`
+	VideoPath              *string            `db:"video_path" json:"VideoPath"`
+	IngestOpen             bool               `db:"ingest_open" json:"IngestOpen"`
+	EpisodeReadyEligibleAt pgtype.Timestamptz `db:"episode_ready_eligible_at" json:"EpisodeReadyEligibleAt"`
+}
+
+// GetEpisodeReadySource returns the archive lifecycle and public payload fields.
+//
+//	SELECT id, title, uploader, duration_seconds, src, video_path, ingest_open,
+//	       episode_ready_eligible_at
+//	FROM videos
+//	WHERE id = $1 AND deleted_at IS NULL
+//	FOR UPDATE
+func (q *Queries) GetEpisodeReadySource(ctx context.Context, id pgtype.UUID) (*GetEpisodeReadySourceRow, error) {
+	row := q.db.QueryRow(ctx, getEpisodeReadySource, id)
+	var i GetEpisodeReadySourceRow
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Uploader,
+		&i.DurationSeconds,
+		&i.Src,
+		&i.VideoPath,
+		&i.IngestOpen,
+		&i.EpisodeReadyEligibleAt,
+	)
+	return &i, err
+}
+
 const getVideoByIDAndTenant = `-- name: GetVideoByIDAndTenant :one
-SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 FROM videos
 WHERE id = $1
   AND tenant_id = $2
@@ -315,7 +517,7 @@ type GetVideoByIDAndTenantParams struct {
 
 // GetVideoByIDAndTenant returns a video by id scoped to one tenant.
 //
-//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 //	FROM videos
 //	WHERE id = $1
 //	  AND tenant_id = $2
@@ -364,7 +566,75 @@ func (q *Queries) GetVideoByIDAndTenant(ctx context.Context, arg *GetVideoByIDAn
 		&i.TranscriptVersion,
 		&i.CommentCount,
 		&i.TenantID,
+		&i.Availability,
+		&i.AvailabilityAt,
+		&i.TranscriptCoverage,
+		&i.Protected,
+		&i.ShowCreatorID,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.AutomationHold,
+		&i.PlayableThrough,
+		&i.IngestOpen,
+		&i.EpisodeReadyEligibleAt,
+		&i.CommentLexemes,
+		&i.StoragePurgeClaimedAt,
 	)
+	return &i, err
+}
+
+const getVideoPreviewMetadata = `-- name: GetVideoPreviewMetadata :one
+SELECT id, video_path, duration_seconds
+FROM videos
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+type GetVideoPreviewMetadataRow struct {
+	ID              pgtype.UUID `db:"id" json:"ID"`
+	VideoPath       *string     `db:"video_path" json:"VideoPath"`
+	DurationSeconds *int32      `db:"duration_seconds" json:"DurationSeconds"`
+}
+
+// GetVideoPreviewMetadata returns only the video fields needed to authorize
+// and resolve a cached face preview. Keep the tenant-scoped variant separate
+// so request authorization never needs to fetch large info/comments columns.
+//
+//	SELECT id, video_path, duration_seconds
+//	FROM videos
+//	WHERE id = $1 AND deleted_at IS NULL
+func (q *Queries) GetVideoPreviewMetadata(ctx context.Context, id pgtype.UUID) (*GetVideoPreviewMetadataRow, error) {
+	row := q.db.QueryRow(ctx, getVideoPreviewMetadata, id)
+	var i GetVideoPreviewMetadataRow
+	err := row.Scan(&i.ID, &i.VideoPath, &i.DurationSeconds)
+	return &i, err
+}
+
+const getVideoPreviewMetadataByTenant = `-- name: GetVideoPreviewMetadataByTenant :one
+SELECT id, video_path, duration_seconds
+FROM videos
+WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+`
+
+type GetVideoPreviewMetadataByTenantParams struct {
+	ID       pgtype.UUID `db:"id" json:"ID"`
+	TenantID pgtype.UUID `db:"tenant_id" json:"TenantID"`
+}
+
+type GetVideoPreviewMetadataByTenantRow struct {
+	ID              pgtype.UUID `db:"id" json:"ID"`
+	VideoPath       *string     `db:"video_path" json:"VideoPath"`
+	DurationSeconds *int32      `db:"duration_seconds" json:"DurationSeconds"`
+}
+
+// GetVideoPreviewMetadataByTenant
+//
+//	SELECT id, video_path, duration_seconds
+//	FROM videos
+//	WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+func (q *Queries) GetVideoPreviewMetadataByTenant(ctx context.Context, arg *GetVideoPreviewMetadataByTenantParams) (*GetVideoPreviewMetadataByTenantRow, error) {
+	row := q.db.QueryRow(ctx, getVideoPreviewMetadataByTenant, arg.ID, arg.TenantID)
+	var i GetVideoPreviewMetadataByTenantRow
+	err := row.Scan(&i.ID, &i.VideoPath, &i.DurationSeconds)
 	return &i, err
 }
 
@@ -462,7 +732,7 @@ DO UPDATE SET
         ELSE COALESCE(NULLIF(EXCLUDED.media, ''), videos.media)
     END,
     search = EXCLUDED.search
-RETURNING id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+RETURNING id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 `
 
 type InsertVideoParams struct {
@@ -588,7 +858,7 @@ type InsertVideoParams struct {
 //	        ELSE COALESCE(NULLIF(EXCLUDED.media, ''), videos.media)
 //	    END,
 //	    search = EXCLUDED.search
-//	RETURNING id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+//	RETURNING id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 func (q *Queries) InsertVideo(ctx context.Context, arg *InsertVideoParams) (*Video, error) {
 	row := q.db.QueryRow(ctx, insertVideo,
 		arg.ID,
@@ -660,14 +930,295 @@ func (q *Queries) InsertVideo(ctx context.Context, arg *InsertVideoParams) (*Vid
 		&i.TranscriptVersion,
 		&i.CommentCount,
 		&i.TenantID,
+		&i.Availability,
+		&i.AvailabilityAt,
+		&i.TranscriptCoverage,
+		&i.Protected,
+		&i.ShowCreatorID,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.AutomationHold,
+		&i.PlayableThrough,
+		&i.IngestOpen,
+		&i.EpisodeReadyEligibleAt,
+		&i.CommentLexemes,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
+}
+
+const listKickIdentityCandidates = `-- name: ListKickIdentityCandidates :many
+SELECT v.id, v.src, v.media, v.duration_seconds, v.playable_through, v.ingest_open, v.video_path, v.info
+FROM videos v
+WHERE v.tenant_id = $1
+  AND v.deleted_at IS NULL
+  AND v.src <> $2
+  AND v.media = 'file' AND NOT v.ingest_open
+  AND v.duration_seconds > 0 AND v.video_path IS NOT NULL AND v.video_path <> ''
+  AND (
+    v.src ILIKE '%kick.com/%'
+    OR COALESCE(v.info->>'extractor', '') ILIKE 'kick%'
+    OR COALESCE(v.info->>'extractor_key', '') ILIKE 'kick%'
+  )
+UNION ALL
+SELECT v.id, v.src, v.media, v.duration_seconds, v.playable_through, v.ingest_open, v.video_path, v.info
+FROM videos v
+WHERE v.tenant_id = $1
+  AND v.deleted_at IS NULL
+  AND v.src = $2
+`
+
+type ListKickIdentityCandidatesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	TargetSrc string      `db:"target_src" json:"TargetSrc"`
+}
+
+type ListKickIdentityCandidatesRow struct {
+	ID              pgtype.UUID         `db:"id" json:"ID"`
+	Src             string              `db:"src" json:"Src"`
+	Media           string              `db:"media" json:"Media"`
+	DurationSeconds *int32              `db:"duration_seconds" json:"DurationSeconds"`
+	PlayableThrough *float64            `db:"playable_through" json:"PlayableThrough"`
+	IngestOpen      bool                `db:"ingest_open" json:"IngestOpen"`
+	VideoPath       *string             `db:"video_path" json:"VideoPath"`
+	Info            videoinfo.VideoInfo `db:"info" json:"Info"`
+}
+
+// ListKickIdentityCandidates returns Kick library rows so a later public VOD
+// can attach to the finished capture of the same broadcast.
+// A row already owning the target URL can block retargeting even if its
+// media is unfinished. Keep it for the caller's URL conflict handling.
+//
+//	SELECT v.id, v.src, v.media, v.duration_seconds, v.playable_through, v.ingest_open, v.video_path, v.info
+//	FROM videos v
+//	WHERE v.tenant_id = $1
+//	  AND v.deleted_at IS NULL
+//	  AND v.src <> $2
+//	  AND v.media = 'file' AND NOT v.ingest_open
+//	  AND v.duration_seconds > 0 AND v.video_path IS NOT NULL AND v.video_path <> ''
+//	  AND (
+//	    v.src ILIKE '%kick.com/%'
+//	    OR COALESCE(v.info->>'extractor', '') ILIKE 'kick%'
+//	    OR COALESCE(v.info->>'extractor_key', '') ILIKE 'kick%'
+//	  )
+//	UNION ALL
+//	SELECT v.id, v.src, v.media, v.duration_seconds, v.playable_through, v.ingest_open, v.video_path, v.info
+//	FROM videos v
+//	WHERE v.tenant_id = $1
+//	  AND v.deleted_at IS NULL
+//	  AND v.src = $2
+func (q *Queries) ListKickIdentityCandidates(ctx context.Context, arg *ListKickIdentityCandidatesParams) ([]*ListKickIdentityCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listKickIdentityCandidates, arg.TenantID, arg.TargetSrc)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListKickIdentityCandidatesRow
+	for rows.Next() {
+		var i ListKickIdentityCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Src,
+			&i.Media,
+			&i.DurationSeconds,
+			&i.PlayableThrough,
+			&i.IngestOpen,
+			&i.VideoPath,
+			&i.Info,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingEpisodeReadyVideos = `-- name: ListPendingEpisodeReadyVideos :many
+WITH settings AS MATERIALIZED (
+  SELECT eligible_after, retry_after_id
+  FROM episode_ready_settings
+  WHERE singleton
+), candidate_ids AS MATERIALIZED (
+  SELECT v.id
+  FROM videos v
+  CROSS JOIN settings s
+  WHERE v.episode_ready_eligible_at IS NOT NULL
+    AND (s.retry_after_id IS NULL OR v.id > s.retry_after_id)
+
+  UNION
+
+  SELECT dj.video_id
+  FROM download_jobs dj
+  CROSS JOIN settings s
+  WHERE dj.status = 'succeeded'
+    AND NOT dj.finish_partial
+    AND dj.finished_at >= s.eligible_after
+    AND dj.video_id IS NOT NULL
+    AND (s.retry_after_id IS NULL OR dj.video_id > s.retry_after_id)
+), pending AS MATERIALIZED (
+  -- Exclude delivered episodes before decompressing any transcript JSON.
+  -- Both candidate branches have already applied the retry cursor.
+  SELECT v.id
+  FROM videos v
+  JOIN candidate_ids c ON c.id = v.id
+  WHERE v.ingest_open = FALSE AND v.deleted_at IS NULL
+    AND v.video_path IS NOT NULL AND btrim(v.video_path) <> ''
+    AND v.media = 'file'
+    AND v.transcript_coverage >= 0.95
+    AND NOT EXISTS (SELECT 1 FROM domain_events e WHERE e.video_id=v.id AND e.type='episode.ready')
+)
+SELECT v.id
+FROM pending v
+WHERE EXISTS (
+      SELECT 1 FROM video_transcripts vt
+      WHERE vt.video_id=v.id AND vt.lang::text NOT LIKE '%-x-ytauto'
+        AND jsonb_path_exists(vt.cues, '$[*].words[*]')
+  )
+ORDER BY v.id
+LIMIT $1
+`
+
+// ListPendingEpisodeReadyVideos is a bounded retry sweep for event/outbox
+// failures after the archive and transcript are already durable.
+//
+//	WITH settings AS MATERIALIZED (
+//	  SELECT eligible_after, retry_after_id
+//	  FROM episode_ready_settings
+//	  WHERE singleton
+//	), candidate_ids AS MATERIALIZED (
+//	  SELECT v.id
+//	  FROM videos v
+//	  CROSS JOIN settings s
+//	  WHERE v.episode_ready_eligible_at IS NOT NULL
+//	    AND (s.retry_after_id IS NULL OR v.id > s.retry_after_id)
+//
+//	  UNION
+//
+//	  SELECT dj.video_id
+//	  FROM download_jobs dj
+//	  CROSS JOIN settings s
+//	  WHERE dj.status = 'succeeded'
+//	    AND NOT dj.finish_partial
+//	    AND dj.finished_at >= s.eligible_after
+//	    AND dj.video_id IS NOT NULL
+//	    AND (s.retry_after_id IS NULL OR dj.video_id > s.retry_after_id)
+//	), pending AS MATERIALIZED (
+//	  -- Exclude delivered episodes before decompressing any transcript JSON.
+//	  -- Both candidate branches have already applied the retry cursor.
+//	  SELECT v.id
+//	  FROM videos v
+//	  JOIN candidate_ids c ON c.id = v.id
+//	  WHERE v.ingest_open = FALSE AND v.deleted_at IS NULL
+//	    AND v.video_path IS NOT NULL AND btrim(v.video_path) <> ''
+//	    AND v.media = 'file'
+//	    AND v.transcript_coverage >= 0.95
+//	    AND NOT EXISTS (SELECT 1 FROM domain_events e WHERE e.video_id=v.id AND e.type='episode.ready')
+//	)
+//	SELECT v.id
+//	FROM pending v
+//	WHERE EXISTS (
+//	      SELECT 1 FROM video_transcripts vt
+//	      WHERE vt.video_id=v.id AND vt.lang::text NOT LIKE '%-x-ytauto'
+//	        AND jsonb_path_exists(vt.cues, '$[*].words[*]')
+//	  )
+//	ORDER BY v.id
+//	LIMIT $1
+func (q *Queries) ListPendingEpisodeReadyVideos(ctx context.Context, rowLimit int32) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listPendingEpisodeReadyVideos, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStaleOpenCaptureVideos = `-- name: ListStaleOpenCaptureVideos :many
+SELECT v.id, v.video_path, v.updated_at
+FROM videos v
+WHERE v.ingest_open = true
+  AND v.updated_at < NOW() - INTERVAL '5 minutes'
+  AND NOT EXISTS (
+    SELECT 1 FROM download_jobs dj
+    WHERE dj.video_id = v.id AND dj.status = 'processing'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM ingest_jobs ij JOIN download_jobs dj ON dj.id = ij.download_job_id
+    WHERE dj.video_id = v.id AND ij.status IN ('queued', 'processing')
+      AND COALESCE(ij.asset_scope, '') = ''
+  )
+ORDER BY v.updated_at ASC
+LIMIT 100
+`
+
+type ListStaleOpenCaptureVideosRow struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	VideoPath *string            `db:"video_path" json:"VideoPath"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// A completed download can still have an ingest worker remuxing its DVR.
+// The timestamp and path are returned for optimistic concurrency during probing.
+//
+//	SELECT v.id, v.video_path, v.updated_at
+//	FROM videos v
+//	WHERE v.ingest_open = true
+//	  AND v.updated_at < NOW() - INTERVAL '5 minutes'
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM download_jobs dj
+//	    WHERE dj.video_id = v.id AND dj.status = 'processing'
+//	  )
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM ingest_jobs ij JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	    WHERE dj.video_id = v.id AND ij.status IN ('queued', 'processing')
+//	      AND COALESCE(ij.asset_scope, '') = ''
+//	  )
+//	ORDER BY v.updated_at ASC
+//	LIMIT 100
+func (q *Queries) ListStaleOpenCaptureVideos(ctx context.Context) ([]*ListStaleOpenCaptureVideosRow, error) {
+	rows, err := q.db.Query(ctx, listStaleOpenCaptureVideos)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListStaleOpenCaptureVideosRow
+	for rows.Next() {
+		var i ListStaleOpenCaptureVideosRow
+		if err := rows.Scan(&i.ID, &i.VideoPath, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listVideosForAssetCatchup = `-- name: ListVideosForAssetCatchup :many
 SELECT id::text, video_path, thumbnail_path, file_hash, duration_seconds, assets_status
 FROM videos
-WHERE video_path IS NOT NULL AND btrim(video_path) <> ''
+WHERE deleted_at IS NULL
+AND ingest_open = false
+AND NOT EXISTS (
+    SELECT 1 FROM ingest_jobs ij JOIN download_jobs dj ON dj.id = ij.download_job_id
+    WHERE dj.video_id = videos.id AND ij.status IN ('queued','processing')
+      AND COALESCE(ij.asset_scope,'') = ''
+)
+AND video_path IS NOT NULL AND btrim(video_path) <> ''
 AND video_path NOT LIKE 'org/%'
 AND (
     -- Not yet a browser-playable .mp4 — needs normalization (remux/transcode).
@@ -681,8 +1232,31 @@ AND (
     OR assets_status @> '{"seek": false}'::jsonb
     OR assets_status @> '{"faststart": false}'::jsonb
     OR assets_status @> '{"captions_clean": false}'::jsonb
+    OR (assets_status @> '{"_word_timing_pending": true}'::jsonb
+        AND NOT COALESCE(automation_hold->'kinds' ?| ARRAY['all','transcribe'], false))
+    -- A completed canonical publish may still have a retained live-capture
+    -- receipt whose bounded compaction attempt must be retried.
+    OR (
+        assets_status->'_segment_capture'->>'state' = 'pending'
+        AND COALESCE((assets_status->'_segment_capture'->>'retry_at')::timestamptz, NOW()) <= NOW()
+    )
+    OR (
+        assets_status->'_segment_capture'->>'state' = 'complete'
+        AND file_hash IS NOT NULL
+        AND (
+            assets_status->'_segment_capture'->>'canonical_path' IS DISTINCT FROM video_path
+            OR assets_status->'_segment_capture'->'canonical'->>'sha256' IS DISTINCT FROM file_hash
+        )
+    )
 )
 AND (
+    -- Compaction retries have their own short backoff and must not be held
+    -- behind unrelated generated-asset error backoff.
+    (
+        assets_status->'_segment_capture'->>'state' = 'pending'
+        AND COALESCE((assets_status->'_segment_capture'->>'retry_at')::timestamptz, NOW()) <= NOW()
+    )
+    OR
     -- No errors yet, or backoff period has elapsed.
     -- Backoff: 2^error_count minutes (1=2m, 2=4m, 3=8m, ... 10+=~17h cap).
     NOT (assets_status ? '_error_count')
@@ -694,9 +1268,18 @@ AND (
             < NOW()
     )
 )
-ORDER BY updated_at ASC
-LIMIT $1
+ORDER BY
+  CASE WHEN
+    EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=videos.id AND evs.show_creator_id = ANY($1::uuid[]))
+  THEN 0 ELSE 1 END,
+  updated_at ASC
+LIMIT $2
 `
+
+type ListVideosForAssetCatchupParams struct {
+	PriorityCreatorIds []pgtype.UUID `db:"priority_creator_ids" json:"PriorityCreatorIds"`
+	RowLimit           int32         `db:"row_limit" json:"RowLimit"`
+}
 
 type ListVideosForAssetCatchupRow struct {
 	ID              string   `db:"id" json:"ID"`
@@ -709,10 +1292,19 @@ type ListVideosForAssetCatchupRow struct {
 
 // ListVideosForAssetCatchup returns videos that are missing one or more generated assets.
 // Videos with recent errors are backed off exponentially based on _error_count.
+// Publication intentionally precedes the full archive hash. Let the ingest
+// owner finish it before catch-up tries to hash the same large file again.
 //
 //	SELECT id::text, video_path, thumbnail_path, file_hash, duration_seconds, assets_status
 //	FROM videos
-//	WHERE video_path IS NOT NULL AND btrim(video_path) <> ''
+//	WHERE deleted_at IS NULL
+//	AND ingest_open = false
+//	AND NOT EXISTS (
+//	    SELECT 1 FROM ingest_jobs ij JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	    WHERE dj.video_id = videos.id AND ij.status IN ('queued','processing')
+//	      AND COALESCE(ij.asset_scope,'') = ''
+//	)
+//	AND video_path IS NOT NULL AND btrim(video_path) <> ''
 //	AND video_path NOT LIKE 'org/%'
 //	AND (
 //	    -- Not yet a browser-playable .mp4 — needs normalization (remux/transcode).
@@ -726,8 +1318,31 @@ type ListVideosForAssetCatchupRow struct {
 //	    OR assets_status @> '{"seek": false}'::jsonb
 //	    OR assets_status @> '{"faststart": false}'::jsonb
 //	    OR assets_status @> '{"captions_clean": false}'::jsonb
+//	    OR (assets_status @> '{"_word_timing_pending": true}'::jsonb
+//	        AND NOT COALESCE(automation_hold->'kinds' ?| ARRAY['all','transcribe'], false))
+//	    -- A completed canonical publish may still have a retained live-capture
+//	    -- receipt whose bounded compaction attempt must be retried.
+//	    OR (
+//	        assets_status->'_segment_capture'->>'state' = 'pending'
+//	        AND COALESCE((assets_status->'_segment_capture'->>'retry_at')::timestamptz, NOW()) <= NOW()
+//	    )
+//	    OR (
+//	        assets_status->'_segment_capture'->>'state' = 'complete'
+//	        AND file_hash IS NOT NULL
+//	        AND (
+//	            assets_status->'_segment_capture'->>'canonical_path' IS DISTINCT FROM video_path
+//	            OR assets_status->'_segment_capture'->'canonical'->>'sha256' IS DISTINCT FROM file_hash
+//	        )
+//	    )
 //	)
 //	AND (
+//	    -- Compaction retries have their own short backoff and must not be held
+//	    -- behind unrelated generated-asset error backoff.
+//	    (
+//	        assets_status->'_segment_capture'->>'state' = 'pending'
+//	        AND COALESCE((assets_status->'_segment_capture'->>'retry_at')::timestamptz, NOW()) <= NOW()
+//	    )
+//	    OR
 //	    -- No errors yet, or backoff period has elapsed.
 //	    -- Backoff: 2^error_count minutes (1=2m, 2=4m, 3=8m, ... 10+=~17h cap).
 //	    NOT (assets_status ? '_error_count')
@@ -739,10 +1354,14 @@ type ListVideosForAssetCatchupRow struct {
 //	            < NOW()
 //	    )
 //	)
-//	ORDER BY updated_at ASC
-//	LIMIT $1
-func (q *Queries) ListVideosForAssetCatchup(ctx context.Context, limit int32) ([]*ListVideosForAssetCatchupRow, error) {
-	rows, err := q.db.Query(ctx, listVideosForAssetCatchup, limit)
+//	ORDER BY
+//	  CASE WHEN
+//	    EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=videos.id AND evs.show_creator_id = ANY($1::uuid[]))
+//	  THEN 0 ELSE 1 END,
+//	  updated_at ASC
+//	LIMIT $2
+func (q *Queries) ListVideosForAssetCatchup(ctx context.Context, arg *ListVideosForAssetCatchupParams) ([]*ListVideosForAssetCatchupRow, error) {
+	rows, err := q.db.Query(ctx, listVideosForAssetCatchup, arg.PriorityCreatorIds, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -901,6 +1520,63 @@ func (q *Queries) ListVideosWithAssetErrors(ctx context.Context, limit int32) ([
 	return items, nil
 }
 
+const markEpisodeReadyEligible = `-- name: MarkEpisodeReadyEligible :execrows
+UPDATE videos v
+SET episode_ready_eligible_at = COALESCE(v.episode_ready_eligible_at, NOW())
+WHERE v.id = $1
+  AND v.video_path IS NOT NULL AND btrim(v.video_path) <> ''
+  AND v.media = 'file'
+  AND EXISTS (
+      SELECT 1 FROM download_jobs dj
+      CROSS JOIN episode_ready_settings s
+      WHERE dj.video_id = v.id AND dj.status = 'succeeded' AND NOT dj.finish_partial
+        AND dj.finished_at >= s.eligible_after
+  )
+`
+
+// MarkEpisodeReadyEligible marks a successful completed media ingest, never a
+// partial stop-and-keep capture, as eligible for the one episode.ready event.
+//
+//	UPDATE videos v
+//	SET episode_ready_eligible_at = COALESCE(v.episode_ready_eligible_at, NOW())
+//	WHERE v.id = $1
+//	  AND v.video_path IS NOT NULL AND btrim(v.video_path) <> ''
+//	  AND v.media = 'file'
+//	  AND EXISTS (
+//	      SELECT 1 FROM download_jobs dj
+//	      CROSS JOIN episode_ready_settings s
+//	      WHERE dj.video_id = v.id AND dj.status = 'succeeded' AND NOT dj.finish_partial
+//	        AND dj.finished_at >= s.eligible_after
+//	  )
+func (q *Queries) MarkEpisodeReadyEligible(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, markEpisodeReadyEligible, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const openVideoIngest = `-- name: OpenVideoIngest :exec
+UPDATE videos
+SET ingest_open = true,
+    duration_seconds = NULL,
+    updated_at = NOW()
+WHERE id = $1
+`
+
+// OpenVideoIngest marks a download in progress and clears duration_seconds so
+// a partial probe cannot latch transcript readiness.
+//
+//	UPDATE videos
+//	SET ingest_open = true,
+//	    duration_seconds = NULL,
+//	    updated_at = NOW()
+//	WHERE id = $1
+func (q *Queries) OpenVideoIngest(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, openVideoIngest, id)
+	return err
+}
+
 const publishVideoMedia = `-- name: PublishVideoMedia :execrows
 UPDATE videos SET video_path=$1, media='file',
  thumbnail_path=COALESCE($2,thumbnail_path),
@@ -994,8 +1670,85 @@ func (q *Queries) RefreshVideoMetadata(ctx context.Context, arg *RefreshVideoMet
 	return err
 }
 
+const retargetKickCapture = `-- name: RetargetKickCapture :execrows
+UPDATE videos
+SET src = $1,
+    info = CASE
+      WHEN btrim($2::text) = '' THEN
+        jsonb_set(
+          jsonb_set(
+            jsonb_set(COALESCE(info, '{}'::jsonb), '{rewind_capture_url}', to_jsonb(src), true),
+            '{is_live}', 'false'::jsonb, true
+          ),
+          '{live_status}', to_jsonb('was_live'::text), true
+        )
+      ELSE
+        jsonb_set(
+          jsonb_set(
+            jsonb_set(
+              jsonb_set(COALESCE(info, '{}'::jsonb), '{rewind_capture_url}', to_jsonb(src), true),
+              '{is_live}', 'false'::jsonb, true
+            ),
+            '{live_status}', to_jsonb('was_live'::text), true
+          ),
+          '{rewind_ivs_key}', to_jsonb(btrim($2::text)), true
+        )
+    END,
+    updated_at = NOW()
+WHERE id = $3 AND src = $4
+`
+
+type RetargetKickCaptureParams struct {
+	NewSrc string      `db:"new_src" json:"NewSrc"`
+	IvsKey string      `db:"ivs_key" json:"IvsKey"`
+	ID     pgtype.UUID `db:"id" json:"ID"`
+	OldSrc string      `db:"old_src" json:"OldSrc"`
+}
+
+// RetargetKickCapture points a finished capture at the public VOD URL.
+// rewind_capture_url keeps the previous source. is_live is cleared.
+// The caller must move any other row off new_src first.
+//
+//	UPDATE videos
+//	SET src = $1,
+//	    info = CASE
+//	      WHEN btrim($2::text) = '' THEN
+//	        jsonb_set(
+//	          jsonb_set(
+//	            jsonb_set(COALESCE(info, '{}'::jsonb), '{rewind_capture_url}', to_jsonb(src), true),
+//	            '{is_live}', 'false'::jsonb, true
+//	          ),
+//	          '{live_status}', to_jsonb('was_live'::text), true
+//	        )
+//	      ELSE
+//	        jsonb_set(
+//	          jsonb_set(
+//	            jsonb_set(
+//	              jsonb_set(COALESCE(info, '{}'::jsonb), '{rewind_capture_url}', to_jsonb(src), true),
+//	              '{is_live}', 'false'::jsonb, true
+//	            ),
+//	            '{live_status}', to_jsonb('was_live'::text), true
+//	          ),
+//	          '{rewind_ivs_key}', to_jsonb(btrim($2::text)), true
+//	        )
+//	    END,
+//	    updated_at = NOW()
+//	WHERE id = $3 AND src = $4
+func (q *Queries) RetargetKickCapture(ctx context.Context, arg *RetargetKickCaptureParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retargetKickCapture,
+		arg.NewSrc,
+		arg.IvsKey,
+		arg.ID,
+		arg.OldSrc,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const selectVideoBySrc = `-- name: SelectVideoBySrc :one
-SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 FROM videos
 WHERE src = $1
   AND tenant_id = $2
@@ -1008,7 +1761,7 @@ type SelectVideoBySrcParams struct {
 
 // SelectVideoBySrc returns a video by src and tenant.
 //
-//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 //	FROM videos
 //	WHERE src = $1
 //	  AND tenant_id = $2
@@ -1057,8 +1810,136 @@ func (q *Queries) SelectVideoBySrc(ctx context.Context, arg *SelectVideoBySrcPar
 		&i.TranscriptVersion,
 		&i.CommentCount,
 		&i.TenantID,
+		&i.Availability,
+		&i.AvailabilityAt,
+		&i.TranscriptCoverage,
+		&i.Protected,
+		&i.ShowCreatorID,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.AutomationHold,
+		&i.PlayableThrough,
+		&i.IngestOpen,
+		&i.EpisodeReadyEligibleAt,
+		&i.CommentLexemes,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
+}
+
+const setEpisodeReadyRetryCursor = `-- name: SetEpisodeReadyRetryCursor :exec
+UPDATE episode_ready_settings SET retry_after_id = $1 WHERE singleton
+`
+
+// SetEpisodeReadyRetryCursor advances the bounded retry sweep.
+//
+//	UPDATE episode_ready_settings SET retry_after_id = $1 WHERE singleton
+func (q *Queries) SetEpisodeReadyRetryCursor(ctx context.Context, retryAfterID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, setEpisodeReadyRetryCursor, retryAfterID)
+	return err
+}
+
+const setVideoPlayable = `-- name: SetVideoPlayable :exec
+UPDATE videos
+SET playable_through = $1::double precision,
+    video_path = $2::text,
+    media = 'file',
+    updated_at = NOW()
+WHERE id = $3
+  AND ingest_open = true
+`
+
+type SetVideoPlayableParams struct {
+	Through float64     `db:"through" json:"Through"`
+	Path    string      `db:"path" json:"Path"`
+	ID      pgtype.UUID `db:"id" json:"ID"`
+}
+
+// SetVideoPlayable records seconds of the faststart MP4 safe to seek while
+// the download is still open. It does not write duration_seconds.
+//
+//	UPDATE videos
+//	SET playable_through = $1::double precision,
+//	    video_path = $2::text,
+//	    media = 'file',
+//	    updated_at = NOW()
+//	WHERE id = $3
+//	  AND ingest_open = true
+func (q *Queries) SetVideoPlayable(ctx context.Context, arg *SetVideoPlayableParams) error {
+	_, err := q.db.Exec(ctx, setVideoPlayable, arg.Through, arg.Path, arg.ID)
+	return err
+}
+
+const updateKickLiveVideoSrc = `-- name: UpdateKickLiveVideoSrc :execrows
+UPDATE videos SET src = $1, updated_at = NOW()
+WHERE id = $2 AND src = $3
+`
+
+type UpdateKickLiveVideoSrcParams struct {
+	NewSrc string      `db:"new_src" json:"NewSrc"`
+	ID     pgtype.UUID `db:"id" json:"ID"`
+	OldSrc string      `db:"old_src" json:"OldSrc"`
+}
+
+// UpdateKickLiveVideoSrc promotes one captured Kick broadcast only while its
+// original legacy source URL is still present.
+//
+//	UPDATE videos SET src = $1, updated_at = NOW()
+//	WHERE id = $2 AND src = $3
+func (q *Queries) UpdateKickLiveVideoSrc(ctx context.Context, arg *UpdateKickLiveVideoSrcParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateKickLiveVideoSrc, arg.NewSrc, arg.ID, arg.OldSrc)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateRecoveredVideoPlayback = `-- name: UpdateRecoveredVideoPlayback :execrows
+UPDATE videos
+SET playable_through = $1::double precision,
+    duration_seconds = round($1::double precision)::integer,
+    updated_at = now()
+WHERE id = $2 AND NOT ingest_open AND deleted_at IS NULL
+  AND playable_through IS NOT NULL
+  AND video_path = $3::text
+  AND file_hash = $4::text
+  AND $1::double precision BETWEEN 0.5 AND 2147483647
+  AND btrim($4::text) <> ''
+  AND btrim($3::text) <> ''
+`
+
+type UpdateRecoveredVideoPlaybackParams struct {
+	MeasuredSeconds float64     `db:"measured_seconds" json:"MeasuredSeconds"`
+	ID              pgtype.UUID `db:"id" json:"ID"`
+	ExpectedPath    string      `db:"expected_path" json:"ExpectedPath"`
+	ExpectedHash    string      `db:"expected_hash" json:"ExpectedHash"`
+}
+
+// A later VOD can replace the playable prefix of a closed live recording.
+// Only publish the measured bound if this exact media file is still current.
+//
+//	UPDATE videos
+//	SET playable_through = $1::double precision,
+//	    duration_seconds = round($1::double precision)::integer,
+//	    updated_at = now()
+//	WHERE id = $2 AND NOT ingest_open AND deleted_at IS NULL
+//	  AND playable_through IS NOT NULL
+//	  AND video_path = $3::text
+//	  AND file_hash = $4::text
+//	  AND $1::double precision BETWEEN 0.5 AND 2147483647
+//	  AND btrim($4::text) <> ''
+//	  AND btrim($3::text) <> ''
+func (q *Queries) UpdateRecoveredVideoPlayback(ctx context.Context, arg *UpdateRecoveredVideoPlaybackParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRecoveredVideoPlayback,
+		arg.MeasuredSeconds,
+		arg.ID,
+		arg.ExpectedPath,
+		arg.ExpectedHash,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateVideoAssetsStatus = `-- name: UpdateVideoAssetsStatus :exec
@@ -1160,7 +2041,7 @@ const updateVideoThumbnailPath = `-- name: UpdateVideoThumbnailPath :exec
 UPDATE videos
 SET thumbnail_path = $1,
     updated_at = NOW()
-WHERE id = $2
+WHERE id = $2 AND thumbnail_path IS DISTINCT FROM $1
 `
 
 type UpdateVideoThumbnailPathParams struct {
@@ -1173,7 +2054,7 @@ type UpdateVideoThumbnailPathParams struct {
 //	UPDATE videos
 //	SET thumbnail_path = $1,
 //	    updated_at = NOW()
-//	WHERE id = $2
+//	WHERE id = $2 AND thumbnail_path IS DISTINCT FROM $1
 func (q *Queries) UpdateVideoThumbnailPath(ctx context.Context, arg *UpdateVideoThumbnailPathParams) error {
 	_, err := q.db.Exec(ctx, updateVideoThumbnailPath, arg.ThumbnailPath, arg.ID)
 	return err

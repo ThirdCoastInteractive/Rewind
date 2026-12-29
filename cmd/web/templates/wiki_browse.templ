@@ -1,0 +1,888 @@
+package templates
+
+import "strconv"
+import "github.com/dustin/go-humanize"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+import "thirdcoast.systems/rewind/internal/wiki"
+
+templ wikiNav(nav WikiNav) {
+	<div class="wiki-tabs-wrap">
+		<nav class="wiki-tabs" aria-label="Wiki">
+			<a class={ WikiTabClass(nav.Active, "home") } href="/wiki">Home</a>
+			<a class={ WikiTabClass(nav.Active, "topic") } href="/wiki/topic">Topics <span class="wiki-tab-count">{ humanize.Comma(int64(nav.Counts["topic"])) }</span></a>
+			<a class={ WikiTabClass(nav.Active, "clipping") } href="/wiki/clipping">Clipping <span class="wiki-tab-count">{ humanize.Comma(int64(nav.Counts["clipping"])) }</span></a>
+			<a class={ WikiTabClass(nav.Active, "creator") } href="/wiki/creator">Creators <span class="wiki-tab-count">{ humanize.Comma(int64(nav.Counts["creator"])) }</span></a>
+			<a class={ WikiTabClass(nav.Active, "channel") } href="/wiki/channel">Channels <span class="wiki-tab-count">{ humanize.Comma(int64(nav.Counts["channel"])) }</span></a>
+		</nav>
+		<form class="wiki-tab-search" method="get" action="/wiki">
+			<label class="wiki-search-field">
+				<span class="wiki-search-icon" aria-hidden="true">⌕</span>
+				@components.SearchField("wiki-tab-q", "Search all wiki pages", "Search all wiki pages… (/)", nav.Q, templ.Attributes{"name": "q"})
+			</label>
+		</form>
+	</div>
+}
+
+templ wikiStatusChip(status string) {
+	if status == wiki.StatusThin {
+		<span class="wiki-status wiki-status-thin">thin</span>
+	} else if status == wiki.StatusStub {
+		<span class="wiki-status wiki-status-stub">stub</span>
+	} else if status == wiki.StatusArchived {
+		<span class="wiki-status wiki-status-archived">archived</span>
+	}
+}
+
+templ wikiTopicChip(p wiki.Page, max int, pick bool) {
+	<div class={ WikiChipClass(p.Status) }>
+		if pick {
+			<input type="checkbox" class="wiki-pick" name="slugs" value={ p.Slug } form="wiki-bulk" data-stub={ WikiStubFlag(p.Status) } aria-label={ "Select " + WikiPlain(p.Title) }/>
+		}
+		<a class="wiki-chip-link" href={ templ.SafeURL(wiki.PageURL(p.Tree, p.Slug)) } title={ WikiChipTip(p) }>
+			<span class="wiki-chip-name">{ WikiPlain(p.Title) }</span>
+			@wikiStatusChip(p.Status)
+			<span class="wiki-chip-bar" aria-hidden="true"><i style={ WikiBarStyle(p.WindowCount, max) }></i></span>
+			<span class="wiki-chip-count">{ humanize.Comma(int64(p.WindowCount)) }</span>
+			<span class="wiki-chip-ch">{ strconv.Itoa(p.ChannelCount) }ch</span>
+		</a>
+	</div>
+}
+
+templ wikiTopicCard(p wiki.Page, pick bool) {
+	<div class={ WikiChipClass(p.Status) + " wiki-topic-card" }>
+		if pick {
+			<input type="checkbox" class="wiki-pick" name="slugs" value={ p.Slug } form="wiki-bulk" data-stub={ WikiStubFlag(p.Status) } aria-label={ "Select " + WikiPlain(p.Title) }/>
+		}
+		<a class="wiki-chip-link" href={ templ.SafeURL(wiki.PageURL(p.Tree, p.Slug)) }>
+			<span class="wiki-chip-name">{ WikiPlain(p.Title) }</span>
+			@wikiStatusChip(p.Status)
+			<span class="wiki-chip-meta">{ WikiCountNoun(p.WindowCount, "moment", "moments") } · { strconv.Itoa(p.ChannelCount) }ch</span>
+			if len(p.SampleTitles) > 0 {
+				<span class="wiki-chip-meta wiki-card-samples">
+					for i, s := range p.SampleTitles {
+						if t := WikiPlain(s); t != "" {
+							if i > 0 {
+								{ " · " }
+							}
+							{ t }
+						}
+					}
+				</span>
+			}
+		</a>
+	</div>
+}
+
+templ WikiHome(username string, view WikiHomeView) {
+	@Layout("Wiki", username) {
+		@Container("wide") {
+			<div class="wiki-shell">
+				<nav class="wiki-crumbs" aria-label="Breadcrumb"><span>Wiki</span></nav>
+				@wikiNav(view.Nav)
+				<header class="wiki-head wiki-head-inline">
+					<h1>Wiki</h1>
+					<p class="wiki-summary">{ humanize.Comma(int64(view.Total)) } pages across 4 trees · { humanize.Comma(int64(view.Coverage)) } topics with real coverage</p>
+				</header>
+				<div class="wiki-tiles">
+					for _, tile := range view.Tiles {
+						<a class="wiki-tile" href={ templ.SafeURL(tile.Href) }>
+							<span class="wiki-tile-top">
+								<span class="wiki-tile-title">{ tile.Label }</span>
+								<span class="wiki-tile-count">{ humanize.Comma(int64(tile.Count)) }</span>
+							</span>
+							<span class="wiki-tile-blurb">{ tile.Blurb }</span>
+							<span class="wiki-tile-detail">{ tile.Detail }</span>
+						</a>
+					}
+				</div>
+				if view.Q != "" {
+					<section class="wiki-block">
+						<h2>Search results</h2>
+						if len(view.Hits) == 0 {
+							<p class="wiki-collapsed">No pages match.</p>
+						} else {
+							<div class="wiki-list">
+								for _, h := range view.Hits {
+									<a class="wiki-row" href={ templ.SafeURL(wiki.PageURL(h.Tree, h.Slug)) }>
+										<span class={ WikiTreeTagClass(h.Tree) }>{ h.Tree }</span>
+										<span class="wiki-row-main">
+											<span class="wiki-row-title">{ WikiPlain(h.Title) }</span>
+										</span>
+										@wikiStatusChip(h.Status)
+									</a>
+								}
+							</div>
+						}
+					</section>
+				} else {
+					<div class="wiki-home">
+						<section class="wiki-recent">
+							<div class="wiki-block-head">
+								<h2>Recently edited</h2>
+								<a href="/wiki/special/recent-changes">
+									All changes
+									@components.Icon("arrow-right", "ml-1")
+								</a>
+							</div>
+							if len(view.Recent) == 0 {
+								<p class="wiki-collapsed">No edits by a person or an agent yet.</p>
+							} else {
+								<div class="wiki-list">
+									for _, p := range view.Recent {
+										<a class="wiki-row" href={ templ.SafeURL(wiki.PageURL(p.Tree, p.Slug)) }>
+											<span class={ WikiTreeTagClass(p.Tree) }>{ p.Tree }</span>
+											<span class="wiki-row-main">
+												<span class="wiki-row-title">{ WikiPlain(p.Title) }</span>
+												<span class="wiki-row-meta">{ wiki.RecentWhen(p.UpdatedAt) }</span>
+											</span>
+										</a>
+									}
+								</div>
+							}
+						</section>
+						<section class="wiki-covered">
+							<div class="wiki-block-head">
+								<h2>Most covered topics</h2>
+								<a href="/wiki/topic">
+									All { humanize.Comma(int64(view.TopicCount)) } @components.Icon("arrow-right", "")
+								</a>
+							</div>
+							<div class="wiki-chips">
+								for _, p := range view.Covered {
+									@wikiTopicChip(p, view.MaxWindows, false)
+								}
+							</div>
+						</section>
+						<section class="wiki-rail-col">
+							<div class="wiki-roots">
+								<h2>Clipping guides by show</h2>
+								<div class="wiki-root-cloud">
+									for _, root := range view.Roots {
+										<a class="wiki-root" href={ templ.SafeURL(wiki.PageURL(wiki.TreeClipping, root.Slug)) }>{ root.Slug } <span>{ strconv.Itoa(root.Count) }</span></a>
+									}
+								</div>
+							</div>
+							<section class="wiki-card wiki-attention">
+								<h2>Needs attention</h2>
+								<a class="wiki-attention-line" href="/wiki/topic?status=stub">⚠ <b>{ humanize.Comma(int64(view.StubCount)) }</b> stub topics flagged for delete</a>
+								<a class="wiki-attention-line" href="/wiki/topic?status=thin">✎ <b>{ humanize.Comma(int64(view.ThinCount)) }</b> topics with coverage but empty body</a>
+								if view.WeakTotal > 0 {
+									<a class="wiki-attention-line" href="/wiki/topic?weak=1&amp;stubs=1">
+										⚠ <b>{ humanize.Comma(int64(view.WeakTotal)) }</b> topics with weak matches
+										if len(view.Weak) > 0 {
+											<span>
+												{ " — " }
+												for i, p := range view.Weak {
+													if i > 0 {
+														{ ", " }
+													}
+													{ WikiPlain(p.Title) }
+												}
+											</span>
+										}
+									</a>
+								}
+							</section>
+						</section>
+					</div>
+				}
+				@wikiBrowseScript()
+			</div>
+		}
+	}
+}
+
+templ WikiTopicIndex(username string, view WikiTopicIndexView) {
+	@Layout("Topics", username) {
+		@Container("wide") {
+			<div class="wiki-shell">
+				<nav class="wiki-crumbs" aria-label="Breadcrumb">
+					<a href="/wiki">Wiki</a>
+					<span class="wiki-crumbs-sep">/</span>
+					<span>Topics</span>
+				</nav>
+				@wikiNav(view.Nav)
+				@WikiTopicResults(view)
+				@wikiBrowseScript()
+			</div>
+		}
+	}
+}
+
+templ WikiTopicResults(view WikiTopicIndexView) {
+	<div id="wiki-topic-results">
+		<header class="wiki-head wiki-head-inline">
+			<h1>Topics</h1>
+			<p class="wiki-summary">
+				{ humanize.Comma(int64(view.Shown)) } shown
+				if view.Stubs {
+					<span>incl. stubs</span>
+				} else {
+					<span>· { humanize.Comma(int64(view.Real)) } real topics · { humanize.Comma(int64(view.StubCount)) } stubs hidden</span>
+				}
+			</p>
+		</header>
+		<div class="wiki-toolbar">
+			<form id="wiki-topic-filter" method="get" action="/wiki/topic" data-signals__ifmissing="{wikiURL:'',wikiLoading:false,wikiFailed:false}" data-on:submit__prevent="window.RewindWiki.submitTopics(el)" data-on:wiki-refresh="@get($wikiURL, {retry:'never',filterSignals:{include:/^$/}})">
+				<label class="wiki-search-field">
+					<span class="wiki-search-icon" aria-hidden="true">⌕</span>
+					@components.SearchField("wiki-topic-q", "Filter topics", WikiFilterPlaceholder(view.Real+view.StubCount), view.Q, templ.Attributes{"name": "q", "data-on:input__debounce.200ms": "el.form.requestSubmit()"})
+				</label>
+				if view.Sort != "" && view.Sort != "windows" {
+					<input type="hidden" name="sort" value={ view.Sort }/>
+				}
+				if view.View == "cards" {
+					<input type="hidden" name="view" value="cards"/>
+				}
+				if view.Stubs {
+					<input type="hidden" name="stubs" value="1"/>
+				}
+				if view.Weak {
+					<input type="hidden" name="weak" value="1"/>
+				}
+				for _, st := range view.Statuses {
+					<input type="hidden" name="status" value={ st }/>
+				}
+			</form>
+			<div class="wiki-seg" role="group" aria-label="Sort">
+				<a class={ WikiSegClass(view.Sort, "windows") } href={ templ.SafeURL(view.URLCovered) }>Most covered</a>
+				<a class={ WikiSegClass(view.Sort, "recent") } href={ templ.SafeURL(view.URLRecent) }>Recent</a>
+				<a class={ WikiSegClass(view.Sort, "az") } href={ templ.SafeURL(view.URLAz) }>A–Z</a>
+			</div>
+			<div class="wiki-seg" role="group" aria-label="View">
+				<a class={ WikiSegClass(view.View, "chips") } href={ templ.SafeURL(view.URLChips) }>Chips</a>
+				<a class={ WikiSegClass(view.View, "cards") } href={ templ.SafeURL(view.URLCards) }>Cards</a>
+			</div>
+			if view.Stubs {
+				<a class="wiki-stub-toggle is-on" href={ templ.SafeURL(view.URLStubsOff) }>Showing stubs &amp; junk <span>{ humanize.Comma(int64(view.StubCount)) }</span></a>
+			} else {
+				<a class="wiki-stub-toggle" href={ templ.SafeURL(view.URLStubsOn) }>Show stubs &amp; junk <span>{ humanize.Comma(int64(view.StubCount)) }</span></a>
+			}
+		</div>
+		<p role="status" data-show="$wikiLoading" style="display:none">Filtering topics…</p>
+		<p role="alert" data-show="$wikiFailed" style="display:none">Topics could not load. <button type="button" class="ghost-btn-sm" data-on:click="window.RewindWiki.retry()">Retry</button></p>
+		if len(view.Top) > 0 {
+			<section class="wiki-top-block">
+				<div class="wiki-block-head">
+					<h2>Most covered</h2>
+					<span class="wiki-meta">moments · channels · top channel</span>
+				</div>
+				<div class="wiki-top10" aria-label="Most covered">
+					for _, p := range view.Top {
+						<a class="wiki-top-card" href={ templ.SafeURL(wiki.PageURL(p.Tree, p.Slug)) }>
+							<span class="wiki-top-line">
+								<span class="wiki-chip-name">{ WikiPlain(p.Title) }</span>
+								<b>{ humanize.Comma(int64(p.WindowCount)) }</b>
+							</span>
+							<span class="wiki-chip-meta">
+								{ strconv.Itoa(p.ChannelCount) } channels
+								if p.TopChannel != "" {
+									<span>· top { p.TopChannel }</span>
+								}
+							</span>
+						</a>
+					}
+				</div>
+			</section>
+		}
+		<nav class="wiki-jump" aria-label="Jump">
+			for _, j := range view.Jumps {
+				if j.Enabled {
+					<a href={ templ.SafeURL("#" + j.Anchor) }>{ WikiBucketLabel(j.Label) } <span>{ strconv.Itoa(j.Count) }</span></a>
+				} else {
+					<span class="is-disabled">{ WikiBucketLabel(j.Label) }</span>
+				}
+			}
+		</nav>
+		if view.Shown == 0 {
+			<p class="wiki-collapsed">No topics match.</p>
+		}
+		for _, g := range view.Groups {
+			<section class="wiki-group" id={ g.Anchor }>
+				if view.View == "cards" {
+					<h2 class="wiki-letter">{ WikiBucketLabel(g.Label) } <span>· { humanize.Comma(int64(g.Count)) }</span></h2>
+					<div class="wiki-cards">
+						for i, p := range g.Pages {
+							if i >= 60 {
+								<div hidden data-wiki-extra={ g.Anchor }>
+									@wikiTopicCard(p, view.Admin)
+								</div>
+							} else {
+								@wikiTopicCard(p, view.Admin)
+							}
+						}
+					</div>
+					if len(g.Pages) > 60 {
+						<button type="button" class="wiki-more" data-wiki-more={ g.Anchor }>Show more</button>
+					}
+				} else {
+					<div class="wiki-chips">
+						<h2 class="wiki-letter">{ WikiBucketLabel(g.Label) } <span>· { humanize.Comma(int64(g.Count)) }</span></h2>
+						for _, p := range g.Pages {
+							@wikiTopicChip(p, view.MaxWindows, view.Admin)
+						}
+					</div>
+				}
+			</section>
+		}
+		if !view.Stubs && view.StubCount > 0 && view.Q == "" {
+			<p class="wiki-callout">
+				<b>{ humanize.Comma(int64(view.StubCount)) } stub topics hidden</b> — empty system-generated pages with very thin coverage
+				if len(view.Examples) > 0 {
+					<span>(e.g. </span>
+					for i, ex := range view.Examples {
+						if i > 0 {
+							<span>, </span>
+						}
+						<span>“{ WikiPlain(ex) }”</span>
+					}
+					<span>)</span>
+				}
+				. <a href={ templ.SafeURL(view.URLStubsOn) }>Show them</a>
+			</p>
+		}
+		if view.NextCursor > 0 {
+			<p class="wiki-more-row"><a class="wiki-more" href={ templ.SafeURL(view.URLMore) }>Show more topics</a></p>
+		}
+		if view.Admin {
+			<form id="wiki-bulk" class="wiki-bulk" method="post" action="/api/wiki/pages/bulk">
+				<input type="hidden" name="html" value="1"/>
+				<input type="hidden" name="tree" value="topic"/>
+				if view.Q != "" {
+					<input type="hidden" name="q" value={ view.Q }/>
+				}
+				<input type="hidden" name="status" value="stub"/>
+				<label class="wiki-stub-toggle"><input id="wiki-pick-stubs" type="checkbox"/> Select all stubs in view</label>
+				<button type="submit" name="action" value="hide">Hide</button>
+				<button type="submit" name="action" value="archive">Archive</button>
+				<button type="submit" name="action" value="archive">Dry run</button>
+			</form>
+		}
+	</div>
+}
+
+templ WikiTopicPage(username string, view WikiTopicPageView) {
+	@Layout(view.Page.Title, username) {
+		@Container("wide") {
+			<div class="wiki-shell">
+				<nav class="wiki-crumbs" aria-label="Breadcrumb">
+					<a href="/wiki">Wiki</a>
+					<span class="wiki-crumbs-sep">/</span>
+					<a href="/wiki/topic">Topics</a>
+					<span class="wiki-crumbs-sep">/</span>
+					<span>{ WikiPlain(view.Page.Title) }</span>
+				</nav>
+				@wikiNav(view.Nav)
+				<header class="wiki-head wiki-head-split">
+					<div class="wiki-title-block">
+						<p class="wiki-kicker">Topic</p>
+						<div class="wiki-title-line">
+							<h1>
+								@wikiPersonMark(view.Nav.PersonColors, view.Page.Tree, view.Page.Slug) {
+									{ WikiPlain(view.Page.Title) }
+								}
+							</h1>
+							@wikiStatusChip(view.Page.Status)
+						</div>
+						<p class="wiki-meta">topic/{ view.Page.Slug } · rev { strconv.FormatInt(int64(view.Page.Revision), 10) } · { view.Author } · updated { view.When }</p>
+					</div>
+					<div class="wiki-actions">
+						<a class="wiki-action" href={ templ.SafeURL(wiki.EditURL(view.Page.Tree, view.Page.Slug)) }>Edit page</a>
+						<a class="wiki-action" href={ templ.SafeURL(wiki.HistoryURL(view.Page.Tree, view.Page.Slug)) }>History</a>
+						<a class="wiki-action" href="/stitch">Open Projects</a>
+					</div>
+				</header>
+				<div class="wiki-stats" aria-label="Topic coverage">
+					<div><b>{ humanize.Comma(int64(view.Page.WindowCount)) }</b><span>moments</span></div>
+					<div><b>{ humanize.Comma(int64(view.Page.ChannelCount)) }</b><span>channels</span></div>
+					<div><b>{ view.Runtime }</b><span>total runtime</span></div>
+					<div><b>{ strconv.Itoa(view.Page.ConfidentCount) } / { strconv.Itoa(view.Page.WindowCount) }</b><span>confident matches</span></div>
+					<div><b>{ strconv.Itoa(len(view.Related)) }</b><span>related topics</span></div>
+				</div>
+				if view.Banner.Show {
+					<div class="wiki-banner">
+						<p>{ view.Banner.Text }</p>
+						<div class="wiki-actions">
+							<form method="post" action="/api/wiki/moments/move">
+								<input type="hidden" name="html" value="1"/>
+								<input type="hidden" name="slug" value={ view.Banner.Slug }/>
+								<input type="hidden" name="to_slug" value={ view.Banner.ToSlug }/>
+								<input type="hidden" name="to_label" value={ view.Banner.ToLabel }/>
+								for _, id := range view.Banner.WindowIDs {
+									<input type="hidden" name="window_ids" value={ id }/>
+								}
+								<button type="submit" class="wiki-action is-primary">Move to { view.Banner.ToLabel }</button>
+							</form>
+							<form method="post" action="/api/wiki/moments/keep">
+								<input type="hidden" name="html" value="1"/>
+								<input type="hidden" name="slug" value={ view.Banner.Slug }/>
+								for _, id := range view.Banner.WindowIDs {
+									<input type="hidden" name="window_ids" value={ id }/>
+								}
+								<button type="submit" class="wiki-action">Keep</button>
+							</form>
+						</div>
+					</div>
+				}
+				<div class="wiki-topic">
+					<div class="wiki-topic-main">
+						<div class="wiki-block-head">
+							if view.Group == "date" {
+								<h2>Moments by date</h2>
+							} else {
+								<h2>Moments by channel</h2>
+							}
+							<div class="wiki-seg wiki-seg-sm" role="group" aria-label="Moment grouping">
+								<a class={ WikiSegClass(view.Group, "channel") } href={ templ.SafeURL(view.URLChannel) }>By channel</a>
+								<a class={ WikiSegClass(view.Group, "date") } href={ templ.SafeURL(view.URLDate) }>By date</a>
+								if view.StrongOnly {
+									<a class="is-on" href={ templ.SafeURL(view.URLAll) }>Strong only</a>
+								} else {
+									<a href={ templ.SafeURL(view.URLStrong) }>Strong only</a>
+								}
+							</div>
+						</div>
+						if view.Showing != "" {
+							<p class="wiki-meta">{ view.Showing }</p>
+						}
+						if view.HiddenWeak > 0 {
+							<p class="wiki-meta">{ strconv.Itoa(view.HiddenWeak) } weak matches hidden</p>
+						}
+						if len(view.Groups) == 0 && len(view.Cross) > 0 {
+							<section class="wiki-cross" aria-label="Across videos">
+								for _, c := range view.Cross {
+									<a class="wiki-moment" href={ templ.SafeURL(c.WebPath) }>
+										<span class="wiki-thumb"><img src={ c.Poster } alt=""/></span>
+										<span>
+											<span class="wiki-moment-title">{ c.Label }</span>
+											<span class="wiki-moment-meta">{ c.Meta } · { c.Range }</span>
+										</span>
+									</a>
+								}
+							</section>
+						}
+						if view.BodyHTML != "" {
+							<article class="wiki-prose">
+								@templ.Raw(view.BodyHTML)
+							</article>
+						}
+						for _, g := range view.Groups {
+							<section class={ WikiMomentClass(g.Weak) }>
+								<header>
+									if g.Initials != "" {
+										<span class="wiki-initials" aria-hidden="true">{ g.Initials }</span>
+									}
+									<span class="wiki-moment-who">
+										<strong>{ g.Uploader }</strong>
+										<span class="wiki-meta">
+											{ WikiCountNoun(g.Count, "moment", "moments") }
+											if g.VideoTitle != "" {
+												<span>· { WikiPlain(g.VideoTitle) }</span>
+											}
+										</span>
+									</span>
+									if g.Flag != "" {
+										if g.Weak {
+											<span class="wiki-flag is-weak">{ g.Flag }</span>
+										} else {
+											<span class="wiki-flag is-strong">{ g.Flag }</span>
+										}
+									}
+								</header>
+								for _, m := range g.Moments {
+									<a class="wiki-moment" href={ templ.SafeURL(m.WebPath) }>
+										<span class="wiki-thumb">
+											<img src={ m.Poster } alt=""/>
+											<span class="wiki-dur">{ m.Dur }</span>
+										</span>
+										<span class="wiki-moment-copy">
+											<span class="wiki-moment-title">{ m.Title }</span>
+											<span class="wiki-moment-meta">{ m.Meta }</span>
+										</span>
+									</a>
+								}
+							</section>
+						}
+					</div>
+					<aside class="wiki-side">
+						<section class="wiki-card">
+							<h2>Related topics</h2>
+							if len(view.Related) == 0 {
+								<p class="wiki-collapsed">No strong shared topics.</p>
+							} else {
+								<div class="wiki-root-cloud">
+									for _, t := range view.Related {
+										<a class="wiki-root" href={ templ.SafeURL(wiki.PageURL(wiki.TreeTopic, t.Slug)) }>
+											@wikiPersonMark(view.Nav.PersonColors, wiki.TreeTopic, t.Slug) {
+												{ WikiPlain(t.Title) }
+											}
+											<span>{ strconv.FormatInt(t.Count, 10) }</span>
+										</a>
+									}
+								</div>
+								<p class="wiki-meta">Count = shared moments, from strong matches only.</p>
+							}
+						</section>
+						if view.BodyHTML == "" {
+							<section class="wiki-card">
+								<h2>Page notes</h2>
+								<p class="wiki-note">Body is empty. Add a one-line who-is-this and the strong moment to lift it out of “stub”.</p>
+							</section>
+						}
+					</aside>
+				</div>
+				@wikiBrowseScript()
+			</div>
+		}
+	}
+}
+
+templ WikiGuide(username string, view WikiGuideView) {
+	@Layout(view.Page.Title, username) {
+		@Container("wide") {
+			<div class="wiki-shell">
+				<nav class="wiki-crumbs" aria-label="Breadcrumb">
+					<a href="/wiki">Wiki</a>
+					<span class="wiki-crumbs-sep">/</span>
+					<a href={ templ.SafeURL(wiki.TreeURL(view.Page.Tree)) }>{ wiki.TreeLabel(view.Page.Tree) }</a>
+					for i, part := range wiki.SlugParts(view.Page.Slug) {
+						<span class="wiki-crumbs-sep">/</span>
+						if i == len(wiki.SlugParts(view.Page.Slug))-1 {
+							<span>{ part }</span>
+						} else {
+							<a href={ templ.SafeURL(wiki.PageURL(view.Page.Tree, wiki.SlugPrefix(view.Page.Slug, i))) }>{ part }</a>
+						}
+					}
+				</nav>
+				@wikiNav(view.Nav)
+				<div class="wiki-guide">
+					<aside class="wiki-siblings">
+						<p class="wiki-kicker">{ view.RootLabel }</p>
+						@wikiSiblingList(view.Siblings, view.Nav.PersonColors)
+					</aside>
+					<div class="wiki-guide-main">
+						<header class="wiki-head wiki-head-split">
+							<div class="wiki-title-block">
+								<p class="wiki-kicker">{ view.Kicker }</p>
+								<h1>
+									@wikiPersonMark(view.Nav.PersonColors, view.Page.Tree, view.Page.Slug) {
+										{ WikiPlain(view.Page.Title) }
+									}
+								</h1>
+								<p class="wiki-meta">{ view.Page.Tree }/{ view.Page.Slug } · rev { strconv.FormatInt(int64(view.Page.Revision), 10) } · { view.Author } · { view.When }</p>
+							</div>
+							<div class="wiki-actions">
+								<a class="wiki-action" href={ templ.SafeURL(wiki.EditURL(view.Page.Tree, view.Page.Slug)) }>Edit</a>
+								<a class="wiki-action" href={ templ.SafeURL(wiki.HistoryURL(view.Page.Tree, view.Page.Slug)) }>History</a>
+							</div>
+						</header>
+						<div class="wiki-stats wiki-stats-4" aria-label="Guide stats">
+							<div><b>{ strconv.Itoa(view.Page.Nights) }</b><span>nights with cuts</span></div>
+							<div><b>{ strconv.Itoa(view.Page.StitchLinks) }</b><span>projects</span></div>
+							<div><b>{ strconv.Itoa(view.Page.TimestampCount) }</b><span>timestamps</span></div>
+							<div><b>{ strconv.Itoa(view.Page.WikiLinkCount) }</b><span>wiki links</span></div>
+						</div>
+						<details class="wiki-mobile-only wiki-disclosure">
+							<summary>On this page</summary>
+							@wikiTOC(view.TOC)
+						</details>
+						<article class="wiki-prose">
+							if view.HTML == "" {
+								<p class="wiki-collapsed">This page has no body yet.</p>
+							} else {
+								@templ.Raw(view.HTML)
+							}
+						</article>
+						<div class="wiki-mobile-only wiki-links-end">
+							<h2>Links out</h2>
+							@wikiLinkCloud(view.Links, view.Nav.PersonColors)
+						</div>
+					</div>
+					<aside class="wiki-toc-col">
+						<p class="wiki-kicker">On this page</p>
+						@wikiTOC(view.TOC)
+						<p class="wiki-kicker">Links out</p>
+						@wikiLinkCloud(view.Links, view.Nav.PersonColors)
+					</aside>
+				</div>
+				@wikiBrowseScript()
+			</div>
+		}
+	}
+}
+
+templ wikiSiblingList(items []WikiGuideSibling, colors map[string]string) {
+	<ul class="wiki-siblings-list">
+		for _, item := range items {
+			<li>
+				if item.Current {
+					<a class="is-current" href={ templ.SafeURL(item.Href) } aria-current="page">
+						@wikiPersonMark(colors, item.Tree, item.Slug) {
+							{ item.Title }
+						}
+					</a>
+				} else {
+					<a href={ templ.SafeURL(item.Href) }>
+						@wikiPersonMark(colors, item.Tree, item.Slug) {
+							{ item.Title }
+						}
+					</a>
+				}
+			</li>
+		}
+	</ul>
+}
+
+templ wikiTOC(heads []wiki.Heading) {
+	if len(heads) == 0 {
+		<p class="wiki-meta">No sections yet.</p>
+	} else {
+		<ul class="wiki-toc">
+			for _, h := range heads {
+				<li class={ WikiTOCClass(h.Level) }>
+					<a href={ templ.SafeURL("#" + h.ID) } data-wiki-toc>{ h.Text }</a>
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ wikiPersonMark(colors map[string]string, tree, slug string) {
+	if style := WikiPersonSwatchStyle(colors, tree, slug); style != "" {
+		<span class="inline-block h-3 w-3 shrink-0 border border-white/30" style={ style } title="Person color" aria-hidden="true"></span>
+	}
+	{ children... }
+}
+
+templ wikiLinkCloud(links []wiki.Link, colors map[string]string) {
+	if len(links) == 0 {
+		<p class="wiki-meta">No wiki links.</p>
+	} else {
+		<div class="wiki-root-cloud">
+			for _, l := range links {
+				<a class="wiki-root" href={ templ.SafeURL(wiki.PageURL(l.Tree, l.Slug)) }>
+					@wikiPersonMark(colors, l.Tree, l.Slug) {
+						{ WikiLinkLabel(l) }
+					}
+				</a>
+			}
+		</div>
+	}
+}
+
+templ WikiBulkConfirm(username string, view WikiBulkConfirmView) {
+	@Layout("Confirm wiki "+view.Action, username) {
+		@Container("wide") {
+			@wikiNav(view.Nav)
+			<header class="wiki-head">
+				<h1>Dry run · { view.Action }</h1>
+				<p class="wiki-summary">{ humanize.Comma(int64(view.Count)) } pages match. Nothing has been changed.</p>
+			</header>
+			if len(view.Sample) == 0 {
+				<p class="wiki-collapsed">No pages match.</p>
+			} else {
+				<ul class="wiki-samples">
+					for _, slug := range view.Sample {
+						<li>{ slug }</li>
+					}
+				</ul>
+				if view.Count > len(view.Sample) {
+					<p class="wiki-meta">First { strconv.Itoa(len(view.Sample)) } of { humanize.Comma(int64(view.Count)) }.</p>
+				}
+			}
+			<form method="post" action="/api/wiki/pages/bulk" class="wiki-actions">
+				<input type="hidden" name="html" value="1"/>
+				<input type="hidden" name="confirm_token" value="delete"/>
+				<input type="hidden" name="action" value={ view.Action }/>
+				<input type="hidden" name="tree" value={ view.Tree }/>
+				if view.Q != "" {
+					<input type="hidden" name="q" value={ view.Q }/>
+				}
+				if view.Prefix != "" {
+					<input type="hidden" name="prefix" value={ view.Prefix }/>
+				}
+				if view.Author != "" {
+					<input type="hidden" name="author" value={ view.Author }/>
+				}
+				if view.Weak {
+					<input type="hidden" name="weak" value="1"/>
+				}
+				if view.MinWindows > 0 {
+					<input type="hidden" name="min_windows" value={ strconv.Itoa(view.MinWindows) }/>
+				}
+				if view.MinChannels > 0 {
+					<input type="hidden" name="min_channels" value={ strconv.Itoa(view.MinChannels) }/>
+				}
+				for _, st := range view.Status {
+					<input type="hidden" name="status" value={ st }/>
+				}
+				for _, slug := range view.Slugs {
+					<input type="hidden" name="slugs" value={ slug }/>
+				}
+				<button type="submit" class="wiki-action is-primary">Confirm { view.Action }</button>
+				<a class="wiki-action" href={ templ.SafeURL(wiki.TreeURL(view.Tree)) }>Cancel</a>
+			</form>
+		}
+	}
+}
+
+templ WikiGone(username string, nav WikiNav, page wiki.Page, admin bool) {
+	@Layout(page.Title, username) {
+		@Container("wide") {
+			@wikiNav(nav)
+			<nav class="wiki-crumbs" aria-label="Breadcrumb">
+				<a href="/wiki">Wiki</a>
+				<span class="wiki-crumbs-sep">/</span>
+				<a href={ templ.SafeURL(wiki.TreeURL(page.Tree)) }>{ wiki.TreeLabel(page.Tree) }</a>
+				<span class="wiki-crumbs-sep">/</span>
+				<span>{ WikiPlain(page.Title) }</span>
+			</nav>
+			<header class="wiki-head">
+				<h1>{ WikiPlain(page.Title) }</h1>
+				<span class="wiki-status wiki-status-archived">deleted</span>
+				<p class="wiki-summary">This page was deleted. The page and its history are kept, and it stays out of lists and search.</p>
+			</header>
+			<a class="wiki-action" href={ templ.SafeURL(wiki.HistoryURL(page.Tree, page.Slug)) }>History</a>
+			if admin {
+				<form method="post" action="/api/wiki/pages/bulk">
+					<input type="hidden" name="html" value="1"/>
+					<input type="hidden" name="tree" value={ page.Tree }/>
+					<input type="hidden" name="action" value="restore"/>
+					<input type="hidden" name="slugs" value={ page.Slug }/>
+					<button type="submit" class="wiki-action">Restore</button>
+				</form>
+			}
+		}
+	}
+}
+
+templ wikiBrowseScript() {
+	<script>
+		(function () {
+			var filter = document.getElementById('wiki-topic-q');
+			var search = document.getElementById('wiki-tab-q');
+			var topics = document.getElementById('wiki-topic-results');
+			document.addEventListener('keydown', function (e) {
+				if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+				var t = e.target;
+				if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+				var box = filter || search;
+				if (!box) return;
+				e.preventDefault();
+				box.focus();
+			});
+			if (filter) {
+				if (filter.value) {
+					filter.focus();
+					var n = filter.value.length;
+					if (filter.setSelectionRange) filter.setSelectionRange(n, n);
+				}
+			}
+			topics?.addEventListener('click', function (event) {
+				var button = event.target.closest('[data-wiki-more]');
+				if (!button) return;
+				var id = button.getAttribute('data-wiki-more');
+				topics.querySelectorAll('[data-wiki-extra="' + id + '"]').forEach(function (el) { el.hidden = false; });
+				button.hidden = true;
+			});
+			function loadMoreTopics(link) {
+				if (!link || link._wikiLoading) return link && link._wikiLoading;
+				var row = link.closest('.wiki-more-row');
+				if (!row) return Promise.resolve();
+				var prev = link.getAttribute('href');
+				link._wikiLoading = fetch(prev, { credentials: 'same-origin' }).then(function (res) {
+					return res.text();
+				}).then(function (html) {
+					if (!link.isConnected || link.getAttribute('href') !== prev) {
+						link._wikiLoading = null;
+						return;
+					}
+					var doc = new DOMParser().parseFromString(html, 'text/html');
+					doc.querySelectorAll('.wiki-group').forEach(function (group) {
+						var existing = document.getElementById(group.id);
+						var fresh = group.querySelector('.wiki-chips, .wiki-cards');
+						var dest = existing && existing.querySelector('.wiki-chips, .wiki-cards');
+						if (existing && fresh && dest) {
+							while (fresh.firstChild) dest.appendChild(fresh.firstChild);
+							return;
+						}
+						row.parentNode.insertBefore(group, row);
+					});
+					var next = doc.querySelector('.wiki-more-row a');
+					var nextHref = next && next.getAttribute('href');
+					link._wikiLoading = null;
+					if (nextHref && nextHref !== prev) {
+						link.setAttribute('href', nextHref);
+						if (link.getBoundingClientRect().top < window.innerHeight + 600) return loadMoreTopics(link);
+					} else {
+						row.remove();
+					}
+				}).catch(function () { link._wikiLoading = null; });
+				return link._wikiLoading;
+			}
+			document.addEventListener('click', function (e) {
+				var more = e.target.closest && e.target.closest('.wiki-more-row a');
+				if (more) {
+					e.preventDefault();
+					loadMoreTopics(more);
+					return;
+				}
+				var jump = e.target.closest && e.target.closest('.wiki-jump a');
+				if (!jump) return;
+				var href = jump.getAttribute('href') || '';
+				if (href.charAt(0) !== '#') return;
+				e.preventDefault();
+				var id = href.slice(1);
+				var tries = 0;
+				var reveal = function () {
+					var el = document.getElementById(id);
+					if (el) {
+						el.scrollIntoView({ block: 'start' });
+						return;
+					}
+					if (tries++ > 25) return;
+					var link = document.querySelector('.wiki-more-row a');
+					if (!link) return;
+					Promise.resolve(loadMoreTopics(link)).then(reveal);
+				};
+				reveal();
+			});
+			if (topics && 'IntersectionObserver' in window) {
+				var moreIO = new IntersectionObserver(function (entries) {
+					entries.forEach(function (en) {
+						if (en.isIntersecting) loadMoreTopics(en.target);
+					});
+				}, { rootMargin: '600px' });
+				var observeMore = function () {
+					moreIO.disconnect();
+					var link = topics.querySelector('.wiki-more-row a');
+					if (link) moreIO.observe(link);
+				};
+				observeMore();
+				topics.addEventListener('wiki-topics-updated', observeMore);
+			}
+			topics?.addEventListener('change', function (event) {
+				if (event.target.id !== 'wiki-pick-stubs') return;
+				topics.querySelectorAll('.wiki-pick[data-stub="1"]').forEach(function (box) { box.checked = event.target.checked; });
+			});
+			var tocLinks = document.querySelectorAll('[data-wiki-toc]');
+			if (tocLinks.length && 'IntersectionObserver' in window) {
+				var heads = [];
+				tocLinks.forEach(function (a) {
+					var href = a.getAttribute('href') || '';
+					var el = href.charAt(0) === '#' ? document.getElementById(href.slice(1)) : null;
+					if (el) heads.push({el: el, a: a});
+				});
+				if (heads.length) {
+					var io = new IntersectionObserver(function (entries) {
+						entries.forEach(function (en) {
+							if (!en.isIntersecting) return;
+							heads.forEach(function (h) { h.a.classList.toggle('is-current', h.el === en.target); });
+						});
+					}, {rootMargin: '-15% 0px -70% 0px'});
+					heads.forEach(function (h) { io.observe(h.el); });
+				}
+			}
+		})();
+	</script>
+}

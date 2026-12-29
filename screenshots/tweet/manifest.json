@@ -1,0 +1,211 @@
+{
+  "capturedAt": "2026-10-28T02:55:58.200Z",
+  "fixture": "rewind-redesign-media",
+  "build": "9879D4B555B3A1700308C93586E006B6DEA8440D68497A6314108CB234B005F8",
+  "baseUrl": "http://localhost:19115",
+  "assets": [
+    "/static/dist/main.css?v=a963de6fc82d",
+    "/static/dist/main.js?v=a963de6fc82d"
+  ],
+  "targets": {
+    "video": "5cd1063e-c78a-5bf6-8a9b-af6352daa169",
+    "stitch": "54000000-0000-4000-8000-000000000001",
+    "show": "52000000-0000-4000-8000-000000000001",
+    "creator": "b9ee7600-9428-435b-86a2-c7d8786236fa",
+    "clip": "50000000-0000-4000-8000-000000000001"
+  },
+  "outputs": [
+    {
+      "file": "library.png",
+      "route": "/videos?scope=all",
+      "requiredSelector": "#videos-grid a",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "82060704855183928f3c7e9d70ab5f0c72729b15b004685dc34bad12ef14115a"
+    },
+    {
+      "file": "creators.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "bc1ec9ff3f0672f65e1336176dfe80c2e27d043a48d48f4e70c9ad175dce65c3"
+    },
+    {
+      "file": "clips.png",
+      "route": "/clips?scope=all",
+      "requiredSelector": "a[href*=\"clip=50000000-0000-4000-8000-000000000001\"]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "6704baefaa9816bb311a1d34abcf8f810af4b2f065aff153d941466039e06163"
+    },
+    {
+      "file": "stitch.png",
+      "route": "/stitch/54000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-stitch-workspace]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "58fab43b6b901319b34c14f0669f4bfb3872999684d5a110992a59ca916e9f8e"
+    },
+    {
+      "file": "shows.png",
+      "route": "/show-notes/52000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-show-workspace]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "649985de7624e1d93fa4edf5616cd6ec58b2ea6416141de18dbd435ac38e25ca"
+    },
+    {
+      "file": "network.png",
+      "route": "/network",
+      "requiredSelector": "#network-graph svg circle",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "13fb9e5cc6f5903ab43e842cc85ee6f5cded9aff7e28eadbf3631bea678de92e"
+    },
+    {
+      "file": "settings.png",
+      "route": "/settings",
+      "requiredSelector": "form",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "675469127aa0a1b14288072819b34d73a416274b4a907c69e8358a05d0dae2fe"
+    },
+    {
+      "file": "library-navigation.webm",
+      "route": "/videos?scope=all",
+      "requiredSelector": "#videos-grid a",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "a3e16dbb7eb05b39a8ab319cc1f4cfc1ca2e97d888bf9726ff687eaabb4b6646"
+    },
+    {
+      "file": "library-navigation.mp4",
+      "route": "/videos?scope=all",
+      "requiredSelector": "#videos-grid a",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "829814805e41e9e26a8aaab9d2729a6d9da12e3929b20410efd3eb57c226b2ea"
+    },
+    {
+      "file": "cut-playback.webm",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169/cut?clip=50000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-cut-page]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "32fc48a96b61a731b015a054d156fde3f5b47091bb6e6f7fab3bcba8812c5c39"
+    },
+    {
+      "file": "cut-playback.mp4",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169/cut?clip=50000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-cut-page]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "be637c4db2c5a3dbf6b4037633bba0f91eb191d933527cd9fc3157c78714368c"
+    },
+    {
+      "file": "theme-gallery.webm",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "all-four",
+      "mode": "dark-and-light",
+      "sha256": "ef9369b0348863c22af32c004b02c81d972d1cc9d1f3e7b44047aed208d0c8d5"
+    },
+    {
+      "file": "theme-gallery.mp4",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "all-four",
+      "mode": "dark-and-light",
+      "sha256": "20e3973ec543dbfbbe58b3291fb97dfff33c59d889d27e896d7033921e8a98d6"
+    },
+    {
+      "file": "network.webm",
+      "route": "/network",
+      "requiredSelector": "#network-graph svg circle",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "6e239984a6174661e31fca1a0b54398a6f75973a5b154a9069fa61fef7d7318b"
+    },
+    {
+      "file": "network.mp4",
+      "route": "/network",
+      "requiredSelector": "#network-graph svg circle",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "923dd1874fb7b0d5a6ca91f3e84ab87b59d2ab5a4e8a6d9fa3af4629175e61b0"
+    },
+    {
+      "file": "network-inspector.png",
+      "route": "/network",
+      "requiredSelector": "#network-inspector-panel",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "a1e62666f585259e37b7063b5e28cb612b991c6515d5777de4d1489d402dfb17"
+    }
+  ]
+}

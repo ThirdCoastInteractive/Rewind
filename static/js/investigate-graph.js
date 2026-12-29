@@ -1,6 +1,13 @@
+import { PageMutationObserver, onPageCleanup } from './lib/page-scope.js';
+
 (function () {
+  let mountedRoot = null;
+  let cleanupGraph = null;
+  const mountGraph = () => {
   const root = document.getElementById('investigate-graph');
-  if (!root) return;
+  if (!root || root === mountedRoot) return;
+  cleanupGraph?.();
+  mountedRoot = root;
 
   let data;
   try {
@@ -94,7 +101,10 @@
     title.textContent = [n.label, n.kind, n.meta].filter(Boolean).join(' · ');
     g.append(shape, text, title);
     const go = () => {
-      if (n.href) window.location.href = n.href;
+      if (n.href) {
+        if (window.RewindNavigation) window.RewindNavigation.navigate(n.href);
+        else window.location.href = n.href;
+      }
     };
     g.addEventListener('click', (e) => {
       if (g.dataset.dragged === '1') return;
@@ -181,12 +191,18 @@
   for (let i = 0; i < 90; i++) tick();
 
   let frames = 0;
-  const loop = () => {
-    if (frames++ > 200) return;
-    tick();
-    requestAnimationFrame(loop);
+  let cancelled = false;
+  let animationFrame = 0;
+  cleanupGraph = () => {
+    cancelled = true;
+    if (animationFrame) cancelAnimationFrame(animationFrame);
   };
-  requestAnimationFrame(loop);
+  const loop = () => {
+    if (cancelled || frames++ > 200) return;
+    tick();
+    animationFrame = requestAnimationFrame(loop);
+  };
+  animationFrame = requestAnimationFrame(loop);
 
   let scale = 1;
   let tx = 0;
@@ -269,4 +285,24 @@
       g.addEventListener('pointerup', onUp);
     });
   });
+  };
+  const syncGraph = () => {
+    const root = document.getElementById('investigate-graph');
+    if (!root && mountedRoot) {
+      cleanupGraph?.();
+      cleanupGraph = null;
+      mountedRoot = null;
+      return;
+    }
+    mountGraph();
+  };
+  const observer = new PageMutationObserver(syncGraph);
+  observer.observe(document.body, { childList: true, subtree: true });
+  onPageCleanup(() => {
+    observer.disconnect();
+    cleanupGraph?.();
+    cleanupGraph = null;
+    mountedRoot = null;
+  });
+  syncGraph();
 })();

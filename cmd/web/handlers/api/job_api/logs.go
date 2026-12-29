@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
@@ -32,6 +33,35 @@ type LogsResponse struct {
 	Offset int        `json:"offset"`
 }
 
+// The page uses a stable ID cursor while new lines arrive. Older clients
+// can still page by offset. Reject negative and overflowing SQL offsets.
+func logPage(r *http.Request) (limit, offset int, before int64) {
+	params := r.URL.Query()
+	n, err := strconv.ParseInt(params.Get("limit"), 10, 32)
+	if err != nil || n < 1 {
+		n = 50
+	}
+	limit = min(int(n), 1000)
+	before = math.MaxInt64
+	if id, err := strconv.ParseInt(params.Get("before"), 10, 64); err == nil && id > 0 {
+		return limit, 0, id
+	}
+	if off, err := strconv.ParseInt(params.Get("offset"), 10, 32); err == nil && off > 0 {
+		offset = int(off)
+	}
+	return
+}
+
+func logStreamCursor(r *http.Request) int64 {
+	var cursor int64
+	for _, value := range []string{r.URL.Query().Get("after"), r.Header.Get("Last-Event-ID")} {
+		if id, err := strconv.ParseInt(value, 10, 64); err == nil && id > cursor {
+			cursor = id
+		}
+	}
+	return cursor
+}
+
 // HandleLogs returns paginated logs for a specific job (JSON)
 func HandleLogs(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -46,7 +76,7 @@ func HandleLogs(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Handle
 		}
 
 		// Fetch the job
-		_, err = dbc.Queries(c.Request().Context()).GetDownloadJobByID(c.Request().Context(), jobUUID)
+		_, err = dbc.Queries(c.Request().Context()).GetDownloadJobStatus(c.Request().Context(), jobUUID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return c.JSON(404, map[string]string{"error": "Job not found"})
@@ -55,23 +85,11 @@ func HandleLogs(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Handle
 			return c.JSON(500, map[string]string{"error": "Failed to fetch job"})
 		}
 
-		// Get pagination params (default: last 50 lines)
-		limit := 50
-		offset := 0
-		if limitStr := c.QueryParam("limit"); limitStr != "" {
-			if _, err := fmt.Sscanf(limitStr, "%d", &limit); err == nil {
-				if limit > 1000 {
-					limit = 1000 // Cap at 1000
-				}
-			}
-		}
-		if offsetStr := c.QueryParam("offset"); offsetStr != "" {
-			fmt.Sscanf(offsetStr, "%d", &offset)
-		}
-
+		limit, offset, before := logPage(c.Request())
 		// Fetch logs (DESC order, then reverse)
 		logs, err := dbc.Queries(c.Request().Context()).GetYtdlpLogsForJobPaginated(c.Request().Context(), &db.GetYtdlpLogsForJobPaginatedParams{
 			JobID:      jobUUID,
+			BeforeID:   before,
 			PageLimit:  int32(limit),
 			PageOffset: int32(offset),
 		})
@@ -121,7 +139,7 @@ func HandleLogsStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.
 		}
 
 		// Fetch the job
-		_, err = dbc.Queries(c.Request().Context()).GetDownloadJobByID(c.Request().Context(), jobUUID)
+		_, err = dbc.Queries(c.Request().Context()).GetDownloadJobStatus(c.Request().Context(), jobUUID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return c.JSON(404, map[string]string{"error": "Job not found"})
@@ -142,12 +160,8 @@ func HandleLogsStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.
 			return c.JSON(500, map[string]string{"error": "Streaming not supported"})
 		}
 
-		// Start with epoch time to get all logs
-		lastTimestamp := pgtype.Timestamptz{
-			Time:  time.Unix(0, 0),
-			Valid: true,
-		}
-
+		afterID := logStreamCursor(c.Request())
+		const batchSize = 256
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		keepalive := time.NewTicker(15 * time.Second)
@@ -168,48 +182,43 @@ func HandleLogsStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.
 					return nil
 				}
 			case <-ticker.C:
-				// Fetch new logs since last timestamp
-				logs, err := dbc.Queries(ctx).GetYtdlpLogsForJobSince(ctx, &db.GetYtdlpLogsForJobSinceParams{
-					JobID: jobUUID,
-					Since: lastTimestamp,
-				})
-				if err != nil {
-					slog.Error("failed to fetch new ytdlp logs", "error", err)
-					continue
+				// Check terminal status first. A final line committed just before
+				// completion must be included in the subsequent read.
+				q := dbc.Queries(ctx)
+				status, statusErr := q.GetDownloadJobStatus(ctx, jobUUID)
+				if errors.Is(statusErr, pgx.ErrNoRows) {
+					return nil
 				}
-
-				for _, log := range logs {
-					// Send each log as an SSE event
-					c.Response().Write([]byte("event: log\n"))
-					c.Response().Write([]byte("data: "))
-					enc := json.NewEncoder(w)
-					entry := LogEntry{
-						ID:        log.ID,
-						Stream:    string(log.Stream),
-						Message:   log.Message,
-						CreatedAt: log.CreatedAt.Time,
+				for {
+					logs, err := q.GetYtdlpLogsForJobSince(ctx, &db.GetYtdlpLogsForJobSinceParams{
+						JobID: jobUUID, AfterID: afterID, BatchSize: batchSize,
+					})
+					if err != nil {
+						slog.Error("failed to fetch new ytdlp logs", "error", err)
+						break
 					}
-					if err := enc.Encode(entry); err != nil {
-						slog.Error("failed to encode log", "error", err)
+					for _, log := range logs {
+						data, err := json.Marshal(LogEntry{ID: log.ID, Stream: string(log.Stream), Message: log.Message, CreatedAt: log.CreatedAt.Time})
+						if err != nil {
+							return err
+						}
+						if _, err = fmt.Fprintf(c.Response(), "id: %d\nevent: log\ndata: %s\n\n", log.ID, data); err != nil {
+							return nil
+						}
+						afterID = log.ID
+					}
+					if len(logs) > 0 {
+						flusher.Flush()
+					}
+					if len(logs) == batchSize {
 						continue
 					}
-					c.Response().Write([]byte("\n\n"))
-					flusher.Flush()
-
-					// Update last timestamp
-					lastTimestamp = log.CreatedAt
-				}
-
-				// Check if job is finished
-				currentJob, err := dbc.Queries(ctx).GetDownloadJobByID(ctx, jobUUID)
-				if err == nil {
-					if currentJob.Status == db.JobStatusSucceeded || currentJob.Status == db.JobStatusFailed {
-						// Job is done, send completion event and close
-						c.Response().Write([]byte("event: complete\n"))
-						c.Response().Write([]byte("data: {\"status\": \"" + string(currentJob.Status) + "\"}\n\n"))
+					if statusErr == nil && (status == db.JobStatusSucceeded || status == db.JobStatusFailed || status == db.JobStatusCancelled) {
+						_, _ = fmt.Fprintf(c.Response(), "event: complete\ndata: {\"status\": %q}\n\n", status)
 						flusher.Flush()
 						return nil
 					}
+					break
 				}
 			}
 		}

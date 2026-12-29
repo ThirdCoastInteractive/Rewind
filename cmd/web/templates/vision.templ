@@ -1,94 +1,203 @@
 package templates
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/vision"
+	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
-templ VisualPage(username string, channels []*db.ListVisionChannelsRow, creators []*db.ListVisionCreatorsRow) {
-	@Layout("Visual search", username) {
+func visionOptionLabel(label string) string {
+	label = format.PlainTitle(label)
+	if label == "" || strings.HasPrefix(label, "$") {
+		return ""
+	}
+	return label
+}
+
+type VisualVideoChoice struct{ ID, Title string }
+type VisualPageOptions struct {
+	Query, Channel, Creator, Reference, VideoID, VideoQuery, Message string
+	Videos                                                           []VisualVideoChoice
+}
+
+func visualSignals(options VisualPageOptions) string {
+	raw, _ := json.Marshal(map[string]any{"visualquery": options.Query, "visualchannel": options.Channel, "visualcreator": options.Creator, "visualreference": options.Reference, "visualBusy": false, "visualError": "", "visualindexbusy": false})
+	return string(raw)
+}
+
+func visualInitialRequest(options VisualPageOptions) string {
+	if options.Query == "" && options.Reference == "" {
+		return "void 0"
+	}
+	query := url.Values{"render": {"1"}, "q": {options.Query}, "channel_id": {options.Channel}, "creator_id": {options.Creator}, "reference_id": {options.Reference}}
+	return fmt.Sprintf("$visualBusy = true; @get(%q, {retryMaxCount:1})", "/api/visual/search?"+query.Encode())
+}
+
+templ VisualPage(username string, channels []*db.ListVisionChannelsRow, creators []*db.ListVisionCreatorsRow, optional ...VisualPageOptions) {
+	{{ options := VisualPageOptions{} }}
+	if len(optional)>0 {
+		{{ options = optional[0] }}
+	}
+	{{ section := workspaceSection(ctx, "search", "search", "reference", "indexing") }}
+	{{ accessLevel, _ := ctx.Value(ctxkeys.AccessLevel).(string) }}
+	@Layout("Scenes", username) {
 		@Container("") {
-			<h1 class="page-heading text-xl">Visual search</h1>
-			<p class="text-white/60 mb-4">Find scenes by description or a reference image, then inspect the matching video frames. Lexical transcript search stays on Videos.</p>
-			<form action="/api/visual/search" method="get" data-on:submit__prevent="@get('/api/visual/search?render=1&amp;q=' + encodeURIComponent($visualquery) + '&amp;channel_id=' + encodeURIComponent($visualchannel) + '&amp;creator_id=' + encodeURIComponent($visualcreator))" data-signals="{visualquery:'',visualchannel:'',visualcreator:''}" class="flex flex-wrap gap-2 mb-4">
-				<input name="q" aria-label="Describe a scene" placeholder="A person holding a red guitar" data-bind:visualquery class="form-input flex-1 min-w-48"/>
-				<select aria-label="Channel" data-bind:visualchannel class="form-input">
-					<option value="">All channels</option>
-					for _,c:=range channels {
-						<option value={ c.ID.String() }>{ c.Label }</option>
+			<div class="scenes-workspace" data-section-workspace="scenes" data-section-selected={ section } data-signals={ visualSignals(options) }>
+				<header class="scenes-heading"><h1 class="page-heading">Scenes</h1><p class="text-muted">Find moments by describing a scene or using a reference image. Search spoken words in <a href="/videos" class="underline">{ libraryLabel }</a>.</p></header>
+				<nav class="section-tabs" role="tablist" aria-label="Scene tasks">
+					@SectionTab("scenes", "search", "Search", section, "scenes-panel-search")
+					@SectionTab("scenes", "reference", "Reference image", section, "scenes-panel-reference")
+					@SectionTab("scenes", "indexing", "Indexing", section, "scenes-panel-indexing")
+				</nav>
+				if options.Message!="" {
+					<p role="status" class="settings-feedback">{ options.Message }</p>
+				}
+				<section id="scenes-panel-search" data-section-panel="search" role="tabpanel" aria-labelledby="scenes-tab-search" hidden?={ section!="search" }>
+					<form action="/api/visual/search" method="get" data-init={ visualInitialRequest(options) } data-on:submit__prevent="$visualBusy = true; $visualError = ''; $visualreference = ''; window.RewindScenes.query($visualquery,$visualchannel,$visualcreator); @get('/api/visual/search?render=1&amp;q=' + encodeURIComponent($visualquery) + '&amp;channel_id=' + encodeURIComponent($visualchannel) + '&amp;creator_id=' + encodeURIComponent($visualcreator), {retryMaxCount:1})" class="scenes-search-form">
+						<label class="scenes-query">Describe a scene<input name="q" required aria-label="Describe a scene" placeholder="A person holding a red guitar" value={ options.Query } data-bind:visualquery class="form-input"/></label>
+						<label>
+							Channel
+							<select aria-label="Channel" data-bind:visualchannel class="form-input">
+								<option value="">All channels</option>
+								for _,c:=range channels {
+									if visionOptionLabel(c.Label) != "" {
+										<option value={ c.ID.String() } selected?={ options.Channel==c.ID.String() }>{ visionOptionLabel(c.Label) }</option>
+									}
+								}
+							</select>
+						</label>
+						<label>
+							Creator
+							<select aria-label="Creator" data-bind:visualcreator class="form-input">
+								<option value="">All creators</option>
+								for _,c:=range creators {
+									if visionOptionLabel(c.Label) != "" {
+										<option value={ c.ID.String() } selected?={ options.Creator==c.ID.String() }>{ visionOptionLabel(c.Label) }</option>
+									}
+								}
+							</select>
+						</label>
+						<button class="btn-primary btn-md" data-attr:disabled="$visualBusy">Search scenes</button>
+					</form>
+				</section>
+				<section id="scenes-panel-reference" data-section-panel="reference" role="tabpanel" aria-labelledby="scenes-tab-reference" hidden?={ section!="reference" }>
+					<h2 class="sub-heading">Find similar frames</h2>
+					<p class="text-muted mb-4">Upload a JPEG, PNG, or WebP image up to 8 MB. Rewind compares it with indexed video frames.</p>
+					<form action="/api/visual-references" method="post" enctype="multipart/form-data" class="scenes-reference-form">
+						<input type="hidden" name="redirect" value="1"/>
+						<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required aria-label="Reference image"/>
+						<button class="btn-primary btn-md">Find similar frames</button>
+					</form>
+				</section>
+				<div class="scenes-results" data-section-panel="search reference" hidden?={ section=="indexing" }>
+					<p role="status" data-show="$visualBusy" style="display:none" class="settings-feedback">Searching indexed scenes…</p>
+					<p role="alert" data-show="$visualError !== ''" data-text="$visualError" style="display:none" class="settings-feedback"></p>
+					<div data-show="!$visualBusy">
+						@VisualResults(nil, "", false)
+					</div>
+				</div>
+				<section id="scenes-panel-indexing" data-section-panel="indexing" role="tabpanel" aria-labelledby="scenes-tab-indexing" hidden?={ section!="indexing" }>
+					<h2 class="sub-heading">Index video scenes</h2>
+					<p class="text-muted mb-4">Build searchable samples from downloaded media. Choose a video by title, then set the range. An empty end time means the end of the video.</p>
+					@VisualPickerSearch(options)
+					<button type="button" hidden data-fragment-request="scene-picker" data-on:fragment-request="@get(el.dataset.url, {headers:{'X-Rewind-Fragment':'scene-picker'}, filterSignals:{include:/^$/},retry:'never'})"></button>
+					<p data-fragment-status="scene-picker" role="status" class="text-muted"></p>
+					<form id="scenes-index-form" action="/api/visual-index" method="post" data-fragment-target="scene-index" data-indicator:visualindexbusy data-on:submit__prevent="window.RewindFragmentForms.clear('scene-index'); @post(el.action, {contentType:'form', selector:'#scenes-index-form', headers:{'X-Rewind-Fragment':'scene-index'}, filterSignals:{include:/^$/},retry:'never'})" class="scenes-index-form">
+						@VisualVideoPicker(options)
+						<label>Start (seconds)<input class="form-input font-mono" type="number" name="start" min="0" step="any" value="0"/></label>
+						<label>End (seconds)<input class="form-input font-mono" type="number" name="end" min="0" step="any"/></label>
+						<label class="scenes-density"><input type="checkbox" name="dense" value="true"/> One-second samples</label>
+						<button class="btn-primary btn-md" data-attr:disabled="$visualindexbusy">Queue indexing</button>
+						@VisualIndexStatus("")
+					</form>
+					if accessLevel=="admin" {
+						<a href="/admin/processing" class="underline">Processing</a>
+					} else {
+						<p class="text-muted">Indexing runs in the background. Search again when processing finishes.</p>
 					}
-				</select>
-				<select aria-label="Creator" data-bind:visualcreator class="form-input">
-					<option value="">All creators</option>
-					for _,c:=range creators {
-						<option value={ c.ID.String() }>{ c.Label }</option>
-					}
-				</select>
-				<button class="btn-primary">Search scenes</button>
-			</form>
-			<form action="/api/visual-references" method="post" enctype="multipart/form-data" class="flex gap-2 mb-6">
-				<input type="hidden" name="redirect" value="1"/>
-				<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required aria-label="Reference image"/>
-				<button class="ghost-btn-sm">Find similar frames</button>
-			</form>
-			<div id="visual-results" data-init="if (new URLSearchParams(location.search).has('reference_id')) { @get('/api/visual/search?render=1&amp;reference_id=' + encodeURIComponent(new URLSearchParams(location.search).get('reference_id'))) }"></div>
-			<section class="border border-white/20 p-4 my-6" aria-label="Visual indexing">
-				<h2 class="font-bold mb-2">Index video scenes</h2>
-				<p class="text-sm text-white/60 mb-3">Build searchable scene samples for a video. Leave the end time blank to index through the end.</p>
-				<form action="/api/visual-index" method="post" class="flex flex-wrap items-end gap-3">
-					<label>Video ID<input class="form-input block" name="video_id" required/></label>
-					<label>Start (seconds)<input class="form-input block" type="number" name="start" min="0" step="any" value="0"/></label>
-					<label>End (seconds)<input class="form-input block" type="number" name="end" min="0" step="any"/></label>
-					<label><input type="checkbox" name="dense" value="true"/> One-second samples</label>
-					<button class="btn-primary">Queue indexing</button>
-					<a href="/jobs" class="underline">View jobs</a>
-				</form>
-			</section>
-			<a href="/compilations" class="text-white/60 underline ml-4">Open compilations</a>
+				</section>
+			</div>
 		}
 	}
 }
 
-templ VisualResults(rows []vision.Moment, message string) {
+templ VisualVideoPicker(options VisualPageOptions) {
+	<div id="visual-video-picker">
+		<label class="scenes-index-video">
+			Video
+			<select class="form-input" name="video_id" required>
+				<option value="">Choose a video</option>
+				for _, video := range options.Videos {
+					<option value={ video.ID } selected?={ video.ID == options.VideoID }>{ format.PlainTitle(video.Title) }</option>
+				}
+			</select>
+		</label>
+		if len(options.Videos) == 0 {
+			<p class="text-muted">No matching videos are available. Try another title or archive media in <a href="/videos" class="underline">Library</a>.</p>
+		}
+	</div>
+}
+
+templ VisualResults(rows []vision.Moment, message string, optional ...bool) {
+	{{ searched := true }}
+	if len(optional)>0 {
+		{{ searched = optional[0] }}
+	}
 	<div id="visual-results">
 		if message!="" {
-			<p role="alert" class="text-red-300 mb-4">{ message }</p>
+			<p role="alert" class="text-ink mb-4">{ message }</p>
+		}
+		if len(rows)==0 && message=="" {
+			<div class="scenes-empty" role="status">
+				if searched {
+					<h2>No matching scenes</h2>
+					<p>Try another description, broaden the filters, or index more videos.</p>
+				} else {
+					<h2>Describe a scene to begin</h2>
+					<p>Search finds moments in videos that have a scene index. You can also upload a reference image or index a video.</p>
+				}
+			</div>
 		}
 		<div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
 			for _,row:=range rows {
 				{{ r := row.Hit }}
 				<article class="border border-white/20 p-3">
 					<a href={ templ.SafeURL(fmt.Sprintf("/videos/%s?t=%.3f", r.VideoID.String(), r.SampleTs)) }>
-						<img loading="lazy" src={ fmt.Sprintf("/api/videos/%s/frame?t=%.6f&quality=preview", r.VideoID.String(), r.SampleTs) } alt={ r.Title } class="w-full object-contain"/>
-						<h2 class="font-bold mt-2">{ r.Title }</h2>
+						<img loading="lazy" src={ fmt.Sprintf("/api/videos/%s/frame?t=%.6f&quality=preview", r.VideoID.String(), r.SampleTs) } alt={ format.PlainTitle(r.Title) } class="w-full object-contain"/>
+						<h2 class="font-bold mt-2">{ format.PlainTitle(r.Title) }</h2>
 					</a>
-					<p class="text-sm text-white/60">{ fmt.Sprintf("%.1fs · similarity %.3f · %s",r.SampleTs,r.Similarity,r.Status) }</p>
+					<p class="text-sm text-muted">{ fmt.Sprintf("%.1fs · similarity %.3f · %s",r.SampleTs,r.Similarity,r.Status) }</p>
 					<a class="underline text-sm" target="_blank" href={ templ.SafeURL(fmt.Sprintf("/api/videos/%s/frame?t=%.6f&quality=detail", r.VideoID.String(), r.SampleTs)) }>Inspect full frame</a>
 					if len(row.Windows) > 0 {
-						<ul class="text-xs text-white/60 mt-2">
+						<ul class="text-xs text-muted mt-2">
 							for _,w:=range row.Windows {
-								<li>{ fmt.Sprintf("%s · %.0f–%.0fs", w.Title, w.StartTs, w.EndTs) }</li>
+								<li>{ fmt.Sprintf("%s · %.0f–%.0fs", format.PlainTitle(w.Title), w.StartTs, w.EndTs) }</li>
 							}
 						</ul>
 					}
 					<div class="flex flex-wrap gap-2 mt-3">
 						<form action="/show-notes" method="post">
-							<input type="hidden" name="title" value={ fmt.Sprintf("%s @ %.1fs", r.Title, r.SampleTs) }/>
+							<input type="hidden" name="title" value={ fmt.Sprintf("%s @ %.1fs", format.PlainTitle(r.Title), r.SampleTs) }/>
 							<input type="hidden" name="video_id" value={ r.VideoID.String() }/>
 							<input type="hidden" name="t" value={ fmt.Sprintf("%.3f", r.SampleTs) }/>
 							<button class="ghost-btn-sm">Use in notes</button>
-						</form>
-						<form action="/api/compilations/segments" method="post">
-							<input type="hidden" name="video_id" value={ r.VideoID.String() }/>
-							<input type="hidden" name="start" value={ fmt.Sprintf("%.3f", r.SampleTs) }/>
-							<input type="hidden" name="end" value={ fmt.Sprintf("%.3f", r.SampleTs+5) }/>
-							<input type="hidden" name="title" value={ r.Title }/>
-							<button class="ghost-btn-sm">Add to compilation</button>
 						</form>
 					</div>
 				</article>
 			}
 		</div>
 	</div>
+}
+
+templ VisualPickerSearch(options VisualPageOptions) {
+	<form id="visual-picker-search" action="/visual" method="get" data-fragment-form="scene-picker" class="scenes-picker-search"><input type="hidden" name="section" value="indexing"/><input type="hidden" name="video_id" value={ options.VideoID }/><label>Find a video<input name="video_q" value={ options.VideoQuery } placeholder="Title or creator" class="form-input"/></label><button class="btn-secondary btn-md">Find videos</button></form>
+}
+
+templ VisualIndexStatus(message string) {
+	<p id="visual-index-status" data-fragment-status="scene-index" role="status" class="text-muted">{ message }</p>
 }

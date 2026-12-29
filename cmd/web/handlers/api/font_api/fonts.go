@@ -1,6 +1,7 @@
 package font_api
 
 import (
+	"io"
 	"log/slog"
 	"strings"
 
@@ -9,6 +10,8 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 	"thirdcoast.systems/rewind/pkg/typefaces"
 )
 
@@ -104,6 +107,43 @@ func HandleRemove(sm *auth.SessionManager) echo.HandlerFunc {
 		}
 		id := strings.TrimSpace(c.Param("id"))
 		if err := typefaces.Uninstall(id); err != nil {
+			return c.String(400, err.Error())
+		}
+		sse := datastar.NewSSE(c.Response().Writer, c.Request())
+		common.SetSSEHeaders(c)
+		return sse.PatchElementTempl(components.FontsInstalled(typefaces.Installed()), datastar.WithSelectorID("font-installed"))
+	}
+}
+
+// HandleUpload installs one admin-supplied .ttf or .otf and refreshes the installed list.
+func HandleUpload(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		userID, _, err := sm.GetSession(c.Request())
+		if err != nil {
+			return c.String(401, "unauthorized")
+		}
+		uid, err := common.ParseUUID(userID)
+		if err != nil {
+			return c.String(401, "unauthorized")
+		}
+		if err := runtimecfg.RequireAdmin(c.Request().Context(), dbc, uid); err != nil {
+			return c.String(403, err.Error())
+		}
+		fh, err := c.FormFile("font")
+		if err != nil {
+			return c.String(400, "font file is required")
+		}
+		src, err := fh.Open()
+		if err != nil {
+			return c.String(400, "font file is required")
+		}
+		defer src.Close()
+		data, err := io.ReadAll(io.LimitReader(src, 5<<20+1))
+		if err != nil {
+			return c.String(400, err.Error())
+		}
+		if _, err := typefaces.SaveUpload(data, fh.Filename); err != nil {
+			slog.Warn("font upload", "file", fh.Filename, "error", err)
 			return c.String(400, err.Error())
 		}
 		sse := datastar.NewSSE(c.Response().Writer, c.Request())

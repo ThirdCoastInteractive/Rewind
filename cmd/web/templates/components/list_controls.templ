@@ -1,0 +1,92 @@
+package components
+
+// PageSelection connects a set of card buttons to the page's Datastar signals.
+// Mode and IDs are signal expressions. Reset clears any page-specific inputs.
+type PageSelection struct {
+	ID, Mode, IDs, Reset string
+}
+
+func (s PageSelection) done() string {
+	return s.Mode + " = false; " + s.IDs + " = []; " + s.Reset
+}
+
+templ SelectionToggle(s PageSelection, label string) {
+	<button
+		type="button"
+		id={ s.ID }
+		class="ghost-btn-sm ui-selection-toggle"
+		data-attr:aria-pressed={ s.Mode + " ? 'true' : 'false'" }
+		data-on:click={ "if (" + s.Mode + ") { " + s.done() + " } else { " + s.Mode + " = true }" }
+	>
+		<i class="fa-sharp fa-solid fa-square-check" aria-hidden="true"></i>
+		<span data-show={ "!" + s.Mode }>{ label }</span>
+		<span data-show={ s.Mode } style="display:none">Done selecting</span>
+	</button>
+}
+
+// CardSelection overlays the card only in selection mode. Outside it the
+// corner check is a shortcut to start a selection without opening the card.
+templ CardSelection(s PageSelection, value, title string) {
+	<button
+		type="button"
+		class="ui-card-selection"
+		value={ value }
+		aria-label={ "Select " + title }
+		data-selection-for={ s.ID }
+		data-class:is-selecting={ s.Mode }
+		data-attr:aria-pressed={ s.IDs + ".includes(el.value) ? 'true' : 'false'" }
+		data-on:click={ s.Mode + " = true; " + s.IDs + " = " + s.IDs + ".includes(el.value) ? " + s.IDs + ".filter(id => id !== el.value) : " + s.IDs + ".concat([el.value])" }
+	>
+		<i class="fa-sharp fa-solid fa-check" aria-hidden="true"></i>
+	</button>
+}
+
+templ PageSelectionBar(s PageSelection) {
+	@BulkSelection(s.IDs+".length", templ.Attributes{"data-show": s.Mode, "style": "display:none", "class": "ui-page-selection"}) {
+		<button type="button" class="ghost-btn-sm" data-on:click={ s.IDs + " = Array.from(document.querySelectorAll('[data-selection-for=" + s.ID + "]'), button => button.value)" }>Select page</button>
+		<button type="button" class="ghost-btn-sm" data-show={ s.IDs + ".length > 0" } data-on:click={ s.IDs + " = []" }>Clear</button>
+		{ children... }
+		<button type="button" class="ghost-btn-sm" data-on:click={ s.done() + "; requestAnimationFrame(() => document.getElementById('" + s.ID + "')?.focus())" }>Done</button>
+	}
+}
+
+// SearchField keeps the public label and presentation consistent while the caller owns the query.
+templ SearchField(id, label, placeholder, value string, attrs templ.Attributes) {
+	<input
+		type="search"
+		if id != "" {
+			id={ id }
+		}
+		aria-label={ label }
+		placeholder={ placeholder }
+		value={ value }
+		{ uiAttrsWithClass(attrs, "ui-search-field")... }
+	/>
+}
+
+// BulkSelection exposes the selection count and lays out the caller's available actions.
+templ BulkSelection(count string, attrs templ.Attributes) {
+	<div { uiAttrsWithClass(attrs, "ui-bulk-selection")... }>
+		<span class="ui-bulk-count" role="status" aria-atomic="true" data-text={ "(" + count + ") + ' selected'" }>0 selected</span>
+		{ children... }
+	</div>
+}
+
+// ActionFeedback is a stable patch target for the result of an in-place action.
+templ ActionFeedback(id, message string, failed bool, attrs templ.Attributes) {
+	<div id={ id } { uiAttrsWithClass(attrs, "ui-action-feedback")... }>
+		if message != "" {
+			if failed {
+				<p role="alert">{ message }</p>
+			} else {
+				<p role="status">{ message }</p>
+			}
+		}
+		{ children... }
+	</div>
+}
+
+// ActionError is the local transport error target inside a data-studio-action owner.
+templ ActionError() {
+	<span class="ui-action-error" data-studio-action-error role="alert" hidden></span>
+}

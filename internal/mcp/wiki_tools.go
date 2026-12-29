@@ -27,15 +27,30 @@ type WikiStore interface {
 // Types mirror internal/wiki so the store leaf can satisfy WikiStore without mcp owning schema.
 
 type WikiPage struct {
-	Tree      string      `json:"tree"`
-	Slug      string      `json:"slug"`
-	Title     string      `json:"title"`
-	Body      string      `json:"body,omitempty"`
-	Revision  int32       `json:"revision"`
-	CreatorID pgtype.UUID `json:"-"`
-	ChannelID pgtype.UUID `json:"-"`
-	UpdatedBy string      `json:"updated_by,omitempty"`
-	UpdatedAt time.Time   `json:"updated_at,omitempty"`
+	Tree           string      `json:"tree"`
+	Slug           string      `json:"slug"`
+	Title          string      `json:"title"`
+	Body           string      `json:"body,omitempty"`
+	Revision       int32       `json:"revision"`
+	CreatorID      pgtype.UUID `json:"-"`
+	ChannelID      pgtype.UUID `json:"-"`
+	UpdatedBy      string      `json:"updated_by,omitempty"`
+	UpdatedAt      time.Time   `json:"updated_at,omitempty"`
+	Status         string      `json:"status,omitempty"`
+	Hidden         bool        `json:"hidden,omitempty"`
+	WindowCount    int         `json:"window_count,omitempty"`
+	ChannelCount   int         `json:"channel_count,omitempty"`
+	EpisodeCount   int         `json:"episode_count,omitempty"`
+	TopChannel     string      `json:"top_channel,omitempty"`
+	LastMomentAt   time.Time   `json:"last_moment_at,omitempty"`
+	SampleTitles   []string    `json:"sample_titles,omitempty"`
+	Nights         int         `json:"nights,omitempty"`
+	StitchLinks    int         `json:"stitch_links,omitempty"`
+	TimestampCount int         `json:"timestamp_count,omitempty"`
+	WikiLinkCount  int         `json:"wiki_link_count,omitempty"`
+	WeakCount      int         `json:"weak_count,omitempty"`
+	ConfidentCount int         `json:"confident_count,omitempty"`
+	RuntimeSeconds int         `json:"runtime_seconds,omitempty"`
 }
 
 type WikiRevision struct {
@@ -88,18 +103,23 @@ const wikiDiffTruncate = 4000
 func SetWikiStore(s WikiStore) { wikiStore = s }
 
 func registerWikiTools(srv *mcpsdk.Server, dbc *db.DatabaseConnection) {
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_search", Description: "Full-text search vault pages. Optional tree and creator_id filters."}, wikiSearchMCP())
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_get", Description: "Get one vault page by tree+slug, or creator home via creator_id. Topic pages include inferred archive windows from context-window binds."}, wikiGetMCP(dbc))
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_pages_for", Description: "List vault pages attached to a creator_id and/or channel_id."}, wikiPagesForMCP())
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_search", Description: "Full-text search vault pages. query is the search text; q is an alias. If both are set they must match after trim. Optional tree and creator_id filters. Archived pages are omitted."}, wikiSearchMCP())
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_get", Description: "Get one vault page by tree+slug, or creator home via creator_id. Topic pages include inferred archive windows from context-window binds. An archived page is an error. The body is not returned."}, wikiGetMCP(dbc))
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_pages_for", Description: "List vault pages attached to a creator_id and/or channel_id. Archived pages are omitted."}, wikiPagesForMCP())
 	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "list_topic_windows", Description: "List playable context windows bound to a canonical topic (slug or search query). Cross-channel evidence; inferred from context windows, not wiki prose. Use this to hang clips and wiki citations across sources (e.g. a rant and a city-council meeting on the same subject)."}, listTopicWindowsMCP(dbc))
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_put", Description: "Create or update a vault page with optimistic concurrency. Summary is required. Markdown body; inline media plays on the page: ![label](rewind://video/{uuid}), ![label](rewind://video/{uuid}#t=start,end), ![label](rewind://clip/{uuid}), ![still](rewind://video/{uuid}/thumbnail), ![frame](rewind://video/{uuid}/frame?t=seconds). A paragraph that is only a rewind://video or rewind://clip link also plays inline. Requires mcp:write."}, wikiPutMCP())
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_history", Description: "List vault page revisions newest first (summary, actor, truncated diff)."}, wikiHistoryMCP())
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_diff", Description: "Unified diff between two vault page revisions."}, wikiDiffMCP())
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_put", Description: "Create or update a vault page with optimistic concurrency. Update shared clipping guidance when an editor asks for a lasting change. Summary is required. Markdown body; inline media plays on the page: ![label](rewind://video/{uuid}), ![label](rewind://video/{uuid}#t=start,end), ![label](rewind://clip/{uuid}), ![still](rewind://video/{uuid}/thumbnail), ![frame](rewind://video/{uuid}/frame?t=seconds). A paragraph that is only a rewind://video or rewind://clip link also plays inline. Requires mcp:write."}, wikiPutMCP())
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_history", Description: "List vault page revisions newest first (summary, actor, truncated diff). An archived page is an error. Revisions are not returned."}, wikiHistoryMCP())
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_diff", Description: "Unified diff between two vault page revisions. An archived page is an error. The diff is not returned."}, wikiDiffMCP())
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_list", Description: "List vault pages with status, moment counts, and title search. query is the title filter; q is an alias. If both are set they must match after trim. Read-only. Archived pages are omitted. has_more is false and next_cursor is null when the page is finished."}, wikiListMCP(dbc))
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_bulk_status", Description: "Hide, archive, or restore vault pages by slug list or by the same filter as wiki_list. A status filter cannot select archived pages. dry_run returns the count and the first 50 slugs. A real run needs mcp:write and confirm_token."}, wikiBulkStatusMCP(dbc))
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_moment_move", Description: "Rebind topic moments onto another topic. Creates the target topic and a stub page when they are missing. Needs mcp:write. Logged on both pages."}, wikiMomentMoveMCP(dbc))
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "wiki_moment_keep", Description: "Mark topic moments as kept so a weak-match flag stays hidden. Does not change the match score. Needs mcp:write."}, wikiMomentKeepMCP(dbc))
 }
 
 type wikiSearchArgs struct {
-	Q         string `json:"q" jsonschema:"Full-text search query"`
-	Tree      string `json:"tree,omitempty" jsonschema:"Optional tree: creator, channel, clipping, topic"`
+	Query     string `json:"query,omitempty" jsonschema:"Full-text search text. q is an alias."`
+	Q         string `json:"q,omitempty" jsonschema:"Alias for query."`
+	Tree      string `json:"tree,omitempty" jsonschema:"Optional tree: creator, channel, clipping, topic, docs"`
 	CreatorID string `json:"creator_id,omitempty" jsonschema:"Optional creator UUID filter"`
 }
 
@@ -115,7 +135,7 @@ type wikiPagesForArgs struct {
 }
 
 type wikiPutArgs struct {
-	Tree             string `json:"tree" jsonschema:"Page tree: creator, channel, clipping, topic"`
+	Tree             string `json:"tree" jsonschema:"Page tree: creator, channel, clipping, topic, docs"`
 	Slug             string `json:"slug" jsonschema:"Page slug (may include / for nested paths)"`
 	Title            string `json:"title" jsonschema:"Page title"`
 	Body             string `json:"body" jsonschema:"Markdown body. Inline media: ![label](rewind://video/{uuid}), ![label](rewind://video/{uuid}#t=start,end), ![label](rewind://clip/{uuid}), stills via /thumbnail or /frame?t=seconds."`
@@ -137,15 +157,35 @@ type wikiDiffArgs struct {
 	ToRev   int32  `json:"to_rev" jsonschema:"Newer revision"`
 }
 
+// resolveWikiQuery returns the trimmed search text. query is primary and q is
+// an alias. An empty string is unset. Both set to different text is an error.
+func resolveWikiQuery(query, q string) (string, error) {
+	query = strings.TrimSpace(query)
+	q = strings.TrimSpace(q)
+	if query != "" && q != "" && query != q {
+		return "", fmt.Errorf("query and q differ")
+	}
+	if query != "" {
+		return query, nil
+	}
+	return q, nil
+}
+
 func wikiSearchMCP() func(context.Context, *mcpsdk.CallToolRequest, *wikiSearchArgs) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *wikiSearchArgs) (*mcpsdk.CallToolResult, any, error) {
-		store, err := requireWikiStore()
+		if a == nil {
+			a = &wikiSearchArgs{}
+		}
+		q, err := resolveWikiQuery(a.Query, a.Q)
 		if err != nil {
 			return nil, nil, err
 		}
-		q := strings.TrimSpace(a.Q)
 		if q == "" {
-			return nil, nil, fmt.Errorf("q is required")
+			return nil, nil, fmt.Errorf("query is required")
+		}
+		store, err := requireWikiStore()
+		if err != nil {
+			return nil, nil, err
 		}
 		creatorID, err := optionalUUID(a.CreatorID)
 		if err != nil {
@@ -155,12 +195,22 @@ func wikiSearchMCP() func(context.Context, *mcpsdk.CallToolRequest, *wikiSearchA
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(map[string]any{"pages": hits})
+		visible := make([]WikiSearchHit, 0, len(hits))
+		for _, hit := range hits {
+			if hit.Status == wiki.StatusArchived {
+				continue
+			}
+			visible = append(visible, hit)
+		}
+		return jsonResult(map[string]any{"pages": visible})
 	}
 }
 
 func wikiGetMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *wikiGetArgs) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *wikiGetArgs) (*mcpsdk.CallToolResult, any, error) {
+		if a == nil {
+			a = &wikiGetArgs{}
+		}
 		store, err := requireWikiStore()
 		if err != nil {
 			return nil, nil, err
@@ -190,6 +240,9 @@ func wikiGetMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallTo
 		}
 		page, err := store.Get(ctx, tree, slug)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := rejectArchivedWiki(page); err != nil {
 			return nil, nil, err
 		}
 		out := pageJSON(page)
@@ -278,6 +331,9 @@ func wikiPagesForMCP() func(context.Context, *mcpsdk.CallToolRequest, *wikiPages
 		}
 		out := make([]map[string]any, 0, len(pages))
 		for i := range pages {
+			if pages[i].Status == wiki.StatusArchived {
+				continue
+			}
 			out = append(out, pageJSON(&pages[i]))
 		}
 		return jsonResult(map[string]any{"pages": out})
@@ -339,6 +395,13 @@ func wikiHistoryMCP() func(context.Context, *mcpsdk.CallToolRequest, *wikiHistor
 		if tree == "" || slug == "" {
 			return nil, nil, fmt.Errorf("tree and slug are required")
 		}
+		page, err := store.Get(ctx, tree, slug)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := rejectArchivedWiki(page); err != nil {
+			return nil, nil, err
+		}
 		revs, err := store.History(ctx, tree, slug)
 		if err != nil {
 			return nil, nil, err
@@ -373,6 +436,13 @@ func wikiDiffMCP() func(context.Context, *mcpsdk.CallToolRequest, *wikiDiffArgs)
 		if tree == "" || slug == "" {
 			return nil, nil, fmt.Errorf("tree and slug are required")
 		}
+		page, err := store.Get(ctx, tree, slug)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := rejectArchivedWiki(page); err != nil {
+			return nil, nil, err
+		}
 		diff, err := store.Diff(ctx, tree, slug, a.FromRev, a.ToRev)
 		if err != nil {
 			return nil, nil, err
@@ -385,6 +455,15 @@ func wikiDiffMCP() func(context.Context, *mcpsdk.CallToolRequest, *wikiDiffArgs)
 			"diff":     diff,
 		})
 	}
+}
+
+// rejectArchivedWiki keeps an archived page out of bot read tools. The error
+// names the status and does not include the title or body.
+func rejectArchivedWiki(page *WikiPage) error {
+	if page != nil && page.Status == wiki.StatusArchived {
+		return fmt.Errorf("wiki page is archived")
+	}
+	return nil
 }
 
 func requireWikiStore() (WikiStore, error) {
@@ -429,13 +508,30 @@ func pageJSON(p *WikiPage) map[string]any {
 		return nil
 	}
 	out := map[string]any{
-		"tree":       p.Tree,
-		"slug":       p.Slug,
-		"title":      p.Title,
-		"body":       p.Body,
-		"revision":   p.Revision,
-		"updated_by": p.UpdatedBy,
-		"updated_at": p.UpdatedAt,
+		"tree":            p.Tree,
+		"slug":            p.Slug,
+		"title":           p.Title,
+		"body":            p.Body,
+		"revision":        p.Revision,
+		"updated_by":      p.UpdatedBy,
+		"updated_at":      p.UpdatedAt,
+		"status":          p.Status,
+		"hidden":          p.Hidden,
+		"window_count":    p.WindowCount,
+		"channel_count":   p.ChannelCount,
+		"episode_count":   p.EpisodeCount,
+		"top_channel":     p.TopChannel,
+		"sample_titles":   p.SampleTitles,
+		"nights":          p.Nights,
+		"stitch_links":    p.StitchLinks,
+		"timestamp_count": p.TimestampCount,
+		"wiki_link_count": p.WikiLinkCount,
+		"weak_count":      p.WeakCount,
+		"confident_count": p.ConfidentCount,
+		"runtime_seconds": p.RuntimeSeconds,
+	}
+	if !p.LastMomentAt.IsZero() {
+		out["last_moment_at"] = p.LastMomentAt
 	}
 	if p.CreatorID.Valid {
 		out["creator_id"] = uuidString(p.CreatorID)
@@ -464,19 +560,22 @@ func wikiSummaryFor(ctx context.Context, creatorID, channelID pgtype.UUID, homeH
 	var home, clipping *WikiPage
 	for i := range pages {
 		p := &pages[i]
+		if p.Hidden || p.Status == "archived" {
+			continue
+		}
 		switch p.Tree {
 		case "creator":
 			if home == nil || (homeHint != "" && p.Slug == homeHint) {
 				home = p
 			}
 		case "clipping":
-			if clipping == nil {
+			if clipping == nil && isShowFormat(*p) {
 				clipping = p
 			}
 		}
 	}
 	if home == nil && homeHint != "" {
-		if p, err := wikiStore.Get(ctx, "creator", homeHint); err == nil {
+		if p, err := wikiStore.Get(ctx, "creator", homeHint); err == nil && p != nil && p.Status != wiki.StatusArchived {
 			home = p
 		}
 	}

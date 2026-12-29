@@ -74,12 +74,64 @@ func TestGetVideoInvalidTenantFailClosed(t *testing.T) {
 	}
 }
 
+type fakePreviewMetadataLookup struct {
+	row          *db.GetVideoPreviewMetadataRow
+	tenantRow    *db.GetVideoPreviewMetadataByTenantRow
+	idCalls      int
+	tenantCalls  int
+	tenantParams *db.GetVideoPreviewMetadataByTenantParams
+}
+
+func (f *fakePreviewMetadataLookup) GetVideoPreviewMetadata(context.Context, pgtype.UUID) (*db.GetVideoPreviewMetadataRow, error) {
+	f.idCalls++
+	return f.row, nil
+}
+
+func (f *fakePreviewMetadataLookup) GetVideoPreviewMetadataByTenant(_ context.Context, arg *db.GetVideoPreviewMetadataByTenantParams) (*db.GetVideoPreviewMetadataByTenantRow, error) {
+	f.tenantCalls++
+	f.tenantParams = arg
+	return f.tenantRow, nil
+}
+
+func TestRequireVideoPreviewMetadataUsesScopedLookup(t *testing.T) {
+	plugin.Reset()
+	t.Cleanup(plugin.Reset)
+	tenant := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	plugin.Use(plugin.Set{
+		Authn: testAuthn{actor: &plugin.Actor{UserID: "u1", TenantID: tenant}},
+		Authz: allowAuthz{},
+	})
+	id := pgtype.UUID{Valid: true}
+	id.Bytes[0] = 1
+	path := "/downloads/video.mp4"
+	row := &db.GetVideoPreviewMetadataByTenantRow{ID: id, VideoPath: &path}
+	q := &fakePreviewMetadataLookup{tenantRow: row}
+	got, err := RequireVideoPreviewMetadata(echoCtx(), q, id, plugin.ActionVideoRead)
+	if err != nil || got == nil || got.VideoPath == nil || *got.VideoPath != path {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if q.idCalls != 0 || q.tenantCalls != 1 || q.tenantParams.TenantID != db.ParseTenant(tenant) {
+		t.Fatalf("lookup was not tenant-scoped: %+v", q)
+	}
+}
+
+func TestRequireVideoPreviewMetadataRejectsInvalidTenant(t *testing.T) {
+	plugin.Reset()
+	t.Cleanup(plugin.Reset)
+	plugin.Use(plugin.Set{Authn: testAuthn{actor: &plugin.Actor{UserID: "u1", TenantID: "invalid"}}})
+	q := &fakePreviewMetadataLookup{row: &db.GetVideoPreviewMetadataRow{ID: pgtype.UUID{Valid: true}}}
+	_, err := RequireVideoPreviewMetadata(echoCtx(), q, pgtype.UUID{Valid: true}, plugin.ActionVideoRead)
+	if err == nil || q.idCalls != 0 || q.tenantCalls != 0 {
+		t.Fatalf("invalid tenant must fail closed without querying: err=%v calls=(%d,%d)", err, q.idCalls, q.tenantCalls)
+	}
+}
+
 type testAuthn struct {
 	actor *plugin.Actor
 	err   error
 }
 
-func (t testAuthn) Current(*http.Request) (*plugin.Actor, error) { return t.actor, t.err }
+func (t testAuthn) Current(*http.Request) (*plugin.Actor, error)  { return t.actor, t.err }
 func (testAuthn) Login(http.ResponseWriter, *http.Request) error  { return plugin.ErrNotSupported }
 func (testAuthn) Logout(http.ResponseWriter, *http.Request) error { return nil }
 func (testAuthn) Register(http.ResponseWriter, *http.Request) error {

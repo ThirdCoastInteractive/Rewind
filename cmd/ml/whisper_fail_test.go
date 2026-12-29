@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,6 +61,68 @@ func TestGenerateCaptionsWhisperMissingCLI(t *testing.T) {
 	_, _, err := generateCaptionsWithWhisperConfig(context.Background(), "v.mp4", "vid", t.TempDir(), loadWhisperConfig(context.Background()))
 	if !errors.Is(err, mlcore.ErrWaitingModel) {
 		t.Fatalf("want waiting_model, got %v", err)
+	}
+}
+
+func TestExtractWav16kCutsAFileNotStdin(t *testing.T) {
+	args := extractWav16kArgs(`C:\videos\clip.mp4`, `C:\tmp\out.wav`, 12.5, 42.5)
+	if strings.Contains(strings.Join(args, "\n"), "pipe:") || strings.Contains(strings.Join(args, "\n"), "stdin") {
+		t.Fatalf("whisper read stdin: %v", args)
+	}
+	got := map[string]string{}
+	ssAt, inAt := -1, -1
+	for i, arg := range args {
+		if arg == "-ss" {
+			ssAt = i
+		}
+		if arg == "-i" {
+			inAt = i
+		}
+		if i+1 < len(args) && (arg == "-ss" || arg == "-t" || arg == "-i") {
+			got[arg] = args[i+1]
+		}
+	}
+	if got["-i"] != `C:\videos\clip.mp4` || got["-ss"] != "12.500" || got["-t"] != "30.000" || ssAt < 0 || inAt < 0 || ssAt > inAt {
+		t.Fatalf("args %v flags %v", args, got)
+	}
+	plain := extractWav16kArgs("video.mp4", "out.wav")
+	for _, arg := range plain {
+		if arg == "-ss" || arg == "-t" || arg == "pipe:0" || arg == "-" {
+			t.Fatalf("unexpected arg %q in %v", arg, plain)
+		}
+	}
+}
+
+func TestWavHasSamplesRejectsHeaderOnly(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.wav")
+	if err := os.WriteFile(empty, make([]byte, 78), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if wavHasSamples(empty) {
+		t.Fatal("header-only wav counted as audio")
+	}
+	full := filepath.Join(dir, "full.wav")
+	if err := os.WriteFile(full, make([]byte, emptyWavBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !wavHasSamples(full) {
+		t.Fatal("50ms wav counted as empty")
+	}
+	if wavHasSamples(filepath.Join(dir, "missing.wav")) {
+		t.Fatal("missing wav counted as audio")
+	}
+}
+
+func TestClassifyMissingAudio(t *testing.T) {
+	if classifyMissingAudio(true, false) != missingAudioRetry {
+		t.Fatal("indexed packets should be retried")
+	}
+	if classifyMissingAudio(false, true) != missingAudioSlice {
+		t.Fatal("a gap with later audio should cover only the slice")
+	}
+	if classifyMissingAudio(false, false) != missingAudioTail {
+		t.Fatal("no later audio should cover the tail")
 	}
 }
 

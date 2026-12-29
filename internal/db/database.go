@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -17,6 +18,14 @@ import (
 // DatabaseConnection wraps a pgxpool.Pool with migration and transaction helpers.
 type DatabaseConnection struct {
 	*pgxpool.Pool
+	transcriptCache transcriptCache
+	pageMatches     libraryCache[[]*ListLibraryMatchesRow]
+	pageExcerpts    libraryCache[map[pgtype.UUID]string]
+}
+
+// HasDB reports whether q can run a statement.
+func (q *Queries) HasDB() bool {
+	return q != nil && q.db != nil
 }
 
 // DBRetryCount is the maximum number of connection attempts before giving up.
@@ -27,7 +36,7 @@ func NewDatabaseConnection(ctx context.Context, pool *pgxpool.Pool) (*DatabaseCo
 	for i := range DBRetryCount {
 		err := pool.Ping(ctx)
 		if err == nil {
-			return &DatabaseConnection{pool}, nil
+			return &DatabaseConnection{Pool: pool}, nil
 		}
 
 		fmt.Printf("could not ping the database: %v\n", err)

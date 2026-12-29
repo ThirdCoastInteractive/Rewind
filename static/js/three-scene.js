@@ -7,6 +7,7 @@ import { pageInterval, PageMutationObserver, onPageCleanup } from './lib/page-sc
 // meshes instead of DOM tiles. Used by both the producer preview and the viewer.
 
 import { SceneCore } from './lib/scene/scene-core.js';
+import { privatePreviewSource } from './lib/scene/preview-source.js';
 
 (function () {
   const canvas = document.getElementById('remote-player-bg-canvas');
@@ -20,7 +21,10 @@ import { SceneCore } from './lib/scene/scene-core.js';
   // OBS browser sources composite over other layers — make the page transparent.
   if (transparent && document.body) document.body.style.background = 'transparent';
 
-  const core = new SceneCore(canvas, { transparent, fixedWidth, fixedHeight });
+  const privateNoteId = document.getElementById('scene-editor-root')?.dataset.noteId || '';
+  const core = new SceneCore(canvas, { transparent, fixedWidth, fixedHeight,
+    resolveMediaSrc: src => privatePreviewSource(src, privateNoteId, location.origin),
+  });
   onPageCleanup(() => core.dispose());
 
   // The MutationObserver below watches the whole body subtree (so it still fires

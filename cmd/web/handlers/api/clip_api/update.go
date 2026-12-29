@@ -14,6 +14,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 )
+
 // HandleUpdate serves PUT /clips/:id, updating clip metadata such as label, timing, and filters.
 func HandleUpdate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -23,6 +24,9 @@ func HandleUpdate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		if err != nil {
 			return err
 		}
+
+		ctx = components.WithClipViewer(ctx, userUUID, sm.GetAccessLevel(c.Request()) == auth.AccessAdmin || common.LiveWorkspaceWrite())
+		c.SetRequest(c.Request().WithContext(ctx))
 
 		clipUUID, err := common.RequireUUIDParam(c, "id")
 		if err != nil {

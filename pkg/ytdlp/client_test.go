@@ -46,6 +46,31 @@ func TestGetInfo_WrapsExecError(t *testing.T) {
 	}
 }
 
+func TestExecKeepsImpersonateProfileIntact(t *testing.T) {
+	c := New()
+	var got []string
+	c.execFn = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		got = append([]string(nil), args...)
+		return []byte(`{"id":"abc"}`), nil, nil
+	}
+
+	if _, err := c.GetInfo(context.Background(), "https://example.com/v"); err != nil {
+		t.Fatalf("GetInfo: %v", err)
+	}
+	sawImpersonate := false
+	for i, arg := range got {
+		if arg == "--user-agent" {
+			t.Fatalf("yt-dlp args override the impersonate User-Agent: %q", got)
+		}
+		if arg == "--impersonate" && i+1 < len(got) && got[i+1] == "chrome" {
+			sawImpersonate = true
+		}
+	}
+	if !sawImpersonate {
+		t.Fatalf("expected --impersonate chrome, got %q", got)
+	}
+}
+
 func TestVersion_TrimsOutput(t *testing.T) {
 	c := New()
 	c.execFn = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {

@@ -1,0 +1,497 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"thirdcoast.systems/rewind/pkg/utils/format"
+)
+
+// AnalyzerSearchLayer is one search row. Same Group is AND; other groups are OR.
+type AnalyzerSearchLayer struct {
+	Group   int
+	Scope   string
+	Query   string
+	Exclude bool
+}
+
+// AnalyzerSearchHit is one rendered match. Media "file" links at /videos/{id}?t=.
+type AnalyzerSearchHit struct {
+	Title    string
+	Format   string
+	Media    string
+	Src      string
+	VideoID  string
+	When     string
+	Scope    string
+	Snippet  string
+	StartSec float64
+}
+
+// AnalyzerSearchMonth is one stacked-bar slice: videos of Format in Month.
+type AnalyzerSearchMonth struct {
+	Month  string
+	Format string
+	Videos int
+}
+
+// AnalyzerSearchView is the search form and its result. Local so templates
+// do not import the analyzer package.
+type AnalyzerSearchView struct {
+	Widen                 bool
+	Name, From, To, Err   string
+	Layers                []AnalyzerSearchLayer
+	Formats, Availability []string
+	Hits                  []AnalyzerSearchHit
+	Months                []AnalyzerSearchMonth
+	Partial               bool
+	Matched               int
+}
+
+var analyzerScopeOptions = []string{"spoken", "chat", "description", "tags", "title"}
+
+var analyzerFormatOptions = []string{"video", "livestream", "short"}
+
+var analyzerAvailabilityOptions = []string{"public", "unlisted", "members_only", "private", "deleted", "missing", "unknown"}
+
+func analyzerScopeSelected(scope, value string) bool {
+	switch scope {
+	case "spoken", "chat", "description", "tags", "title":
+		return scope == value
+	default:
+		return value == "spoken"
+	}
+}
+
+func analyzerChecked(selected []string, value string) bool {
+	for _, item := range selected {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func analyzerOptionLabel(value string) string {
+	return strings.ReplaceAll(value, "_", " ")
+}
+
+func analyzerDisplayRows(v AnalyzerSearchView) []AnalyzerSearchLayer {
+	if len(v.Layers) == 0 {
+		return []AnalyzerSearchLayer{{Scope: "spoken"}}
+	}
+	return v.Layers
+}
+
+func analyzerShowResults(v AnalyzerSearchView) bool {
+	if len(v.Layers) == 0 && strings.TrimSpace(v.Err) == "" {
+		return false
+	}
+	for _, layer := range v.Layers {
+		if strings.TrimSpace(layer.Query) != "" {
+			return true
+		}
+	}
+	return len(v.Hits) > 0 || len(v.Months) > 0 || v.Partial
+}
+
+func analyzerResetURL(name string) string {
+	return "/channels/analyze?name=" + url.QueryEscape(name)
+}
+
+func analyzerSearchValues(v AnalyzerSearchView, rows []AnalyzerSearchLayer) url.Values {
+	q := url.Values{}
+	q.Set("name", v.Name)
+	for i, layer := range rows {
+		q.Add("group", strconv.Itoa(layer.Group))
+		scope := layer.Scope
+		if scope == "" {
+			scope = "spoken"
+		}
+		q.Add("scope", scope)
+		q.Add("q", layer.Query)
+		if layer.Exclude {
+			q.Add("exclude", strconv.Itoa(i))
+		}
+	}
+	if strings.TrimSpace(v.From) != "" {
+		q.Set("from", strings.TrimSpace(v.From))
+	}
+	if strings.TrimSpace(v.To) != "" {
+		q.Set("to", strings.TrimSpace(v.To))
+	}
+	for _, format := range v.Formats {
+		if format = strings.TrimSpace(format); format != "" {
+			q.Add("format", format)
+		}
+	}
+	for _, availability := range v.Availability {
+		if availability = strings.TrimSpace(availability); availability != "" {
+			q.Add("availability", availability)
+		}
+	}
+	return q
+}
+
+func analyzerShareURL(v AnalyzerSearchView) string {
+	return "/channels/analyze?" + analyzerSearchValues(v, v.Layers).Encode()
+}
+
+func analyzerAddURL(v AnalyzerSearchView) string {
+	// Include the blank row the form shows before any layer exists, so the
+	// first Add click grows the form instead of replacing that placeholder.
+	q := analyzerSearchValues(v, analyzerDisplayRows(v))
+	q.Set("add", "1")
+	return "/channels/analyze?" + q.Encode()
+}
+
+func analyzerStartLabel(sec float64) string {
+	return strconv.FormatFloat(sec, 'f', -1, 64) + "s"
+}
+
+func analyzerSecondParam(sec float64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	return strconv.FormatFloat(sec, 'f', -1, 64)
+}
+
+func analyzerHitHref(h AnalyzerSearchHit) string {
+	if h.Media == "file" {
+		id := strings.TrimSpace(h.VideoID)
+		if id == "" || strings.ContainsAny(id, "/?#\\") {
+			return ""
+		}
+		return "/videos/" + url.PathEscape(id) + "?t=" + analyzerSecondParam(h.StartSec)
+	}
+	src := strings.TrimSpace(h.Src)
+	if src == "" {
+		return ""
+	}
+	lower := strings.ToLower(src)
+	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") {
+		return ""
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return analyzerAppendTime(src, h.StartSec)
+	}
+	return src
+}
+
+func analyzerAppendTime(raw string, sec float64) string {
+	t := analyzerSecondParam(sec)
+	hash := ""
+	if i := strings.Index(raw, "#"); i >= 0 {
+		hash = raw[i:]
+		raw = raw[:i]
+	}
+	base, query, ok := strings.Cut(raw, "?")
+	if !ok {
+		return raw + "?t=" + t + hash
+	}
+	vals, err := url.ParseQuery(query)
+	if err != nil {
+		joiner := "&"
+		if query == "" || strings.HasSuffix(raw, "&") || strings.HasSuffix(raw, "?") {
+			joiner = ""
+		}
+		if !strings.Contains(raw, "?") {
+			joiner = "?"
+		}
+		return raw + joiner + "t=" + t + hash
+	}
+	vals.Set("t", t)
+	return base + "?" + vals.Encode() + hash
+}
+
+func analyzerHitExternal(h AnalyzerSearchHit) bool {
+	if h.Media == "file" {
+		return false
+	}
+	src := strings.ToLower(strings.TrimSpace(h.Src))
+	return strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")
+}
+
+func analyzerHitMeta(h AnalyzerSearchHit) string {
+	parts := make([]string, 0, 4)
+	if strings.TrimSpace(h.When) != "" {
+		parts = append(parts, strings.TrimSpace(h.When))
+	}
+	if strings.TrimSpace(h.Format) != "" {
+		parts = append(parts, strings.TrimSpace(h.Format))
+	}
+	if strings.TrimSpace(h.Scope) != "" {
+		parts = append(parts, strings.TrimSpace(h.Scope))
+	}
+	parts = append(parts, analyzerStartLabel(h.StartSec))
+	return strings.Join(parts, " · ")
+}
+
+type analyzerChartPart struct {
+	Format string
+	Videos int
+}
+
+type analyzerChartBar struct {
+	Month string
+	Total int
+	Fill  float64
+	Parts []analyzerChartPart
+}
+
+func analyzerChartBars(months []AnalyzerSearchMonth) []analyzerChartBar {
+	var order []string
+	counts := map[string]map[string]int{}
+	for _, month := range months {
+		label := strings.TrimSpace(month.Month)
+		format := strings.TrimSpace(month.Format)
+		if label == "" || format == "" || month.Videos <= 0 {
+			continue
+		}
+		if _, ok := counts[label]; !ok {
+			order = append(order, label)
+			counts[label] = map[string]int{}
+		}
+		counts[label][format] += month.Videos
+	}
+	maxTotal := 0
+	totals := make([]int, len(order))
+	for i, label := range order {
+		sum := 0
+		for _, n := range counts[label] {
+			sum += n
+		}
+		totals[i] = sum
+		if sum > maxTotal {
+			maxTotal = sum
+		}
+	}
+	if maxTotal == 0 {
+		return nil
+	}
+	bars := make([]analyzerChartBar, 0, len(order))
+	for i, label := range order {
+		bar := analyzerChartBar{
+			Month: label,
+			Total: totals[i],
+			Fill:  float64(totals[i]) / float64(maxTotal) * 100,
+		}
+		for _, format := range analyzerFormatOrder(counts[label]) {
+			bar.Parts = append(bar.Parts, analyzerChartPart{
+				Format: format,
+				Videos: counts[label][format],
+			})
+		}
+		bars = append(bars, bar)
+	}
+	return bars
+}
+
+func analyzerFormatOrder(counts map[string]int) []string {
+	preferred := []string{"video", "livestream", "short"}
+	seen := map[string]bool{}
+	var out []string
+	for _, format := range preferred {
+		if counts[format] > 0 {
+			out = append(out, format)
+			seen[format] = true
+		}
+	}
+	var rest []string
+	for format, n := range counts {
+		if n > 0 && !seen[format] {
+			rest = append(rest, format)
+		}
+	}
+	if len(rest) > 1 {
+		for i := 1; i < len(rest); i++ {
+			j := i
+			for j > 0 && rest[j] < rest[j-1] {
+				rest[j], rest[j-1] = rest[j-1], rest[j]
+				j--
+			}
+		}
+	}
+	return append(out, rest...)
+}
+
+func analyzerChartLegend(bars []analyzerChartBar) []string {
+	counts := map[string]int{}
+	for _, bar := range bars {
+		for _, part := range bar.Parts {
+			counts[part.Format] += part.Videos
+		}
+	}
+	return analyzerFormatOrder(counts)
+}
+
+func analyzerPartTitle(format string, videos int) string {
+	return format + " " + strconv.Itoa(videos)
+}
+
+// AnalyzerSearch is the channel analyzer query form, share link, and hits.
+templ AnalyzerSearch(v AnalyzerSearchView) {
+	<section class="analyzer-search min-w-0 mb-6" data-fragment-owner="analyzer-search">
+		<button type="button" hidden data-fragment-request="analyzer-search" data-on:fragment-request="@get(el.dataset.url, {headers:{'X-Rewind-Fragment':el.dataset.fragmentMode||'analyzer-search'}, filterSignals:{include:/^$/}, retry:'never'})"></button>
+		<p role="status" data-fragment-status="analyzer-search" class="text-muted"></p>
+		@AnalyzerSearchContent(v)
+	</section>
+}
+
+templ AnalyzerSearchContent(v AnalyzerSearchView) {
+	<div id="analyzer-search-content">
+		<h2 class="sub-heading mb-3">Search</h2>
+		if strings.TrimSpace(v.Err) != "" {
+			<p class="mb-3 border-2 border-red-500/40 bg-red-500/10 p-3 font-sans text-sm text-red-300">{ v.Err }</p>
+		}
+		<form id="analyzer-search-form" data-fragment-form="analyzer-search" method="get" action="/channels/analyze" class="border-2 border-white/10 p-3 min-w-0">
+			<input type="hidden" name="name" value={ v.Name }/>
+			if v.Widen {
+				<input type="hidden" name="widen" value="1"/>
+			}
+			<div class="flex flex-col gap-2 mb-3 min-w-0">
+				for i, layer := range analyzerDisplayRows(v) {
+					<div class="flex flex-wrap items-end gap-2 min-w-0">
+						<label class="block w-24 shrink-0 min-w-0">
+							<span class="form-label">Group</span>
+							<input class="form-input" type="number" min="0" step="1" name="group" value={ strconv.Itoa(layer.Group) }/>
+						</label>
+						<label class="block w-40 min-w-0">
+							<span class="form-label">Scope</span>
+							<select class="form-select w-full" name="scope">
+								for _, scope := range analyzerScopeOptions {
+									<option value={ scope } selected?={ analyzerScopeSelected(layer.Scope, scope) }>{ scope }</option>
+								}
+							</select>
+						</label>
+						<label class="block flex-1 min-w-0">
+							<span class="form-label">Query</span>
+							<input class="form-input" type="text" name="q" value={ layer.Query } placeholder="words or phrase"/>
+						</label>
+						<label class="inline-flex items-center gap-2 pb-2 font-sans text-sm">
+							<input class="form-checkbox" type="checkbox" name="exclude" value={ strconv.Itoa(i) } checked?={ layer.Exclude }/>
+							Exclude
+						</label>
+					</div>
+				}
+			</div>
+			<p class="mb-3 font-sans text-xs text-white/50">Layers in one group must all match. A hit in any other group is enough.</p>
+			<div class="flex flex-wrap gap-3 min-w-0 mb-3">
+				<label class="block w-40 min-w-0">
+					<span class="form-label">From</span>
+					<input class="form-input" type="date" name="from" value={ v.From }/>
+				</label>
+				<label class="block w-40 min-w-0">
+					<span class="form-label">To</span>
+					<input class="form-input" type="date" name="to" value={ v.To }/>
+				</label>
+			</div>
+			<fieldset class="min-w-0 mb-3">
+				<legend class="form-label mb-2">Format</legend>
+				<div class="flex flex-wrap gap-3 min-w-0">
+					for _, format := range analyzerFormatOptions {
+						<label class="inline-flex items-center gap-2 font-sans text-sm min-w-0">
+							<input class="form-checkbox" type="checkbox" name="format" value={ format } checked?={ analyzerChecked(v.Formats, format) }/>
+							{ analyzerOptionLabel(format) }
+						</label>
+					}
+				</div>
+			</fieldset>
+			<fieldset class="min-w-0 mb-3">
+				<legend class="form-label mb-2">Availability</legend>
+				<div class="flex flex-wrap gap-3 min-w-0">
+					for _, availability := range analyzerAvailabilityOptions {
+						<label class="inline-flex items-center gap-2 font-sans text-sm min-w-0">
+							<input class="form-checkbox" type="checkbox" name="availability" value={ availability } checked?={ analyzerChecked(v.Availability, availability) }/>
+							{ analyzerOptionLabel(availability) }
+						</label>
+					}
+				</div>
+			</fieldset>
+			<div class="flex flex-wrap items-center gap-2 min-w-0">
+				<button type="submit" class="ghost-btn ghost-btn-sm">Search</button>
+				<a href={ templ.SafeURL(analyzerResetURL(v.Name)) } class="ghost-btn ghost-btn-sm">Reset</a>
+				<a href={ templ.SafeURL(analyzerAddURL(v)) } class="ghost-btn ghost-btn-sm">Add layer</a>
+			</div>
+		</form>
+		<div class="mt-3 min-w-0">
+			<p class="form-label mb-1">Share</p>
+			<p class="font-sans text-xs break-all border-2 border-white/10 p-2 min-w-0">{ analyzerShareURL(v) }</p>
+		</div>
+		if analyzerShowResults(v) {
+			<div class="mt-4 min-w-0">
+				<h3 class="sub-heading mb-2">Results</h3>
+				<p class="font-sans text-xs text-white/60 mb-2">{ strconv.Itoa(v.Matched) } matching videos</p>
+				if v.Partial {
+					<p class="font-sans text-xs text-white/70 mb-2">Chart capped at 2000 matching videos.</p>
+				}
+				if bars := analyzerChartBars(v.Months); len(bars) > 0 {
+					<div class="border-2 border-white/10 p-3 min-w-0 mb-3">
+						<div class="flex items-end gap-2 overflow-x-auto min-w-0">
+							for _, bar := range bars {
+								<div class="w-24 shrink-0 min-w-0">
+									<div class="flex h-32 items-end border-2 border-white/10">
+										<div class="flex w-full flex-col-reverse" style={ fmt.Sprintf("height:%.4f%%", bar.Fill) }>
+											for _, part := range bar.Parts {
+												if part.Format == "livestream" {
+													<div class="bg-white/40 w-full" style={ fmt.Sprintf("flex:%d 1 0", part.Videos) } title={ analyzerPartTitle(part.Format, part.Videos) }></div>
+												} else if part.Format == "short" {
+													<div class="bg-white/10 w-full" style={ fmt.Sprintf("flex:%d 1 0", part.Videos) } title={ analyzerPartTitle(part.Format, part.Videos) }></div>
+												} else {
+													<div class="bg-white w-full" style={ fmt.Sprintf("flex:%d 1 0", part.Videos) } title={ analyzerPartTitle(part.Format, part.Videos) }></div>
+												}
+											}
+										</div>
+									</div>
+									<div class="mt-1 text-center font-sans text-xs">{ strconv.Itoa(bar.Total) }</div>
+									<div class="truncate text-center font-sans text-xs text-white/50">{ bar.Month }</div>
+								</div>
+							}
+						</div>
+						<div class="flex flex-wrap gap-3 mt-2 min-w-0">
+							for _, format := range analyzerChartLegend(bars) {
+								<span class="inline-flex items-center gap-1 font-sans text-xs text-white/70">
+									if format == "livestream" {
+										<span class="inline-block w-2 h-2 bg-white/40 border-2 border-white/10"></span>
+									} else if format == "short" {
+										<span class="inline-block w-2 h-2 bg-white/10 border-2 border-white/10"></span>
+									} else {
+										<span class="inline-block w-2 h-2 bg-white border-2 border-white/10"></span>
+									}
+									{ format }
+								</span>
+							}
+						</div>
+					</div>
+				}
+				if len(v.Hits) == 0 {
+					if strings.TrimSpace(v.Err) == "" {
+						<p class="font-sans text-sm text-white/50">No matches.</p>
+					}
+				} else {
+					<div class="entity-card-grid">
+						for _, hit := range v.Hits {
+							<article class="entity-card">
+								if href := analyzerHitHref(hit); href != "" {
+									if analyzerHitExternal(hit) {
+										<a class="entity-card-title hover:underline" href={ templ.SafeURL(href) } rel="noreferrer">{ format.PlainTitle(hit.Title) }</a>
+									} else {
+										<a class="entity-card-title hover:underline" href={ templ.SafeURL(href) }>{ format.PlainTitle(hit.Title) }</a>
+									}
+								} else {
+									<div class="entity-card-title">{ format.PlainTitle(hit.Title) }</div>
+								}
+								<div class="entity-card-meta">{ analyzerHitMeta(hit) }</div>
+								if strings.TrimSpace(hit.Snippet) != "" {
+									<p class="entity-card-notes">{ hit.Snippet }</p>
+								}
+							</article>
+						}
+					</div>
+				}
+			</div>
+		}
+	</div>
+}

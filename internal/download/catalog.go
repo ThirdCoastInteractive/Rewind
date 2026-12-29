@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,11 @@ func catalogCrawlLoop(ctx context.Context, dbc *db.DatabaseConnection, clientPat
 		if err := processCatalogPage(ctx, q, client, crawl); err != nil {
 			attempt := max(1, int(crawl.Attempts))
 			backoff := time.Duration(math.Min(math.Pow(2, float64(attempt)), 360)) * time.Minute
+			if strings.Contains(err.Error(), "429") || strings.Contains(strings.ToLower(err.Error()), "too many requests") {
+				if backoff < 10*time.Minute {
+					backoff = 10 * time.Minute
+				}
+			}
 			backoff += time.Duration(rand.Intn(30)) * time.Second
 			retryAt := time.Now().Add(backoff)
 			_ = q.SetRunningCatalogCrawlStatus(ctx, &db.SetRunningCatalogCrawlStatusParams{ID: crawl.ID, Status: "retry_wait", LastError: err.Error(), RetryAt: pgtype.Timestamptz{Time: retryAt, Valid: true}})
@@ -61,15 +67,23 @@ func processCatalogPage(ctx context.Context, q *db.Queries, client *ytdlp.Client
 	if next < 1 {
 		next = 1
 	}
-	start, end := catalog.PageRange(next, pageSize, int(crawl.OverlapSize))
+	req := catalog.CrawlRequestFor(crawl.Platform, crawl.FeedURL, next, pageSize, int(crawl.OverlapSize))
+	// Rumble answers 429 after a couple hundred catalog pages a few seconds
+	// apart. A slower gap keeps a long channel inside that limit.
 	delay := time.Duration(500+rand.Intn(1500)) * time.Millisecond
+	if strings.EqualFold(crawl.Platform, "rumble") {
+		delay = time.Duration(12+rand.Intn(6)) * time.Second
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(delay):
 	}
-	args := append(ytdlp.RateLimitArgs(), "--playlist-start", strconv.Itoa(start), "--playlist-end", strconv.Itoa(end))
-	entries, err := client.ListPlaylistEntries(ctx, crawl.FeedURL, args...)
+	args := ytdlp.RateLimitArgs()
+	if req.PlaylistStart > 0 {
+		args = append(args, "--playlist-start", strconv.Itoa(req.PlaylistStart), "--playlist-end", strconv.Itoa(req.PlaylistEnd))
+	}
+	entries, err := client.ListPlaylistEntries(ctx, req.URL, args...)
 	if err != nil {
 		return fmt.Errorf("enumerate %s page %d: %w", crawl.FeedKind, next, err)
 	}
@@ -91,12 +105,26 @@ func processCatalogPage(ctx context.Context, q *db.Queries, client *ytdlp.Client
 	added, updated := int64(0), int64(0)
 	seenURLs := map[string]bool{}
 	for _, candidate := range candidates {
-		state := existing[uuidString(candidate.UUID)]
-		queue := crawl.Refresh || state == nil || (!state.HasTranscript && state.SubtitleState != "unavailable")
-		if !queue || seenURLs[candidate.URL] {
+		if seenURLs[candidate.URL] {
 			continue
 		}
 		seenURLs[candidate.URL] = true
+		state := existing[uuidString(candidate.UUID)]
+		if catalogEntryHasStats(candidate.Entry) {
+			if err := q.UpsertCatalogStat(ctx, catalogStatParams(crawl, candidate)); err != nil {
+				return err
+			}
+			if state == nil {
+				added++
+			} else {
+				updated++
+			}
+			continue
+		}
+		queue := crawl.Refresh || state == nil || (!state.HasTranscript && state.SubtitleState != "unavailable")
+		if !queue {
+			continue
+		}
 		urls = append(urls, candidate.URL)
 		if state == nil {
 			added++
@@ -109,17 +137,17 @@ func processCatalogPage(ctx context.Context, q *db.Queries, client *ytdlp.Client
 			return err
 		}
 	}
-	if err := q.AdvanceCatalogCrawl(ctx, &db.AdvanceCatalogCrawlParams{ID: crawl.ID, NextPageIndex: int32(next + pageSize), EntriesSeen: int64(len(candidates)), EntriesAdded: added, EntriesUpdated: updated}); err != nil {
+	if err := q.AdvanceCatalogCrawl(ctx, &db.AdvanceCatalogCrawlParams{ID: crawl.ID, NextPageIndex: int32(req.NextIndex), EntriesSeen: int64(len(candidates)), EntriesAdded: added, EntriesUpdated: updated}); err != nil {
 		return err
 	}
 	status := "queued"
-	if len(entries) < pageSize {
+	if !req.ContinuePartial && len(entries) < pageSize {
 		status = "complete"
 	}
 	if err := q.SetRunningCatalogCrawlStatus(ctx, &db.SetRunningCatalogCrawlStatusParams{ID: crawl.ID, Status: status, LastError: ""}); err != nil {
 		return err
 	}
-	slog.Info("catalog page complete", "crawl_id", crawl.ID, "feed", crawl.FeedKind, "start", start, "end", end, "seen", len(candidates), "queued", len(urls), "status", status)
+	slog.Info("catalog page complete", "crawl_id", crawl.ID, "feed", crawl.FeedKind, "url", req.URL, "seen", len(candidates), "queued", len(urls), "status", status)
 	return nil
 }
 

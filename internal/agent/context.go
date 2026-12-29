@@ -55,7 +55,7 @@ func BoundContext(messages []modelruntime.Message, tokens int, vision bool) ([]m
 	}
 	base = append(base, copyMessage(messages[request]))
 	if refs := durableReferences(messages); len(refs) > 0 {
-		base[0].Content += "\nPersisted compilation references from earlier tool results: " + strings.Join(refs, ", ") + ". Load get_compilation_plan before modifying an earlier plan."
+		base[0].Content += "\nPersisted stitch project references from earlier tool results: " + strings.Join(refs, ", ") + ". Load stitch_inspect before modifying an earlier project."
 	}
 	limit, used := tokens*2, cost(base)+1024
 	if used >= limit {
@@ -118,7 +118,7 @@ func durableReferences(messages []modelruntime.Message) []string {
 		}
 		switch v := value.(type) {
 		case map[string]any:
-			for _, key := range []string{"plan_id", "project_id"} {
+			for _, key := range []string{"project_id"} {
 				if text, ok := v[key].(string); ok {
 					if id, err := uuid.Parse(text); err == nil {
 						ref := key + "=" + id.String()

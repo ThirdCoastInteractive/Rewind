@@ -1,0 +1,26 @@
+/* Visual tools use Rewind controls. Only gallery and media layout live here. */
+.cv-visual :is([data-msg], [data-preview], [data-candidates], [data-compiled]):empty { display:none }
+.cv-visual .ui-panel-body { display:grid; gap:.75rem; min-width:0 }
+.cv-visual .ui-panel-body > * { min-width:0 }
+.cv-visual .cv-filter .ui-search-field { flex:1 1 15rem }
+.cv-filter select { max-width:min(100%,14rem) }
+.cv-filter .cv-add { position:relative }
+.cv-add > .ui-panel { position:absolute; top:100%; right:0; z-index:5; min-width:11rem }
+.cv-add > .ui-panel .ui-panel-body { padding:.25rem; gap:0 }
+.cv-visual .ui-disclosure-body { display:grid; gap:.75rem }
+.cv-visual :is(.cv-video,.cv-audio,.cv-still,.cv-preview) { display:block; width:100%; object-fit:contain }
+.cv-visual .cv-still { max-height:13rem }
+.cv-visual .cv-video { max-height:20rem }
+.cv-visual .cv-preview { width:auto; max-height:65vh; max-width:100% }
+.cv-visual [data-crop] { position:relative; display:inline-block; max-width:100%; touch-action:none; cursor:crosshair }
+.cv-visual [data-crop] > div { border:2px solid white; outline:1px solid black; position:absolute; pointer-events:none }
+.cv-visual .cv-json { max-height:22rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+.cv-visual .cv-drag { padding:.75rem }
+.cv-visual [draggable=true] { cursor:grab }
+.cv-visual [data-gallery] > .empty-state { grid-column:1/-1 }
+.cv-visual .ui-tab-list { max-width:100% }
+@media (max-width:560px) {
+  .cv-visual .cv-filter > .ui-search-field { flex-basis:100% }
+  .cv-visual .cv-filter > select { flex:1 1 42%; min-width:0 }
+  .cv-add > .ui-panel { position:static }
+}

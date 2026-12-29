@@ -84,3 +84,11 @@ func TestRenderTitleCardSmoke(t *testing.T) {
 		t.Fatalf("expected a rendered frame, err=%v size=%v\n%s", err, st, b)
 	}
 }
+
+func TestTitleCardKeepsExplicitChapterFontSize(t *testing.T) {
+	cmd := StitchCommand([]Segment{{Type: SegmentTitle, TitleDuration: time.Second, Text: "The Show: Fats, the Mixologist and Bestie Culture", Font: "UnifrakturCook", FontSize: 56, TextColor: "#f5f0e6", BgColor: "#000000"}}, []*Transition{nil}, "fixture.mp4", nil, nil, 1920, 1080)
+	joined := strings.Join(cmd.Build(), " ")
+	if !strings.Contains(joined, "fontsize=56") || strings.Contains(joined, "fontsize=96") {
+		t.Fatalf("explicit chapter fontsize overridden: %s", joined)
+	}
+}

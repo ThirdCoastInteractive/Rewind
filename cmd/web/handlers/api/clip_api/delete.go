@@ -15,6 +15,11 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 )
+
+func sqlcQueries(q any) *db.Queries { return db.Adapt(q) }
+
+func sqlcAssign(dest any, src any) error { return db.Assign(dest, src) }
+
 // HandleDelete serves DELETE /clips/:id, removing a clip and its associated exports.
 func HandleDelete(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -24,6 +29,9 @@ func HandleDelete(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		if err != nil {
 			return err
 		}
+
+		ctx = components.WithClipViewer(ctx, userUUID, sm.GetAccessLevel(c.Request()) == auth.AccessAdmin || common.LiveWorkspaceWrite())
+		c.SetRequest(c.Request().WithContext(ctx))
 
 		clipUUID, err := common.RequireUUIDParam(c, "id")
 		if err != nil {
@@ -83,14 +91,13 @@ func removeClipExportFiles(ctx context.Context, dbc *db.DatabaseConnection, clip
 	if dbc == nil {
 		return
 	}
-	rows, err := dbc.Query(ctx, `SELECT file_path FROM clip_exports WHERE clip_id = $1 AND file_path <> ''`, clipID)
+	rows, err := sqlcQueries(dbc).DeleteRemoveClipExportFilesArgs(ctx, clipID)
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var p string
-		if err := rows.Scan(&p); err != nil || strings.TrimSpace(p) == "" {
+		if err := sqlcAssign(&p, sqlcRow); err != nil || strings.TrimSpace(p) == "" {
 			continue
 		}
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {

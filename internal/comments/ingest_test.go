@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/db"
-	"thirdcoast.systems/rewind/internal/textcls"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
@@ -119,15 +118,14 @@ func TestIngestAttachesCommenterKeysAndEnqueuesClassify(t *testing.T) {
 	if !st.attached[LiveChatSource+"|UCaaaa"] {
 		t.Fatalf("live chat commenter not attached as distinct source: %#v", st.attached)
 	}
-	if len(ml.jobs) < 2 {
-		t.Fatalf("expected classify enqueue after each ingest, got %d", len(ml.jobs))
+	kick := []byte(`{"id":"k1","content":"from kick","type":"message","created_at":"2026-10-04T08:10:01Z","sender":{"id":42,"slug":"craigo","username":"Craigo"},"time_in_seconds":1}`)
+	if err := IngestLiveChatJSON(context.Background(), st, videoID, kick); err != nil {
+		t.Fatal(err)
 	}
-	for _, job := range ml.jobs {
-		if job.Kind != plugin.KindClassify {
-			t.Fatalf("kind=%s", job.Kind)
-		}
-		if job.PromptVersion != textcls.PromptVersion {
-			t.Fatalf("prompt=%s", job.PromptVersion)
-		}
+	if !st.attached[KickLiveChatSource+"|42"] {
+		t.Fatalf("kick chat commenter not attached: %#v", st.attached)
+	}
+	if len(ml.jobs) != 0 {
+		t.Fatalf("comment classify enqueued %d jobs", len(ml.jobs))
 	}
 }

@@ -1,0 +1,37 @@
+package templates
+
+import "fmt"
+
+// TranscriptProgress renders the current transcript coverage, or an empty patch anchor when complete.
+templ TranscriptProgress(progress TranscriptProgressView) {
+	if progress.Live {
+		<div id="transcript-live-progress" class="mb-3 text-xs text-muted font-sans space-y-1" role="status">
+			<p><span class="text-white">Live transcript</span> · { progress.CoveredLabel }</p>
+			<p>Speakers · { progress.Speakers }</p>
+			<p>Latest context · { progress.ContextEnd }</p>
+		</div>
+	} else if !progress.Active {
+		<div id="transcript-live-progress"></div>
+	} else {
+		<div id="transcript-live-progress" class="mb-3 text-xs text-muted font-sans" role="status">
+			<div class="h-1.5 w-full bg-white/10 overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={ fmt.Sprint(*progress.Percent) }>
+				<div class="h-full bg-white" style={ fmt.Sprintf("width: %d%%", *progress.Percent) }></div>
+			</div>
+			<p class="mt-1">Captions { progress.CoveredLabel } of { progress.DurationLabel } · { fmt.Sprintf("%d%%", *progress.Percent) }</p>
+			<p class="mt-1">
+				if progress.SlicesTotal > 0 {
+					{ fmt.Sprintf("%d of %d slices", progress.SlicesDone, progress.SlicesTotal) }
+				}
+				if progress.Device != "" {
+					<span>· { progress.Device }</span>
+				}
+				if progress.RTF > 0 {
+					<span>· { fmt.Sprintf("%.1f×", progress.RTF) }</span>
+				}
+				if progress.ETA != "" {
+					<span>· { progress.ETA }</span>
+				}
+			</p>
+		</div>
+	}
+}

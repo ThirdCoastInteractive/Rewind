@@ -7,43 +7,58 @@ import (
 )
 
 func TestMLWorkerKindGroups(t *testing.T) {
-	textclsKinds := []string{"comment_classify", "speech_tone"}
-	cuda := mlWorkerKindGroups("cuda")
-	if len(cuda) != 2 {
-		t.Fatalf("cuda groups=%d want 2", len(cuda))
+	wantKinds := []string{
+		"transcribe",
+		"align_words",
+		"context_windows",
+		"refine_boundaries",
+		"diarize",
+		"clip_judgment",
+		"comment_classify",
+		"speech_tone",
+		"audio_events",
+		"voice_match",
+		"face_index",
+		"image_gen",
 	}
-	want := []string{"visual_index", "transcribe", "context_windows", "refine_boundaries", "diarize"}
-	if !reflect.DeepEqual(cuda[0], want) {
-		t.Fatalf("cuda kinds=%v want %v", cuda[0], want)
+	var want [][]string
+	for _, kind := range wantKinds {
+		want = append(want, []string{kind})
 	}
-	if !reflect.DeepEqual(cuda[1], textclsKinds) {
-		t.Fatalf("cuda textcls kinds=%v want %v", cuda[1], textclsKinds)
+	for _, device := range []string{"cuda", "rocm", "cpu", "", "CUDA"} {
+		got := mlWorkerKindGroups(device)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("device %q groups=%v want %v", device, got, want)
+		}
 	}
-	if len(mlWorkerKindGroups("rocm")) != 2 {
-		t.Fatal("rocm should share GPU worker plus textcls")
+}
+
+func TestEveryMLWorkerGroupHasOneKind(t *testing.T) {
+	seen := map[string]string{}
+	for _, device := range []string{"cpu", "cuda", "rocm"} {
+		for _, group := range mlWorkerKindGroups(device) {
+			if len(group) != 1 {
+				t.Fatalf("%s group %v want exactly one kind", device, group)
+			}
+			if prev, ok := seen[group[0]]; ok && prev != device {
+				continue
+			}
+			seen[group[0]] = device
+		}
 	}
-	cpu := mlWorkerKindGroups("cpu")
-	if len(cpu) != 4 {
-		t.Fatalf("cpu groups=%d want 4", len(cpu))
-	}
-	if !reflect.DeepEqual(cpu[0], []string{"visual_index"}) ||
-		!reflect.DeepEqual(cpu[1], []string{"transcribe"}) ||
-		!reflect.DeepEqual(cpu[2], []string{"context_windows", "refine_boundaries", "diarize"}) ||
-		!reflect.DeepEqual(cpu[3], textclsKinds) {
-		t.Fatalf("cpu split unexpected: %v", cpu)
+	if len(seen) != 12 {
+		t.Fatalf("kinds=%v want 12", seen)
 	}
 }
 
 func TestFilterSkippedKindGroups(t *testing.T) {
-	cuda := [][]string{
-		{"visual_index", "transcribe", "context_windows", "refine_boundaries"},
-		{"comment_classify", "speech_tone"},
-	}
-	cpu := [][]string{
+	groups := [][]string{
 		{"visual_index"},
 		{"transcribe"},
-		{"context_windows", "refine_boundaries"},
-		{"comment_classify", "speech_tone"},
+		{"context_windows"},
+		{"refine_boundaries"},
+		{"comment_classify"},
+		{"speech_tone"},
 	}
 	cases := []struct {
 		name   string
@@ -53,55 +68,53 @@ func TestFilterSkippedKindGroups(t *testing.T) {
 	}{
 		{
 			name:   "unset",
-			groups: cuda,
+			groups: groups,
 			skip:   "",
-			want:   cuda,
+			want:   groups,
 		},
 		{
 			name:   "whitespace only",
-			groups: cuda,
+			groups: groups,
 			skip:   "  ,  , ",
-			want:   cuda,
+			want:   groups,
 		},
 		{
-			name:   "cuda drops transcribe and context windows",
-			groups: cuda,
+			name:   "drops transcribe and context windows",
+			groups: groups,
 			skip:   "transcribe,context_windows",
 			want: [][]string{
-				{"visual_index", "refine_boundaries"},
-				{"comment_classify", "speech_tone"},
+				{"visual_index"},
+				{"refine_boundaries"},
+				{"comment_classify"},
+				{"speech_tone"},
 			},
 		},
 		{
-			name:   "cpu trims spaces and ignores empty entries",
-			groups: cpu,
+			name:   "trims spaces and ignores empty entries",
+			groups: groups,
 			skip:   " transcribe , , context_windows ",
 			want: [][]string{
 				{"visual_index"},
 				{"refine_boundaries"},
-				{"comment_classify", "speech_tone"},
+				{"comment_classify"},
+				{"speech_tone"},
 			},
 		},
 		{
-			name:   "partial textcls group",
-			groups: cpu,
+			name:   "partial group keeps the kind that remains",
+			groups: [][]string{{"comment_classify", "speech_tone"}, {"visual_index"}},
 			skip:   "speech_tone",
-			want: [][]string{
-				{"visual_index"},
-				{"transcribe"},
-				{"context_windows", "refine_boundaries"},
-				{"comment_classify"},
-			},
+			want:   [][]string{{"comment_classify"}, {"visual_index"}},
 		},
 		{
 			name:   "unknown kind leaves groups",
-			groups: cpu,
+			groups: groups,
 			skip:   "not_a_kind",
-			want:   cpu,
+			want:   groups,
 		},
 		{
 			name:   "every kind dropped",
-			groups: cuda,
+			groups: groups,
 			skip:   "visual_index,transcribe,context_windows,refine_boundaries,comment_classify,speech_tone",
 			want:   nil,
 		},
@@ -132,8 +145,8 @@ func cloneKindGroups(groups [][]string) [][]string {
 }
 
 func TestMLJobSkipsOllamaForTextcls(t *testing.T) {
-	if !mlJobSkipsOllama("comment_classify") || !mlJobSkipsOllama("speech_tone") || !mlJobSkipsOllama("diarize") {
-		t.Fatal("textcls and diarize kinds must not take the Ollama lock")
+	if !mlJobSkipsOllama("comment_classify") || !mlJobSkipsOllama("speech_tone") || !mlJobSkipsOllama("diarize") || !mlJobSkipsOllama("align_words") {
+		t.Fatal("textcls, diarize, and align_words must not take the Ollama lock")
 	}
 	if mlJobSkipsOllama("transcribe") {
 		t.Fatal("transcribe uses the model lock")

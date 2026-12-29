@@ -120,5 +120,11 @@ func mcpPage(p wiki.Page) WikiPage {
 		Tree: p.Tree, Slug: p.Slug, Title: p.Title, Body: p.Body,
 		Revision: p.Revision, CreatorID: p.CreatorID, ChannelID: p.ChannelID,
 		UpdatedBy: p.UpdatedBy, UpdatedAt: p.UpdatedAt,
+		Status: p.Status, Hidden: p.Hidden,
+		WindowCount: p.WindowCount, ChannelCount: p.ChannelCount, EpisodeCount: p.EpisodeCount,
+		TopChannel: p.TopChannel, LastMomentAt: p.LastMomentAt, SampleTitles: p.SampleTitles,
+		Nights: p.Nights, StitchLinks: p.StitchLinks, TimestampCount: p.TimestampCount,
+		WikiLinkCount: p.WikiLinkCount, WeakCount: p.WeakCount, ConfidentCount: p.ConfidentCount,
+		RuntimeSeconds: p.RuntimeSeconds,
 	}
 }

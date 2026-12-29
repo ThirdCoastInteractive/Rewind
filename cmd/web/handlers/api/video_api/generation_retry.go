@@ -1,12 +1,6 @@
 package video_api
 
 import (
-	"fmt"
-	"math"
-	"strconv"
-	"strings"
-
-	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/starfederation/datastar-go/datastar"
 	"thirdcoast.systems/rewind/cmd/web/auth"
@@ -14,6 +8,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/contextwindow"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/transcription"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
@@ -50,69 +45,42 @@ func HandleGenerationRetry(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 			return notice("Choose context or transcript repair.")
 		}
 		ctx := c.Request().Context()
+		if in.Mode == "transcript" {
+			start, end, msg := redoRangePlan(in.Start, in.End, in.Instructions, video)
+			if msg != "" {
+				return notice(msg)
+			}
+			r := transcription.RepairRange{Start: start, End: end, Instructions: in.Instructions}
+			plan, err := r.Prepare(ctx, dbc.Queries(ctx), id)
+			if err != nil {
+				return notice(rangeRepairError(err))
+			}
+			if _, err := transcription.QueueRangeRepair(ctx, dbc, plan); err != nil {
+				return notice(rangeRepairError(err))
+			}
+			return notice("Audio repair queued. Rewind saves the current transcript before replacement.")
+		}
 		q, tx, err := dbc.NewWithTX(ctx)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		if _, err := q.LockVideoForContext(ctx, id); err != nil {
+		if _, err = q.LockVideoForContext(ctx, id); err != nil {
 			return err
 		}
-		kind := "context_windows"
-		if in.Mode == "transcript" {
-			kind = "transcribe"
-		}
-		jobs, err := q.ListMLJobsForVideo(ctx, id)
+		busy, err := q.HasActiveContextJob(ctx, id)
 		if err != nil {
 			return err
 		}
-		for _, job := range jobs {
-			if job.Kind == kind && (job.Status == "queued" || job.Status == "processing") {
-				return notice("This video already has queued or running work of this kind. Check Processing status before retrying.")
-			}
+		if busy {
+			return notice("Context generation is already queued or running. Check Processing status before retrying.")
 		}
-		if in.Mode == "context" {
-			_, err = contextwindow.EnqueueRetry(ctx, q, id, in.Instructions)
-		} else {
-			start, e1 := parseRepairTime(in.Start)
-			end, e2 := parseRepairTime(in.End)
-			if e1 != nil || e2 != nil || end <= start || end-start > 3600 || video.DurationSeconds == nil || end > float64(*video.DurationSeconds) {
-				return notice("Enter a valid range within the video, up to one hour, using seconds or HH:MM:SS.")
-			}
-			if video.Media == "metadata" {
-				return notice("Archive the video before repairing its transcript.")
-			}
-			hash, hashErr := q.GetTranscriptFingerprint(ctx, id)
-			if hashErr != nil {
-				return hashErr
-			}
-			_, err = q.EnqueueGenerationRetry(ctx, &db.EnqueueGenerationRetryParams{VideoID: id, Kind: kind, TranscriptHash: hash, PromptVersion: "repair-v1:" + uuid.NewString(), RangeStart: &start, RangeEnd: &end, RetryInstructions: strings.TrimSpace(in.Instructions), RepairTranscript: true})
-		}
-		if err != nil {
-			return notice("Could not queue retry: " + err.Error())
+		if _, err = contextwindow.EnqueueRetry(ctx, q, id, in.Instructions); err != nil {
+			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		if in.Mode == "transcript" {
-			return notice("Audio repair queued. The previous transcript is backed up before replacement; context will regenerate with your guidance after repair succeeds.")
-		}
 		return notice("Fresh context generation queued with your guidance. Previous results remain available until it succeeds.")
 	}
-}
-
-func parseRepairTime(raw string) (float64, error) {
-	parts := strings.Split(strings.TrimSpace(raw), ":")
-	if len(parts) > 3 {
-		return 0, fmt.Errorf("invalid time")
-	}
-	var total float64
-	for i, part := range parts {
-		n, err := strconv.ParseFloat(part, 64)
-		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || (i > 0 && n >= 60) {
-			return 0, fmt.Errorf("invalid time")
-		}
-		total = total*60 + n
-	}
-	return total, nil
 }

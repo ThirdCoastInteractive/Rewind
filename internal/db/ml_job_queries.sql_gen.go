@@ -12,6 +12,10 @@ import (
 )
 
 const cancelClaimableMLJobs = `-- name: CancelClaimableMLJobs :execrows
+WITH cancelled_requests AS (
+    DELETE FROM requested_video_context
+    WHERE $1::text IN ('', 'context_windows') AND $2::int <= 100
+)
 UPDATE ml_jobs
 SET status = 'cancelled',
     locked_at = NULL,
@@ -32,6 +36,10 @@ type CancelClaimableMLJobsParams struct {
 // CancelClaimableMLJobs takes queued, waiting, and in-flight jobs off the
 // line. Heartbeat then drops the worker. Explicit retry/enqueue can revive.
 //
+//	WITH cancelled_requests AS (
+//	    DELETE FROM requested_video_context
+//	    WHERE $1::text IN ('', 'context_windows') AND $2::int <= 100
+//	)
 //	UPDATE ml_jobs
 //	SET status = 'cancelled',
 //	    locked_at = NULL,
@@ -51,6 +59,16 @@ func (q *Queries) CancelClaimableMLJobs(ctx context.Context, arg *CancelClaimabl
 }
 
 const cancelMLJob = `-- name: CancelMLJob :execrows
+WITH target AS MATERIALIZED (
+    SELECT m.id FROM ml_jobs m WHERE m.id = $1
+      AND 'cancel' = ANY(rewind_ml_status_actions(m.status)) FOR UPDATE
+), detached AS (
+    UPDATE stitch_jobs SET depends_on=NULL,
+        hold_reason='',
+        stage = CASE WHEN stage = 'held' THEN '' ELSE COALESCE(stage, '') END,
+        updated_at=now()
+    WHERE status='queued' AND depends_on IN (SELECT target.id FROM target)
+)
 UPDATE ml_jobs
 SET status = 'cancelled',
     locked_at = NULL,
@@ -58,12 +76,21 @@ SET status = 'cancelled',
     lease_token = NULL,
     last_error = CASE WHEN last_error = '' THEN 'cancelled' ELSE last_error END,
     updated_at = now()
-WHERE id = $1
-  AND status IN ('queued', 'processing', 'waiting_model', 'waiting_assets', 'retry_wait', 'paused')
+WHERE ml_jobs.id IN (SELECT target.id FROM target)
 `
 
 // CancelMLJob cancels one non-terminal job, including an in-flight run.
 //
+//	WITH target AS MATERIALIZED (
+//	    SELECT m.id FROM ml_jobs m WHERE m.id = $1
+//	      AND 'cancel' = ANY(rewind_ml_status_actions(m.status)) FOR UPDATE
+//	), detached AS (
+//	    UPDATE stitch_jobs SET depends_on=NULL,
+//	        hold_reason='',
+//	        stage = CASE WHEN stage = 'held' THEN '' ELSE COALESCE(stage, '') END,
+//	        updated_at=now()
+//	    WHERE status='queued' AND depends_on IN (SELECT target.id FROM target)
+//	)
 //	UPDATE ml_jobs
 //	SET status = 'cancelled',
 //	    locked_at = NULL,
@@ -71,8 +98,7 @@ WHERE id = $1
 //	    lease_token = NULL,
 //	    last_error = CASE WHEN last_error = '' THEN 'cancelled' ELSE last_error END,
 //	    updated_at = now()
-//	WHERE id = $1
-//	  AND status IN ('queued', 'processing', 'waiting_model', 'waiting_assets', 'retry_wait', 'paused')
+//	WHERE ml_jobs.id IN (SELECT target.id FROM target)
 func (q *Queries) CancelMLJob(ctx context.Context, id pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, cancelMLJob, id)
 	if err != nil {
@@ -82,19 +108,45 @@ func (q *Queries) CancelMLJob(ctx context.Context, id pgtype.UUID) (int64, error
 }
 
 const claimMLJob = `-- name: ClaimMLJob :one
-UPDATE ml_jobs
+WITH exhausted AS (
+    UPDATE ml_jobs
+    SET status = 'failed',
+        last_error = CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at = NULL, locked_by = '', updated_at = NOW()
+    WHERE id IN (
+      SELECT id FROM ml_jobs
+      WHERE voice_campaign_target_id IS NULL
+        AND status IN ('queued', 'waiting_model', 'waiting_assets', 'retry_wait')
+        AND attempt_cap_count >= GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
+      ORDER BY updated_at, id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id AS exhausted_id
+)
+UPDATE ml_jobs AS target
 SET status = 'processing',
     locked_at = NOW(),
     locked_by = $1,
     lease_token = gen_random_uuid(),
     attempts = CASE WHEN status IN ('queued', 'retry_wait') THEN attempts + 1 ELSE attempts END,
+    attempt_cap_count = attempt_cap_count + 1,
     updated_at = NOW()
 WHERE id = (
     SELECT j.id
     FROM ml_jobs j
-    WHERE j.kind <> 'face_index'
+    LEFT JOIN videos v ON v.id = j.video_id
+    WHERE j.voice_campaign_target_id IS NULL
+      AND rewind_ml_dependencies_ready(j.video_id, j.kind, j.input_hash)
+      AND NOT EXISTS (
+          SELECT 1 FROM runtime_settings s
+          WHERE s.key = 'ml.paused' AND s.value = 'true'::jsonb
+      )
       AND j.kind = ANY($2::text[])
+      AND NOT EXISTS (
+          SELECT 1 FROM ml_jobs sibling
+          WHERE sibling.video_id = j.video_id AND sibling.kind = j.kind AND sibling.status = 'processing'
+      )
       AND j.status IN ('queued', 'waiting_model', 'waiting_assets', 'retry_wait')
+      AND j.attempt_cap_count < GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
       AND j.retry_at <= now()
       AND NOT EXISTS (SELECT 1 FROM ml_runtime_health h WHERE h.kind=j.kind AND h.retry_at>now())
       AND (
@@ -107,39 +159,99 @@ WHERE id = (
           WHERE active.status = 'processing'
             AND active.kind = j.kind
             AND active.locked_at > NOW() - INTERVAL '15 minutes'
-      ) < $3::int
-    ORDER BY j.priority, j.created_at
+      ) < $4::int
+      AND ($5::int = 0 OR j.priority < $5::int)
+    ORDER BY CASE WHEN j.priority <= 40 THEN 0 ELSE 1 END,
+             CASE WHEN j.priority <= 40 THEN j.priority ELSE 0 END,
+             CASE
+                 WHEN j.kind = 'transcribe'
+                  AND jsonb_typeof(j.checkpoint) = 'object'
+                  AND jsonb_typeof(j.checkpoint->'slice_end') = 'number'
+                  AND (j.checkpoint->>'slice_end') ~ '^[0-9]{1,15}(\.[0-9]+)?$'
+                 THEN 0 ELSE 1
+             END,
+             CASE WHEN j.priority >= 200 AND j.created_at <= NOW() - INTERVAL '30 minutes' THEN 0 ELSE 1 END,
+             j.priority,
+             CASE
+                 WHEN v.duration_seconds IS NULL OR v.duration_seconds <= 5400 THEN 0
+                 WHEN v.duration_seconds <= 14400 THEN 1
+                 ELSE 2
+             END,
+             CASE
+                 WHEN j.kind = 'transcribe'
+                  AND jsonb_typeof(j.checkpoint) = 'object'
+                  AND jsonb_typeof(j.checkpoint->'slice_end') = 'number'
+                  AND (j.checkpoint->>'slice_end') ~ '^[0-9]{1,15}(\.[0-9]+)?$'
+                 THEN COALESCE((j.checkpoint->>'slice_end')::double precision, 0)
+                 ELSE 0
+             END DESC,
+             CASE WHEN j.kind <> 'transcribe' AND j.priority <= 40 THEN j.updated_at END DESC NULLS LAST,
+             j.created_at,
+             j.id
     LIMIT 1
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE OF j SKIP LOCKED
 )
-RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript
+RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id
 `
 
 type ClaimMLJobParams struct {
-	WorkerID  string   `db:"worker_id" json:"WorkerID"`
-	Kinds     []string `db:"kinds" json:"Kinds"`
-	SlotLimit int32    `db:"slot_limit" json:"SlotLimit"`
+	WorkerID    string   `db:"worker_id" json:"WorkerID"`
+	Kinds       []string `db:"kinds" json:"Kinds"`
+	MaxAttempts int32    `db:"max_attempts" json:"MaxAttempts"`
+	SlotLimit   int32    `db:"slot_limit" json:"SlotLimit"`
+	MaxPriority int32    `db:"max_priority" json:"MaxPriority"`
 }
 
 // ClaimMLJob takes one queued (or cooled-down waiting_model) row of the
-// requested kinds. Serial per kind so transcribe cannot starve visual_index.
-// waiting_model / waiting_assets reclaims do not increment attempts: those
-// are infrastructure waits, not retries toward a failed-job cap.
-// ORDER BY priority, created_at. FOR UPDATE SKIP LOCKED.
+// requested kinds. Parallel claims of one kind must target different videos.
+// waiting_model / waiting_assets reclaims do not increment attempts.
+// failure_count counts those waits; attempts still do not.
+// Equal-priority fresh files are newest-first; background work drains oldest-first.
+// Interactive priority <=40 work can preempt started background transcriptions.
+// Otherwise started transcriptions sort ahead of new background jobs. Background priority >=200
+// receives an aging tier after 30 minutes, followed by priority, duration lane,
+// progress, fresh updated_at, and created_at.
+// FOR UPDATE OF j SKIP LOCKED so the videos join does not lock video rows.
 //
-//	UPDATE ml_jobs
+//	WITH exhausted AS (
+//	    UPDATE ml_jobs
+//	    SET status = 'failed',
+//	        last_error = CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        locked_at = NULL, locked_by = '', updated_at = NOW()
+//	    WHERE id IN (
+//	      SELECT id FROM ml_jobs
+//	      WHERE voice_campaign_target_id IS NULL
+//	        AND status IN ('queued', 'waiting_model', 'waiting_assets', 'retry_wait')
+//	        AND attempt_cap_count >= GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
+//	      ORDER BY updated_at, id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	    )
+//	    RETURNING id AS exhausted_id
+//	)
+//	UPDATE ml_jobs AS target
 //	SET status = 'processing',
 //	    locked_at = NOW(),
 //	    locked_by = $1,
 //	    lease_token = gen_random_uuid(),
 //	    attempts = CASE WHEN status IN ('queued', 'retry_wait') THEN attempts + 1 ELSE attempts END,
+//	    attempt_cap_count = attempt_cap_count + 1,
 //	    updated_at = NOW()
 //	WHERE id = (
 //	    SELECT j.id
 //	    FROM ml_jobs j
-//	    WHERE j.kind <> 'face_index'
+//	    LEFT JOIN videos v ON v.id = j.video_id
+//	    WHERE j.voice_campaign_target_id IS NULL
+//	      AND rewind_ml_dependencies_ready(j.video_id, j.kind, j.input_hash)
+//	      AND NOT EXISTS (
+//	          SELECT 1 FROM runtime_settings s
+//	          WHERE s.key = 'ml.paused' AND s.value = 'true'::jsonb
+//	      )
 //	      AND j.kind = ANY($2::text[])
+//	      AND NOT EXISTS (
+//	          SELECT 1 FROM ml_jobs sibling
+//	          WHERE sibling.video_id = j.video_id AND sibling.kind = j.kind AND sibling.status = 'processing'
+//	      )
 //	      AND j.status IN ('queued', 'waiting_model', 'waiting_assets', 'retry_wait')
+//	      AND j.attempt_cap_count < GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
 //	      AND j.retry_at <= now()
 //	      AND NOT EXISTS (SELECT 1 FROM ml_runtime_health h WHERE h.kind=j.kind AND h.retry_at>now())
 //	      AND (
@@ -152,14 +264,47 @@ type ClaimMLJobParams struct {
 //	          WHERE active.status = 'processing'
 //	            AND active.kind = j.kind
 //	            AND active.locked_at > NOW() - INTERVAL '15 minutes'
-//	      ) < $3::int
-//	    ORDER BY j.priority, j.created_at
+//	      ) < $4::int
+//	      AND ($5::int = 0 OR j.priority < $5::int)
+//	    ORDER BY CASE WHEN j.priority <= 40 THEN 0 ELSE 1 END,
+//	             CASE WHEN j.priority <= 40 THEN j.priority ELSE 0 END,
+//	             CASE
+//	                 WHEN j.kind = 'transcribe'
+//	                  AND jsonb_typeof(j.checkpoint) = 'object'
+//	                  AND jsonb_typeof(j.checkpoint->'slice_end') = 'number'
+//	                  AND (j.checkpoint->>'slice_end') ~ '^[0-9]{1,15}(\.[0-9]+)?$'
+//	                 THEN 0 ELSE 1
+//	             END,
+//	             CASE WHEN j.priority >= 200 AND j.created_at <= NOW() - INTERVAL '30 minutes' THEN 0 ELSE 1 END,
+//	             j.priority,
+//	             CASE
+//	                 WHEN v.duration_seconds IS NULL OR v.duration_seconds <= 5400 THEN 0
+//	                 WHEN v.duration_seconds <= 14400 THEN 1
+//	                 ELSE 2
+//	             END,
+//	             CASE
+//	                 WHEN j.kind = 'transcribe'
+//	                  AND jsonb_typeof(j.checkpoint) = 'object'
+//	                  AND jsonb_typeof(j.checkpoint->'slice_end') = 'number'
+//	                  AND (j.checkpoint->>'slice_end') ~ '^[0-9]{1,15}(\.[0-9]+)?$'
+//	                 THEN COALESCE((j.checkpoint->>'slice_end')::double precision, 0)
+//	                 ELSE 0
+//	             END DESC,
+//	             CASE WHEN j.kind <> 'transcribe' AND j.priority <= 40 THEN j.updated_at END DESC NULLS LAST,
+//	             j.created_at,
+//	             j.id
 //	    LIMIT 1
-//	    FOR UPDATE SKIP LOCKED
+//	    FOR UPDATE OF j SKIP LOCKED
 //	)
-//	RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript
+//	RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id
 func (q *Queries) ClaimMLJob(ctx context.Context, arg *ClaimMLJobParams) (*MlJob, error) {
-	row := q.db.QueryRow(ctx, claimMLJob, arg.WorkerID, arg.Kinds, arg.SlotLimit)
+	row := q.db.QueryRow(ctx, claimMLJob,
+		arg.WorkerID,
+		arg.Kinds,
+		arg.MaxAttempts,
+		arg.SlotLimit,
+		arg.MaxPriority,
+	)
 	var i MlJob
 	err := row.Scan(
 		&i.ID,
@@ -184,24 +329,129 @@ func (q *Queries) ClaimMLJob(ctx context.Context, arg *ClaimMLJobParams) (*MlJob
 		&i.RangeEnd,
 		&i.RetryInstructions,
 		&i.RepairTranscript,
+		&i.InputHash,
+		&i.WaitReason,
+		&i.ParkedByRuntime,
+		&i.AttemptCapCount,
+		&i.TransportFailures,
+		&i.VoiceCampaignTargetID,
+	)
+	return &i, err
+}
+
+const claimMLJobByID = `-- name: ClaimMLJobByID :one
+WITH exhausted AS (
+    UPDATE ml_jobs
+    SET status = 'failed',
+        last_error = CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at = NULL, locked_by = '', updated_at = NOW()
+    WHERE id = $2
+      AND voice_campaign_target_id IS NULL
+      AND status IN ('queued', 'paused', 'waiting_model', 'waiting_assets', 'retry_wait')
+      AND attempt_cap_count >= GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
+    RETURNING id AS exhausted_id
+)
+UPDATE ml_jobs AS target
+SET status = 'processing',
+    locked_at = NOW(),
+    locked_by = $1,
+    lease_token = gen_random_uuid(),
+    attempts = attempts + 1,
+    attempt_cap_count = attempt_cap_count + 1,
+    updated_at = NOW()
+WHERE target.id = $2
+  AND target.voice_campaign_target_id IS NULL
+  AND rewind_ml_dependencies_ready(target.video_id, target.kind, target.input_hash)
+  AND target.status IN ('queued', 'paused', 'waiting_model', 'waiting_assets', 'retry_wait')
+  AND target.attempt_cap_count < GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
+RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id
+`
+
+type ClaimMLJobByIDParams struct {
+	WorkerID    string      `db:"worker_id" json:"WorkerID"`
+	ID          pgtype.UUID `db:"id" json:"ID"`
+	MaxAttempts int32       `db:"max_attempts" json:"MaxAttempts"`
+}
+
+// ClaimMLJobByID claims only an operator-selected job. It intentionally bypasses
+// the global ml.paused setting and normal queue ordering, while preserving the
+// same processing lease fields used by background workers.
+//
+//	WITH exhausted AS (
+//	    UPDATE ml_jobs
+//	    SET status = 'failed',
+//	        last_error = CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        locked_at = NULL, locked_by = '', updated_at = NOW()
+//	    WHERE id = $2
+//	      AND voice_campaign_target_id IS NULL
+//	      AND status IN ('queued', 'paused', 'waiting_model', 'waiting_assets', 'retry_wait')
+//	      AND attempt_cap_count >= GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
+//	    RETURNING id AS exhausted_id
+//	)
+//	UPDATE ml_jobs AS target
+//	SET status = 'processing',
+//	    locked_at = NOW(),
+//	    locked_by = $1,
+//	    lease_token = gen_random_uuid(),
+//	    attempts = attempts + 1,
+//	    attempt_cap_count = attempt_cap_count + 1,
+//	    updated_at = NOW()
+//	WHERE target.id = $2
+//	  AND target.voice_campaign_target_id IS NULL
+//	  AND rewind_ml_dependencies_ready(target.video_id, target.kind, target.input_hash)
+//	  AND target.status IN ('queued', 'paused', 'waiting_model', 'waiting_assets', 'retry_wait')
+//	  AND target.attempt_cap_count < GREATEST(COALESCE(NULLIF($3::int, 0), 50), 1)
+//	RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id
+func (q *Queries) ClaimMLJobByID(ctx context.Context, arg *ClaimMLJobByIDParams) (*MlJob, error) {
+	row := q.db.QueryRow(ctx, claimMLJobByID, arg.WorkerID, arg.ID, arg.MaxAttempts)
+	var i MlJob
+	err := row.Scan(
+		&i.ID,
+		&i.VideoID,
+		&i.Kind,
+		&i.Status,
+		&i.Priority,
+		&i.TranscriptHash,
+		&i.ModelDigest,
+		&i.PromptVersion,
+		&i.Attempts,
+		&i.LastError,
+		&i.LockedAt,
+		&i.LockedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.FailureCount,
+		&i.LeaseToken,
+		&i.RetryAt,
+		&i.Checkpoint,
+		&i.RangeStart,
+		&i.RangeEnd,
+		&i.RetryInstructions,
+		&i.RepairTranscript,
+		&i.InputHash,
+		&i.WaitReason,
+		&i.ParkedByRuntime,
+		&i.AttemptCapCount,
+		&i.TransportFailures,
+		&i.VoiceCampaignTargetID,
 	)
 	return &i, err
 }
 
 const cooldownMLKind = `-- name: CooldownMLKind :exec
 UPDATE ml_jobs
-SET retry_at = greatest(retry_at, now() + interval '15 minutes'),
+SET retry_at = greatest(retry_at, now() + interval '2 minutes'),
     status = CASE WHEN status IN ('queued', 'retry_wait') THEN 'waiting_model' ELSE status END
 WHERE kind = $1
   AND status IN ('queued', 'retry_wait', 'waiting_model')
 `
 
-// CooldownMLKind parks every claimable row of a kind so ClaimMLJob will not
-// pick them until ml_runtime_health.retry_at (and this retry_at) expire.
+// CooldownMLKind parks every claimable row of a kind briefly so ClaimMLJob will
+// not hot-loop until ml_runtime_health.retry_at expires.
 // queued/retry_wait become waiting_model; attempts are not touched.
 //
 //	UPDATE ml_jobs
-//	SET retry_at = greatest(retry_at, now() + interval '15 minutes'),
+//	SET retry_at = greatest(retry_at, now() + interval '2 minutes'),
 //	    status = CASE WHEN status IN ('queued', 'retry_wait') THEN 'waiting_model' ELSE status END
 //	WHERE kind = $1
 //	  AND status IN ('queued', 'retry_wait', 'waiting_model')
@@ -254,8 +504,8 @@ INSERT INTO ml_jobs(video_id,kind,priority,transcript_hash,model_digest,prompt_v
 SELECT t.video_id,
        'context_windows',
        CASE
-           WHEN EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id) THEN 120
-           WHEN EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id) THEN 130
+           WHEN EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id AND c.updated_at > now() - interval '24 hours') THEN 120
+           WHEN EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id AND p.updated_at > now() - interval '24 hours') THEN 130
            ELSE 160
        END,
        transcript_fingerprint(t.video_id),
@@ -264,43 +514,72 @@ SELECT t.video_id,
 FROM video_transcripts t
 JOIN videos v ON v.id = t.video_id
 WHERE t.text <> ''
+  AND NOT v.ingest_open
+  AND NOT EXISTS (SELECT 1 FROM runtime_settings WHERE key='ml.paused' AND value='true'::jsonb)
+  AND NOT EXISTS (
+      SELECT 1 FROM ml_jobs stopped WHERE stopped.video_id=t.video_id AND stopped.kind='context_windows'
+        AND stopped.status IN ('cancelled','paused') AND stopped.transcript_hash=transcript_fingerprint(t.video_id)
+        AND stopped.prompt_version=$2
+  )
   AND (
-      EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id)
-      OR EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id)
-      OR (v.media = 'file' AND v.created_at > now() - interval '7 days')
+      COALESCE(v.duration_seconds, 0) <= 2700
+      OR (
+          jsonb_typeof(t.coverage) = 'array'
+          AND jsonb_array_length(t.coverage) > 0
+          AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(t.coverage) seg
+              WHERE (seg->>0)::float8 <= 1
+                AND (seg->>1)::float8 >= v.duration_seconds - 1
+          )
+      )
+      OR (
+          COALESCE(v.duration_seconds, 0) > 2700
+          AND (
+              t.coverage IS NULL
+              OR t.coverage = 'null'::jsonb
+              OR (jsonb_typeof(t.coverage) = 'array' AND jsonb_array_length(t.coverage) = 0)
+          )
+          AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(COALESCE(t.cues, '[]'::jsonb)) cue
+              WHERE (cue->>'end')::float8 >= v.duration_seconds - 60
+          )
+      )
+  )
+  AND (
+      EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id AND c.updated_at > now() - interval '24 hours')
+      OR EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id AND p.updated_at > now() - interval '24 hours')
+      OR ($3::boolean AND v.media = 'file' AND v.created_at > now() - interval '7 days')
   )
   AND NOT EXISTS (
       SELECT 1 FROM context_window_sets s
       WHERE s.video_id = t.video_id
         AND s.transcript_hash = transcript_fingerprint(t.video_id)
-        AND s.prompt_version = $2
+        AND (
+            s.prompt_version = $2
+            OR s.prompt_version ~ ($2::text || ':retry:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+        )
         AND s.status = 'succeeded'
   )
-ON CONFLICT (video_id, kind, transcript_hash, model_digest, prompt_version) DO UPDATE
-SET status = 'queued',
-    retry_at = now(),
-    last_error = '',
-    locked_at = NULL,
-    locked_by = '',
-    lease_token = NULL,
-    updated_at = now()
-WHERE ml_jobs.status IN ('cancelled', 'failed', 'paused')
+ON CONFLICT (video_id, kind, transcript_hash, model_digest, prompt_version, input_hash) DO NOTHING
 `
 
 type EnqueueDemandContextJobsParams struct {
-	ModelDigest   string `db:"model_digest" json:"ModelDigest"`
-	PromptVersion string `db:"prompt_version" json:"PromptVersion"`
+	ModelDigest        string `db:"model_digest" json:"ModelDigest"`
+	PromptVersion      string `db:"prompt_version" json:"PromptVersion"`
+	IncludeRecentFiles bool   `db:"include_recent_files" json:"IncludeRecentFiles"`
 }
 
-// EnqueueDemandContextJobs queues context for videos people use: clips, markers,
-// playback, and files archived in the last week. Catalog-only rows are skipped.
+// EnqueueDemandContextJobs queues context for recent clip/playback activity and
+// files archived in the last week. Catalog-only rows are skipped.
+// A long file is skipped until captions cover it. A partial transcript must
+// not grow a new context row every time the fingerprint moves.
 //
 //	INSERT INTO ml_jobs(video_id,kind,priority,transcript_hash,model_digest,prompt_version)
 //	SELECT t.video_id,
 //	       'context_windows',
 //	       CASE
-//	           WHEN EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id) THEN 120
-//	           WHEN EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id) THEN 130
+//	           WHEN EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id AND c.updated_at > now() - interval '24 hours') THEN 120
+//	           WHEN EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id AND p.updated_at > now() - interval '24 hours') THEN 130
 //	           ELSE 160
 //	       END,
 //	       transcript_fingerprint(t.video_id),
@@ -309,29 +588,55 @@ type EnqueueDemandContextJobsParams struct {
 //	FROM video_transcripts t
 //	JOIN videos v ON v.id = t.video_id
 //	WHERE t.text <> ''
+//	  AND NOT v.ingest_open
+//	  AND NOT EXISTS (SELECT 1 FROM runtime_settings WHERE key='ml.paused' AND value='true'::jsonb)
+//	  AND NOT EXISTS (
+//	      SELECT 1 FROM ml_jobs stopped WHERE stopped.video_id=t.video_id AND stopped.kind='context_windows'
+//	        AND stopped.status IN ('cancelled','paused') AND stopped.transcript_hash=transcript_fingerprint(t.video_id)
+//	        AND stopped.prompt_version=$2
+//	  )
 //	  AND (
-//	      EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id)
-//	      OR EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id)
-//	      OR (v.media = 'file' AND v.created_at > now() - interval '7 days')
+//	      COALESCE(v.duration_seconds, 0) <= 2700
+//	      OR (
+//	          jsonb_typeof(t.coverage) = 'array'
+//	          AND jsonb_array_length(t.coverage) > 0
+//	          AND EXISTS (
+//	              SELECT 1 FROM jsonb_array_elements(t.coverage) seg
+//	              WHERE (seg->>0)::float8 <= 1
+//	                AND (seg->>1)::float8 >= v.duration_seconds - 1
+//	          )
+//	      )
+//	      OR (
+//	          COALESCE(v.duration_seconds, 0) > 2700
+//	          AND (
+//	              t.coverage IS NULL
+//	              OR t.coverage = 'null'::jsonb
+//	              OR (jsonb_typeof(t.coverage) = 'array' AND jsonb_array_length(t.coverage) = 0)
+//	          )
+//	          AND EXISTS (
+//	              SELECT 1 FROM jsonb_array_elements(COALESCE(t.cues, '[]'::jsonb)) cue
+//	              WHERE (cue->>'end')::float8 >= v.duration_seconds - 60
+//	          )
+//	      )
+//	  )
+//	  AND (
+//	      EXISTS (SELECT 1 FROM clips c WHERE c.video_id = t.video_id AND c.updated_at > now() - interval '24 hours')
+//	      OR EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = t.video_id AND p.updated_at > now() - interval '24 hours')
+//	      OR ($3::boolean AND v.media = 'file' AND v.created_at > now() - interval '7 days')
 //	  )
 //	  AND NOT EXISTS (
 //	      SELECT 1 FROM context_window_sets s
 //	      WHERE s.video_id = t.video_id
 //	        AND s.transcript_hash = transcript_fingerprint(t.video_id)
-//	        AND s.prompt_version = $2
+//	        AND (
+//	            s.prompt_version = $2
+//	            OR s.prompt_version ~ ($2::text || ':retry:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+//	        )
 //	        AND s.status = 'succeeded'
 //	  )
-//	ON CONFLICT (video_id, kind, transcript_hash, model_digest, prompt_version) DO UPDATE
-//	SET status = 'queued',
-//	    retry_at = now(),
-//	    last_error = '',
-//	    locked_at = NULL,
-//	    locked_by = '',
-//	    lease_token = NULL,
-//	    updated_at = now()
-//	WHERE ml_jobs.status IN ('cancelled', 'failed', 'paused')
+//	ON CONFLICT (video_id, kind, transcript_hash, model_digest, prompt_version, input_hash) DO NOTHING
 func (q *Queries) EnqueueDemandContextJobs(ctx context.Context, arg *EnqueueDemandContextJobsParams) error {
-	_, err := q.db.Exec(ctx, enqueueDemandContextJobs, arg.ModelDigest, arg.PromptVersion)
+	_, err := q.db.Exec(ctx, enqueueDemandContextJobs, arg.ModelDigest, arg.PromptVersion, arg.IncludeRecentFiles)
 	return err
 }
 
@@ -343,18 +648,23 @@ INSERT INTO ml_jobs (
     priority,
     transcript_hash,
     model_digest,
-    prompt_version
+    prompt_version,
+    input_hash
 )
-VALUES (
-    $1,
-    $2,
-    'queued',
-    $3,
-    $4,
-    $5,
-    $6
+SELECT
+    $1, $2, 'queued', $3,
+    $4, $5, $6, $7
+WHERE NOT EXISTS (
+    SELECT 1 FROM ml_jobs stopped
+    WHERE stopped.video_id=$1 AND stopped.kind=$2
+      AND stopped.status IN ('cancelled','paused')
+      AND stopped.prompt_version=$6
+      AND (
+        ($2::text IN ('diarize','audio_events') AND split_part(stopped.input_hash,':',1)=split_part($7::text,':',1))
+        OR ($2::text NOT IN ('diarize','audio_events') AND stopped.transcript_hash=$4)
+      )
 )
-ON CONFLICT (video_id, kind, transcript_hash, model_digest, prompt_version) DO NOTHING
+ON CONFLICT DO NOTHING
 `
 
 type EnqueueMLJobParams struct {
@@ -364,10 +674,10 @@ type EnqueueMLJobParams struct {
 	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
 	ModelDigest    string      `db:"model_digest" json:"ModelDigest"`
 	PromptVersion  string      `db:"prompt_version" json:"PromptVersion"`
+	InputHash      string      `db:"input_hash" json:"InputHash"`
 }
 
-// EnqueueMLJob inserts a queued ML job. UNIQUE (video_id, kind, transcript_hash,
-// model_digest, prompt_version) makes a duplicate enqueue a no-op.
+// EnqueueMLJob inserts a queued ML job. Any unique conflict is a benign duplicate.
 //
 //	INSERT INTO ml_jobs (
 //	    video_id,
@@ -376,18 +686,23 @@ type EnqueueMLJobParams struct {
 //	    priority,
 //	    transcript_hash,
 //	    model_digest,
-//	    prompt_version
+//	    prompt_version,
+//	    input_hash
 //	)
-//	VALUES (
-//	    $1,
-//	    $2,
-//	    'queued',
-//	    $3,
-//	    $4,
-//	    $5,
-//	    $6
+//	SELECT
+//	    $1, $2, 'queued', $3,
+//	    $4, $5, $6, $7
+//	WHERE NOT EXISTS (
+//	    SELECT 1 FROM ml_jobs stopped
+//	    WHERE stopped.video_id=$1 AND stopped.kind=$2
+//	      AND stopped.status IN ('cancelled','paused')
+//	      AND stopped.prompt_version=$6
+//	      AND (
+//	        ($2::text IN ('diarize','audio_events') AND split_part(stopped.input_hash,':',1)=split_part($7::text,':',1))
+//	        OR ($2::text NOT IN ('diarize','audio_events') AND stopped.transcript_hash=$4)
+//	      )
 //	)
-//	ON CONFLICT (video_id, kind, transcript_hash, model_digest, prompt_version) DO NOTHING
+//	ON CONFLICT DO NOTHING
 func (q *Queries) EnqueueMLJob(ctx context.Context, arg *EnqueueMLJobParams) error {
 	_, err := q.db.Exec(ctx, enqueueMLJob,
 		arg.VideoID,
@@ -396,6 +711,7 @@ func (q *Queries) EnqueueMLJob(ctx context.Context, arg *EnqueueMLJobParams) err
 		arg.TranscriptHash,
 		arg.ModelDigest,
 		arg.PromptVersion,
+		arg.InputHash,
 	)
 	return err
 }
@@ -403,7 +719,36 @@ func (q *Queries) EnqueueMLJob(ctx context.Context, arg *EnqueueMLJobParams) err
 const finishMLJob = `-- name: FinishMLJob :exec
 UPDATE ml_jobs
 SET status = $1,
-    failure_count = CASE WHEN $1::text IN ('failed','retry_wait') THEN failure_count+1 WHEN $1::text IN ('succeeded','superseded') THEN 0 ELSE failure_count END,
+    failure_count = CASE
+        WHEN $1::text IN ('failed', 'retry_wait', 'waiting_model', 'waiting_assets') THEN failure_count + 1
+        WHEN $1::text IN ('succeeded', 'superseded') THEN 0
+        ELSE failure_count
+    END,
+    attempt_cap_count = CASE
+        WHEN $1::text = 'queued'
+         AND (
+            $2::text = ''
+            OR $2::text LIKE 'yielded to %'
+            OR $2::text ILIKE '%free VRAM is below %'
+            OR $2::text ILIKE '%waiting_capacity%'
+         )
+        THEN GREATEST(attempt_cap_count - 1, 0)
+        ELSE attempt_cap_count
+    END,
+    transport_failures = CASE
+        WHEN $1::text IN ('succeeded', 'superseded') THEN 0
+        ELSE transport_failures
+    END,
+    wait_reason = CASE
+        WHEN $1::text = 'waiting_assets' THEN 'assets'
+        WHEN $2::text ILIKE '%free VRAM is below %' THEN 'vram'
+        WHEN $2::text ILIKE '%waiting_capacity%' THEN 'capacity'
+        WHEN $2::text ILIKE '%yielded%' THEN 'yield'
+        WHEN $1::text = 'retry_wait' THEN 'backoff'
+        WHEN $1::text = 'waiting_model' AND $2::text ILIKE '%runtime is down%' THEN 'runtime_down'
+        WHEN $1::text = 'waiting_model' THEN 'backoff'
+        ELSE ''
+    END,
     last_error = $2,
     model_digest = COALESCE(NULLIF($3, ''), model_digest),
     prompt_version = COALESCE(NULLIF($4, ''), prompt_version),
@@ -428,7 +773,36 @@ type FinishMLJobParams struct {
 //
 //	UPDATE ml_jobs
 //	SET status = $1,
-//	    failure_count = CASE WHEN $1::text IN ('failed','retry_wait') THEN failure_count+1 WHEN $1::text IN ('succeeded','superseded') THEN 0 ELSE failure_count END,
+//	    failure_count = CASE
+//	        WHEN $1::text IN ('failed', 'retry_wait', 'waiting_model', 'waiting_assets') THEN failure_count + 1
+//	        WHEN $1::text IN ('succeeded', 'superseded') THEN 0
+//	        ELSE failure_count
+//	    END,
+//	    attempt_cap_count = CASE
+//	        WHEN $1::text = 'queued'
+//	         AND (
+//	            $2::text = ''
+//	            OR $2::text LIKE 'yielded to %'
+//	            OR $2::text ILIKE '%free VRAM is below %'
+//	            OR $2::text ILIKE '%waiting_capacity%'
+//	         )
+//	        THEN GREATEST(attempt_cap_count - 1, 0)
+//	        ELSE attempt_cap_count
+//	    END,
+//	    transport_failures = CASE
+//	        WHEN $1::text IN ('succeeded', 'superseded') THEN 0
+//	        ELSE transport_failures
+//	    END,
+//	    wait_reason = CASE
+//	        WHEN $1::text = 'waiting_assets' THEN 'assets'
+//	        WHEN $2::text ILIKE '%free VRAM is below %' THEN 'vram'
+//	        WHEN $2::text ILIKE '%waiting_capacity%' THEN 'capacity'
+//	        WHEN $2::text ILIKE '%yielded%' THEN 'yield'
+//	        WHEN $1::text = 'retry_wait' THEN 'backoff'
+//	        WHEN $1::text = 'waiting_model' AND $2::text ILIKE '%runtime is down%' THEN 'runtime_down'
+//	        WHEN $1::text = 'waiting_model' THEN 'backoff'
+//	        ELSE ''
+//	    END,
 //	    last_error = $2,
 //	    model_digest = COALESCE(NULLIF($3, ''), model_digest),
 //	    prompt_version = COALESCE(NULLIF($4, ''), prompt_version),
@@ -470,12 +844,12 @@ func (q *Queries) GetContextChunk(ctx context.Context, arg *GetContextChunkParam
 }
 
 const getMLJob = `-- name: GetMLJob :one
-SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript FROM ml_jobs WHERE id = $1
+SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id FROM ml_jobs WHERE id = $1
 `
 
 // GetMLJob returns one job by id.
 //
-//	SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript FROM ml_jobs WHERE id = $1
+//	SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id FROM ml_jobs WHERE id = $1
 func (q *Queries) GetMLJob(ctx context.Context, id pgtype.UUID) (*MlJob, error) {
 	row := q.db.QueryRow(ctx, getMLJob, id)
 	var i MlJob
@@ -502,12 +876,18 @@ func (q *Queries) GetMLJob(ctx context.Context, id pgtype.UUID) (*MlJob, error) 
 		&i.RangeEnd,
 		&i.RetryInstructions,
 		&i.RepairTranscript,
+		&i.InputHash,
+		&i.WaitReason,
+		&i.ParkedByRuntime,
+		&i.AttemptCapCount,
+		&i.TransportFailures,
+		&i.VoiceCampaignTargetID,
 	)
 	return &i, err
 }
 
 const getMLJobByKey = `-- name: GetMLJobByKey :one
-SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript FROM ml_jobs
+SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id FROM ml_jobs
 WHERE video_id = $1
   AND kind = $2
   AND transcript_hash = $3
@@ -523,7 +903,7 @@ type GetMLJobByKeyParams struct {
 
 // GetMLJobByKey
 //
-//	SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript FROM ml_jobs
+//	SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id FROM ml_jobs
 //	WHERE video_id = $1
 //	  AND kind = $2
 //	  AND transcript_hash = $3
@@ -555,6 +935,94 @@ func (q *Queries) GetMLJobByKey(ctx context.Context, arg *GetMLJobByKeyParams) (
 		&i.RangeEnd,
 		&i.RetryInstructions,
 		&i.RepairTranscript,
+		&i.InputHash,
+		&i.WaitReason,
+		&i.ParkedByRuntime,
+		&i.AttemptCapCount,
+		&i.TransportFailures,
+		&i.VoiceCampaignTargetID,
+	)
+	return &i, err
+}
+
+const getMLJobCard = `-- name: GetMLJobCard :one
+SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait') THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason) ELSE j.wait_reason END::text AS wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, v.title AS video_title, v.duration_seconds, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
+FROM ml_jobs j JOIN videos v ON v.id = j.video_id
+WHERE j.id = $1
+`
+
+type GetMLJobCardRow struct {
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Kind              string             `db:"kind" json:"Kind"`
+	Status            string             `db:"status" json:"Status"`
+	Priority          int32              `db:"priority" json:"Priority"`
+	TranscriptHash    string             `db:"transcript_hash" json:"TranscriptHash"`
+	ModelDigest       string             `db:"model_digest" json:"ModelDigest"`
+	PromptVersion     string             `db:"prompt_version" json:"PromptVersion"`
+	Attempts          int32              `db:"attempts" json:"Attempts"`
+	LastError         string             `db:"last_error" json:"LastError"`
+	LockedAt          pgtype.Timestamptz `db:"locked_at" json:"LockedAt"`
+	LockedBy          string             `db:"locked_by" json:"LockedBy"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	FailureCount      int32              `db:"failure_count" json:"FailureCount"`
+	LeaseToken        pgtype.UUID        `db:"lease_token" json:"LeaseToken"`
+	RetryAt           pgtype.Timestamptz `db:"retry_at" json:"RetryAt"`
+	Checkpoint        []byte             `db:"checkpoint" json:"Checkpoint"`
+	RangeStart        *float64           `db:"range_start" json:"RangeStart"`
+	RangeEnd          *float64           `db:"range_end" json:"RangeEnd"`
+	RetryInstructions string             `db:"retry_instructions" json:"RetryInstructions"`
+	RepairTranscript  bool               `db:"repair_transcript" json:"RepairTranscript"`
+	InputHash         string             `db:"input_hash" json:"InputHash"`
+	WaitReason        string             `db:"wait_reason" json:"WaitReason"`
+	ParkedByRuntime   string             `db:"parked_by_runtime" json:"ParkedByRuntime"`
+	AttemptCapCount   int32              `db:"attempt_cap_count" json:"AttemptCapCount"`
+	TransportFailures int32              `db:"transport_failures" json:"TransportFailures"`
+	VideoTitle        string             `db:"video_title" json:"VideoTitle"`
+	DurationSeconds   *int32             `db:"duration_seconds" json:"DurationSeconds"`
+	AllowedActions    []string           `db:"allowed_actions" json:"AllowedActions"`
+}
+
+// GetMLJobCard
+//
+//	SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait') THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason) ELSE j.wait_reason END::text AS wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, v.title AS video_title, v.duration_seconds, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
+//	FROM ml_jobs j JOIN videos v ON v.id = j.video_id
+//	WHERE j.id = $1
+func (q *Queries) GetMLJobCard(ctx context.Context, id pgtype.UUID) (*GetMLJobCardRow, error) {
+	row := q.db.QueryRow(ctx, getMLJobCard, id)
+	var i GetMLJobCardRow
+	err := row.Scan(
+		&i.ID,
+		&i.VideoID,
+		&i.Kind,
+		&i.Status,
+		&i.Priority,
+		&i.TranscriptHash,
+		&i.ModelDigest,
+		&i.PromptVersion,
+		&i.Attempts,
+		&i.LastError,
+		&i.LockedAt,
+		&i.LockedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.FailureCount,
+		&i.LeaseToken,
+		&i.RetryAt,
+		&i.Checkpoint,
+		&i.RangeStart,
+		&i.RangeEnd,
+		&i.RetryInstructions,
+		&i.RepairTranscript,
+		&i.InputHash,
+		&i.WaitReason,
+		&i.ParkedByRuntime,
+		&i.AttemptCapCount,
+		&i.TransportFailures,
+		&i.VideoTitle,
+		&i.DurationSeconds,
+		&i.AllowedActions,
 	)
 	return &i, err
 }
@@ -573,18 +1041,139 @@ func (q *Queries) GetTranscriptFingerprint(ctx context.Context, videoID pgtype.U
 	return fingerprint, err
 }
 
-const hasHigherPriorityMLJob = `-- name: HasHigherPriorityMLJob :one
-SELECT EXISTS(SELECT 1 FROM ml_jobs WHERE status IN ('queued','retry_wait') AND retry_at<=now() AND priority<$1)::boolean
+const hasContextDemand = `-- name: HasContextDemand :one
+SELECT EXISTS (
+    SELECT 1 FROM ml_jobs j
+    WHERE j.video_id=$1
+      AND j.kind='context_windows'
+      AND (
+          j.status='processing'
+          OR (j.status IN ('queued','retry_wait') AND j.retry_at<=now()
+              AND NOT EXISTS (SELECT 1 FROM ml_runtime_health h WHERE h.kind=j.kind AND h.retry_at>now()))
+      )
+    UNION ALL SELECT 1 FROM clips c WHERE c.video_id=$1 AND c.updated_at>now()-interval '24 hours'
+    UNION ALL SELECT 1 FROM playback_positions p WHERE p.video_id=$1 AND p.updated_at>now()-interval '24 hours'
+    UNION ALL SELECT 1 FROM videos v WHERE v.id=$1 AND v.media='file' AND v.created_at>now()-interval '7 days'
+)::boolean
 `
 
-// HasHigherPriorityMLJob
+// HasContextDemand avoids scheduling enriched regeneration for untouched archive rows.
 //
-//	SELECT EXISTS(SELECT 1 FROM ml_jobs WHERE status IN ('queued','retry_wait') AND retry_at<=now() AND priority<$1)::boolean
-func (q *Queries) HasHigherPriorityMLJob(ctx context.Context, priority int32) (bool, error) {
-	row := q.db.QueryRow(ctx, hasHigherPriorityMLJob, priority)
+//	SELECT EXISTS (
+//	    SELECT 1 FROM ml_jobs j
+//	    WHERE j.video_id=$1
+//	      AND j.kind='context_windows'
+//	      AND (
+//	          j.status='processing'
+//	          OR (j.status IN ('queued','retry_wait') AND j.retry_at<=now()
+//	              AND NOT EXISTS (SELECT 1 FROM ml_runtime_health h WHERE h.kind=j.kind AND h.retry_at>now()))
+//	      )
+//	    UNION ALL SELECT 1 FROM clips c WHERE c.video_id=$1 AND c.updated_at>now()-interval '24 hours'
+//	    UNION ALL SELECT 1 FROM playback_positions p WHERE p.video_id=$1 AND p.updated_at>now()-interval '24 hours'
+//	    UNION ALL SELECT 1 FROM videos v WHERE v.id=$1 AND v.media='file' AND v.created_at>now()-interval '7 days'
+//	)::boolean
+func (q *Queries) HasContextDemand(ctx context.Context, videoID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasContextDemand, videoID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const hasHigherPriorityMLJob = `-- name: HasHigherPriorityMLJob :one
+SELECT EXISTS(
+    SELECT 1 FROM ml_jobs j
+    WHERE j.kind = ANY($1::text[])
+      AND j.status IN ('queued','retry_wait')
+      AND j.retry_at <= now()
+      AND j.priority < $2
+      AND NOT EXISTS (SELECT 1 FROM ml_runtime_health h WHERE h.kind=j.kind AND h.retry_at>now())
+)::boolean
+`
+
+type HasHigherPriorityMLJobParams struct {
+	Kinds    []string `db:"kinds" json:"Kinds"`
+	Priority int32    `db:"priority" json:"Priority"`
+}
+
+// HasHigherPriorityMLJob
+//
+//	SELECT EXISTS(
+//	    SELECT 1 FROM ml_jobs j
+//	    WHERE j.kind = ANY($1::text[])
+//	      AND j.status IN ('queued','retry_wait')
+//	      AND j.retry_at <= now()
+//	      AND j.priority < $2
+//	      AND NOT EXISTS (SELECT 1 FROM ml_runtime_health h WHERE h.kind=j.kind AND h.retry_at>now())
+//	)::boolean
+func (q *Queries) HasHigherPriorityMLJob(ctx context.Context, arg *HasHigherPriorityMLJobParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasHigherPriorityMLJob, arg.Kinds, arg.Priority)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasProcessingMLJob = `-- name: HasProcessingMLJob :one
+SELECT EXISTS(
+    SELECT 1 FROM ml_jobs j
+    WHERE j.kind = ANY($1::text[])
+      AND j.status = 'processing'
+      AND j.locked_at > now() - interval '15 minutes'
+)::boolean
+`
+
+// HasProcessingMLJob is a live peer of another GPU kind. A processing row is
+// either using the GPU or blocked on admission. A checkpoint yield lets it run.
+// The 15 minute lock window matches RecoverStuckMLJobs, so a dead worker's
+// lease does not count as a peer.
+//
+//	SELECT EXISTS(
+//	    SELECT 1 FROM ml_jobs j
+//	    WHERE j.kind = ANY($1::text[])
+//	      AND j.status = 'processing'
+//	      AND j.locked_at > now() - interval '15 minutes'
+//	)::boolean
+func (q *Queries) HasProcessingMLJob(ctx context.Context, kinds []string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasProcessingMLJob, kinds)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasQueuedLiveSlice = `-- name: HasQueuedLiveSlice :one
+SELECT EXISTS (
+    SELECT 1 FROM ml_jobs
+    WHERE video_id = $1 AND kind = 'transcribe'
+      AND status = 'queued' AND transcript_hash LIKE 'live:%'
+)::boolean
+`
+
+// HasQueuedLiveSlice lets the downloader bound the queue even when the
+// worker promotes all pending jobs for one video to the same priority.
+//
+//	SELECT EXISTS (
+//	    SELECT 1 FROM ml_jobs
+//	    WHERE video_id = $1 AND kind = 'transcribe'
+//	      AND status = 'queued' AND transcript_hash LIKE 'live:%'
+//	)::boolean
+func (q *Queries) HasQueuedLiveSlice(ctx context.Context, videoID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasQueuedLiveSlice, videoID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasRequestedVideoContext = `-- name: HasRequestedVideoContext :one
+SELECT EXISTS (SELECT 1 FROM requested_video_context WHERE video_id = $1)
+`
+
+// HasRequestedVideoContext
+//
+//	SELECT EXISTS (SELECT 1 FROM requested_video_context WHERE video_id = $1)
+func (q *Queries) HasRequestedVideoContext(ctx context.Context, videoID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasRequestedVideoContext, videoID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const heartbeatMLJob = `-- name: HeartbeatMLJob :execrows
@@ -619,14 +1208,14 @@ func (q *Queries) HeartbeatMLJob(ctx context.Context, arg *HeartbeatMLJobParams)
 }
 
 const listMLJobsForVideo = `-- name: ListMLJobsForVideo :many
-SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript FROM ml_jobs
+SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id FROM ml_jobs
 WHERE video_id = $1
 ORDER BY created_at DESC
 `
 
 // ListMLJobsForVideo lists jobs for a video, newest first.
 //
-//	SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript FROM ml_jobs
+//	SELECT id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id FROM ml_jobs
 //	WHERE video_id = $1
 //	ORDER BY created_at DESC
 func (q *Queries) ListMLJobsForVideo(ctx context.Context, videoID pgtype.UUID) ([]*MlJob, error) {
@@ -661,6 +1250,12 @@ func (q *Queries) ListMLJobsForVideo(ctx context.Context, videoID pgtype.UUID) (
 			&i.RangeEnd,
 			&i.RetryInstructions,
 			&i.RepairTranscript,
+			&i.InputHash,
+			&i.WaitReason,
+			&i.ParkedByRuntime,
+			&i.AttemptCapCount,
+			&i.TransportFailures,
+			&i.VoiceCampaignTargetID,
 		); err != nil {
 			return nil, err
 		}
@@ -673,7 +1268,7 @@ func (q *Queries) ListMLJobsForVideo(ctx context.Context, videoID pgtype.UUID) (
 }
 
 const listMLQueue = `-- name: ListMLQueue :many
-SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, v.title AS video_title
+SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait') THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason) ELSE j.wait_reason END::text AS wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, v.title AS video_title, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
 FROM ml_jobs j JOIN videos v ON v.id = j.video_id
 WHERE ($1 = '' OR j.kind = $1)
   AND ($2 = '' OR j.status = $2)
@@ -687,7 +1282,9 @@ ORDER BY
     ELSE 5
   END,
   j.priority,
-  j.created_at
+  CASE WHEN j.priority <= 40 THEN j.updated_at END DESC NULLS LAST,
+  j.created_at,
+  j.id
 LIMIT $3
 `
 
@@ -720,12 +1317,18 @@ type ListMLQueueRow struct {
 	RangeEnd          *float64           `db:"range_end" json:"RangeEnd"`
 	RetryInstructions string             `db:"retry_instructions" json:"RetryInstructions"`
 	RepairTranscript  bool               `db:"repair_transcript" json:"RepairTranscript"`
+	InputHash         string             `db:"input_hash" json:"InputHash"`
+	WaitReason        string             `db:"wait_reason" json:"WaitReason"`
+	ParkedByRuntime   string             `db:"parked_by_runtime" json:"ParkedByRuntime"`
+	AttemptCapCount   int32              `db:"attempt_cap_count" json:"AttemptCapCount"`
+	TransportFailures int32              `db:"transport_failures" json:"TransportFailures"`
 	VideoTitle        string             `db:"video_title" json:"VideoTitle"`
+	AllowedActions    []string           `db:"allowed_actions" json:"AllowedActions"`
 }
 
 // ListMLQueue
 //
-//	SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, v.title AS video_title
+//	SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait') THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason) ELSE j.wait_reason END::text AS wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, v.title AS video_title, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
 //	FROM ml_jobs j JOIN videos v ON v.id = j.video_id
 //	WHERE ($1 = '' OR j.kind = $1)
 //	  AND ($2 = '' OR j.status = $2)
@@ -739,7 +1342,9 @@ type ListMLQueueRow struct {
 //	    ELSE 5
 //	  END,
 //	  j.priority,
-//	  j.created_at
+//	  CASE WHEN j.priority <= 40 THEN j.updated_at END DESC NULLS LAST,
+//	  j.created_at,
+//	  j.id
 //	LIMIT $3
 func (q *Queries) ListMLQueue(ctx context.Context, arg *ListMLQueueParams) ([]*ListMLQueueRow, error) {
 	rows, err := q.db.Query(ctx, listMLQueue, arg.Kind, arg.Status, arg.RowLimit)
@@ -773,7 +1378,13 @@ func (q *Queries) ListMLQueue(ctx context.Context, arg *ListMLQueueParams) ([]*L
 			&i.RangeEnd,
 			&i.RetryInstructions,
 			&i.RepairTranscript,
+			&i.InputHash,
+			&i.WaitReason,
+			&i.ParkedByRuntime,
+			&i.AttemptCapCount,
+			&i.TransportFailures,
 			&i.VideoTitle,
+			&i.AllowedActions,
 		); err != nil {
 			return nil, err
 		}
@@ -786,12 +1397,12 @@ func (q *Queries) ListMLQueue(ctx context.Context, arg *ListMLQueueParams) ([]*L
 }
 
 const listMLRuntimeHealth = `-- name: ListMLRuntimeHealth :many
-SELECT kind, failures, retry_at, last_error, verified_at, updated_at FROM ml_runtime_health ORDER BY kind
+SELECT kind, failures, retry_at, last_error, verified_at, updated_at, down_ticks, down_since FROM ml_runtime_health ORDER BY kind
 `
 
 // ListMLRuntimeHealth
 //
-//	SELECT kind, failures, retry_at, last_error, verified_at, updated_at FROM ml_runtime_health ORDER BY kind
+//	SELECT kind, failures, retry_at, last_error, verified_at, updated_at, down_ticks, down_since FROM ml_runtime_health ORDER BY kind
 func (q *Queries) ListMLRuntimeHealth(ctx context.Context) ([]*MlRuntimeHealth, error) {
 	rows, err := q.db.Query(ctx, listMLRuntimeHealth)
 	if err != nil {
@@ -808,6 +1419,59 @@ func (q *Queries) ListMLRuntimeHealth(ctx context.Context) ([]*MlRuntimeHealth, 
 			&i.LastError,
 			&i.VerifiedAt,
 			&i.UpdatedAt,
+			&i.DownTicks,
+			&i.DownSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listQueuedContextHolds = `-- name: ListQueuedContextHolds :many
+SELECT j.id, j.video_id, j.input_hash,
+       rewind_ml_dependency_reason(j.video_id, j.kind, j.input_hash)::text AS wait_reason
+FROM ml_jobs j
+WHERE j.kind = 'context_windows'
+  AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.id=j.video_id AND v.ingest_open)
+  AND j.status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets', 'paused')
+  AND rewind_ml_dependency_reason(j.video_id, j.kind, j.input_hash) <> ''
+`
+
+type ListQueuedContextHoldsRow struct {
+	ID         pgtype.UUID `db:"id" json:"ID"`
+	VideoID    pgtype.UUID `db:"video_id" json:"VideoID"`
+	InputHash  string      `db:"input_hash" json:"InputHash"`
+	WaitReason string      `db:"wait_reason" json:"WaitReason"`
+}
+
+// ListQueuedContextHolds returns context jobs still waiting on a prerequisite.
+//
+//	SELECT j.id, j.video_id, j.input_hash,
+//	       rewind_ml_dependency_reason(j.video_id, j.kind, j.input_hash)::text AS wait_reason
+//	FROM ml_jobs j
+//	WHERE j.kind = 'context_windows'
+//	  AND NOT EXISTS (SELECT 1 FROM videos v WHERE v.id=j.video_id AND v.ingest_open)
+//	  AND j.status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets', 'paused')
+//	  AND rewind_ml_dependency_reason(j.video_id, j.kind, j.input_hash) <> ''
+func (q *Queries) ListQueuedContextHolds(ctx context.Context) ([]*ListQueuedContextHoldsRow, error) {
+	rows, err := q.db.Query(ctx, listQueuedContextHolds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListQueuedContextHoldsRow
+	for rows.Next() {
+		var i ListQueuedContextHoldsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.VideoID,
+			&i.InputHash,
+			&i.WaitReason,
 		); err != nil {
 			return nil, err
 		}
@@ -820,21 +1484,43 @@ func (q *Queries) ListMLRuntimeHealth(ctx context.Context) ([]*MlRuntimeHealth, 
 }
 
 const listRecentMLJobs = `-- name: ListRecentMLJobs :many
-SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, v.title AS video_title
-FROM ml_jobs j JOIN videos v ON v.id = j.video_id
-WHERE j.status NOT IN ('paused', 'cancelled')
-ORDER BY
-  CASE j.status
-    WHEN 'processing' THEN 0
-    WHEN 'queued' THEN 1
-    WHEN 'retry_wait' THEN 2
-    WHEN 'waiting_model' THEN 3
-    WHEN 'waiting_assets' THEN 4
-    ELSE 5
-  END,
-  j.priority,
-  j.updated_at DESC
-LIMIT 100
+WITH ranked AS MATERIALIZED (
+  SELECT
+    j.id,
+    CASE j.status
+      WHEN 'processing' THEN 0
+      WHEN 'queued' THEN 1
+      WHEN 'retry_wait' THEN 2
+      WHEN 'waiting_model' THEN 3
+      WHEN 'waiting_assets' THEN 4
+      WHEN 'paused' THEN 5
+      ELSE 6
+    END AS status_order,
+    CASE
+      WHEN v.duration_seconds IS NULL OR v.duration_seconds <= 5400 THEN 0
+      WHEN v.duration_seconds <= 14400 THEN 1
+      ELSE 2
+    END AS duration_order,
+    j.priority,
+    CASE WHEN j.priority <= 40 THEN j.updated_at END AS fresh_updated_at,
+    j.created_at
+  FROM ml_jobs j
+  JOIN videos v ON v.id = j.video_id
+  WHERE j.status <> 'cancelled'
+  ORDER BY
+    status_order,
+    duration_order,
+    j.priority,
+    fresh_updated_at DESC NULLS LAST,
+    j.created_at,
+    j.id
+  LIMIT 100
+)
+SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait') THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason) ELSE j.wait_reason END::text AS wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, v.title AS video_title, v.duration_seconds, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
+FROM ranked r
+JOIN ml_jobs j ON j.id = r.id
+JOIN videos v ON v.id = j.video_id
+ORDER BY r.status_order, r.duration_order, r.priority, r.fresh_updated_at DESC NULLS LAST, r.created_at, r.id
 `
 
 type ListRecentMLJobsRow struct {
@@ -860,26 +1546,55 @@ type ListRecentMLJobsRow struct {
 	RangeEnd          *float64           `db:"range_end" json:"RangeEnd"`
 	RetryInstructions string             `db:"retry_instructions" json:"RetryInstructions"`
 	RepairTranscript  bool               `db:"repair_transcript" json:"RepairTranscript"`
+	InputHash         string             `db:"input_hash" json:"InputHash"`
+	WaitReason        string             `db:"wait_reason" json:"WaitReason"`
+	ParkedByRuntime   string             `db:"parked_by_runtime" json:"ParkedByRuntime"`
+	AttemptCapCount   int32              `db:"attempt_cap_count" json:"AttemptCapCount"`
+	TransportFailures int32              `db:"transport_failures" json:"TransportFailures"`
 	VideoTitle        string             `db:"video_title" json:"VideoTitle"`
+	DurationSeconds   *int32             `db:"duration_seconds" json:"DurationSeconds"`
+	AllowedActions    []string           `db:"allowed_actions" json:"AllowedActions"`
 }
 
 // ListRecentMLJobs
 //
-//	SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, v.title AS video_title
-//	FROM ml_jobs j JOIN videos v ON v.id = j.video_id
-//	WHERE j.status NOT IN ('paused', 'cancelled')
-//	ORDER BY
-//	  CASE j.status
-//	    WHEN 'processing' THEN 0
-//	    WHEN 'queued' THEN 1
-//	    WHEN 'retry_wait' THEN 2
-//	    WHEN 'waiting_model' THEN 3
-//	    WHEN 'waiting_assets' THEN 4
-//	    ELSE 5
-//	  END,
-//	  j.priority,
-//	  j.updated_at DESC
-//	LIMIT 100
+//	WITH ranked AS MATERIALIZED (
+//	  SELECT
+//	    j.id,
+//	    CASE j.status
+//	      WHEN 'processing' THEN 0
+//	      WHEN 'queued' THEN 1
+//	      WHEN 'retry_wait' THEN 2
+//	      WHEN 'waiting_model' THEN 3
+//	      WHEN 'waiting_assets' THEN 4
+//	      WHEN 'paused' THEN 5
+//	      ELSE 6
+//	    END AS status_order,
+//	    CASE
+//	      WHEN v.duration_seconds IS NULL OR v.duration_seconds <= 5400 THEN 0
+//	      WHEN v.duration_seconds <= 14400 THEN 1
+//	      ELSE 2
+//	    END AS duration_order,
+//	    j.priority,
+//	    CASE WHEN j.priority <= 40 THEN j.updated_at END AS fresh_updated_at,
+//	    j.created_at
+//	  FROM ml_jobs j
+//	  JOIN videos v ON v.id = j.video_id
+//	  WHERE j.status <> 'cancelled'
+//	  ORDER BY
+//	    status_order,
+//	    duration_order,
+//	    j.priority,
+//	    fresh_updated_at DESC NULLS LAST,
+//	    j.created_at,
+//	    j.id
+//	  LIMIT 100
+//	)
+//	SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait') THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason) ELSE j.wait_reason END::text AS wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, v.title AS video_title, v.duration_seconds, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
+//	FROM ranked r
+//	JOIN ml_jobs j ON j.id = r.id
+//	JOIN videos v ON v.id = j.video_id
+//	ORDER BY r.status_order, r.duration_order, r.priority, r.fresh_updated_at DESC NULLS LAST, r.created_at, r.id
 func (q *Queries) ListRecentMLJobs(ctx context.Context) ([]*ListRecentMLJobsRow, error) {
 	rows, err := q.db.Query(ctx, listRecentMLJobs)
 	if err != nil {
@@ -912,7 +1627,84 @@ func (q *Queries) ListRecentMLJobs(ctx context.Context) ([]*ListRecentMLJobsRow,
 			&i.RangeEnd,
 			&i.RetryInstructions,
 			&i.RepairTranscript,
+			&i.InputHash,
+			&i.WaitReason,
+			&i.ParkedByRuntime,
+			&i.AttemptCapCount,
+			&i.TransportFailures,
 			&i.VideoTitle,
+			&i.DurationSeconds,
+			&i.AllowedActions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVideoProcessingJobs = `-- name: ListVideoProcessingJobs :many
+SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, j.wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, j.voice_campaign_target_id, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait')
+    THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason)
+    ELSE j.wait_reason END::text AS current_wait_reason, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
+FROM ml_jobs j WHERE j.video_id=$1 ORDER BY j.created_at DESC
+`
+
+type ListVideoProcessingJobsRow struct {
+	MlJob             MlJob    `db:"ml_job" json:"MlJob"`
+	CurrentWaitReason string   `db:"current_wait_reason" json:"CurrentWaitReason"`
+	AllowedActions    []string `db:"allowed_actions" json:"AllowedActions"`
+}
+
+// ListVideoProcessingJobs
+//
+//	SELECT j.id, j.video_id, j.kind, j.status, j.priority, j.transcript_hash, j.model_digest, j.prompt_version, j.attempts, j.last_error, j.locked_at, j.locked_by, j.created_at, j.updated_at, j.failure_count, j.lease_token, j.retry_at, j.checkpoint, j.range_start, j.range_end, j.retry_instructions, j.repair_transcript, j.input_hash, j.wait_reason, j.parked_by_runtime, j.attempt_cap_count, j.transport_failures, j.voice_campaign_target_id, CASE WHEN j.status IN ('queued','waiting_model','waiting_assets','retry_wait')
+//	    THEN COALESCE(NULLIF(rewind_ml_dependency_reason(j.video_id,j.kind,j.input_hash), ''), j.wait_reason)
+//	    ELSE j.wait_reason END::text AS current_wait_reason, rewind_ml_allowed_actions(j.id, j.video_id, j.kind, j.status)::text[] AS allowed_actions
+//	FROM ml_jobs j WHERE j.video_id=$1 ORDER BY j.created_at DESC
+func (q *Queries) ListVideoProcessingJobs(ctx context.Context, videoID pgtype.UUID) ([]*ListVideoProcessingJobsRow, error) {
+	rows, err := q.db.Query(ctx, listVideoProcessingJobs, videoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListVideoProcessingJobsRow
+	for rows.Next() {
+		var i ListVideoProcessingJobsRow
+		if err := rows.Scan(
+			&i.MlJob.ID,
+			&i.MlJob.VideoID,
+			&i.MlJob.Kind,
+			&i.MlJob.Status,
+			&i.MlJob.Priority,
+			&i.MlJob.TranscriptHash,
+			&i.MlJob.ModelDigest,
+			&i.MlJob.PromptVersion,
+			&i.MlJob.Attempts,
+			&i.MlJob.LastError,
+			&i.MlJob.LockedAt,
+			&i.MlJob.LockedBy,
+			&i.MlJob.CreatedAt,
+			&i.MlJob.UpdatedAt,
+			&i.MlJob.FailureCount,
+			&i.MlJob.LeaseToken,
+			&i.MlJob.RetryAt,
+			&i.MlJob.Checkpoint,
+			&i.MlJob.RangeStart,
+			&i.MlJob.RangeEnd,
+			&i.MlJob.RetryInstructions,
+			&i.MlJob.RepairTranscript,
+			&i.MlJob.InputHash,
+			&i.MlJob.WaitReason,
+			&i.MlJob.ParkedByRuntime,
+			&i.MlJob.AttemptCapCount,
+			&i.MlJob.TransportFailures,
+			&i.MlJob.VoiceCampaignTargetID,
+			&i.CurrentWaitReason,
+			&i.AllowedActions,
 		); err != nil {
 			return nil, err
 		}
@@ -956,12 +1748,12 @@ func (q *Queries) LockMLPublication(ctx context.Context, arg *LockMLPublicationP
 }
 
 const lockTranscriptForContext = `-- name: LockTranscriptForContext :exec
-SELECT video_id FROM video_transcripts WHERE video_id=$1 FOR SHARE
+SELECT video_id FROM video_transcripts WHERE video_id=$1 FOR UPDATE
 `
 
 // LockTranscriptForContext
 //
-//	SELECT video_id FROM video_transcripts WHERE video_id=$1 FOR SHARE
+//	SELECT video_id FROM video_transcripts WHERE video_id=$1 FOR UPDATE
 func (q *Queries) LockTranscriptForContext(ctx context.Context, videoID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, lockTranscriptForContext, videoID)
 	return err
@@ -981,14 +1773,68 @@ func (q *Queries) LockVideoForContext(ctx context.Context, id pgtype.UUID) (pgty
 	return id_2, err
 }
 
+const pauseMLJobs = `-- name: PauseMLJobs :execrows
+UPDATE ml_jobs
+SET status = 'queued',
+    locked_at = NULL,
+    locked_by = '',
+    lease_token = NULL,
+    updated_at = now()
+WHERE status = 'processing'
+`
+
+// PauseMLJobs fences only in-flight work; queued rows remain claimable on resume.
+//
+//	UPDATE ml_jobs
+//	SET status = 'queued',
+//	    locked_at = NULL,
+//	    locked_by = '',
+//	    lease_token = NULL,
+//	    updated_at = now()
+//	WHERE status = 'processing'
+func (q *Queries) PauseMLJobs(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, pauseMLJobs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const promoteArchivedVideoJobs = `-- name: PromoteArchivedVideoJobs :exec
+UPDATE ml_jobs
+SET priority = LEAST(priority, $1),
+    updated_at = now()
+WHERE video_id = $2
+  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+  AND priority > $1
+`
+
+type PromoteArchivedVideoJobsParams struct {
+	Priority int32       `db:"priority" json:"Priority"`
+	VideoID  pgtype.UUID `db:"video_id" json:"VideoID"`
+}
+
+// PromoteArchivedVideoJobs moves every claimable job for a video whose file
+// just landed to the fresh band. A hotter priority is left alone. updated_at
+// is now so this video is claimed before older fresh work.
+//
+//	UPDATE ml_jobs
+//	SET priority = LEAST(priority, $1),
+//	    updated_at = now()
+//	WHERE video_id = $2
+//	  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+//	  AND priority > $1
+func (q *Queries) PromoteArchivedVideoJobs(ctx context.Context, arg *PromoteArchivedVideoJobsParams) error {
+	_, err := q.db.Exec(ctx, promoteArchivedVideoJobs, arg.Priority, arg.VideoID)
+	return err
+}
+
 const promoteContextJobs = `-- name: PromoteContextJobs :exec
 UPDATE ml_jobs
 SET priority = LEAST(priority, 100),
-    status = CASE WHEN status IN ('paused', 'cancelled') THEN 'queued' ELSE status END,
-    retry_at = CASE WHEN status IN ('paused', 'cancelled') THEN now() ELSE retry_at END,
     updated_at = now()
 WHERE video_id = $1 AND transcript_hash = $2
-  AND kind = 'context_windows' AND status IN ('queued', 'paused', 'cancelled')
+  AND kind = 'context_windows' AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
 `
 
 type PromoteContextJobsParams struct {
@@ -996,28 +1842,248 @@ type PromoteContextJobsParams struct {
 	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
 }
 
-// PromoteContextJobs puts an explicit/agent request ahead of demand backfill
-// and revives a cancelled row for the same transcript fingerprint.
+// PromoteContextJobs raises context priority without changing retry state.
 //
 //	UPDATE ml_jobs
 //	SET priority = LEAST(priority, 100),
-//	    status = CASE WHEN status IN ('paused', 'cancelled') THEN 'queued' ELSE status END,
-//	    retry_at = CASE WHEN status IN ('paused', 'cancelled') THEN now() ELSE retry_at END,
 //	    updated_at = now()
 //	WHERE video_id = $1 AND transcript_hash = $2
-//	  AND kind = 'context_windows' AND status IN ('queued', 'paused', 'cancelled')
+//	  AND kind = 'context_windows' AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
 func (q *Queries) PromoteContextJobs(ctx context.Context, arg *PromoteContextJobsParams) error {
 	_, err := q.db.Exec(ctx, promoteContextJobs, arg.VideoID, arg.TranscriptHash)
 	return err
 }
 
+const promoteMLJobByKey = `-- name: PromoteMLJobByKey :exec
+UPDATE ml_jobs
+SET priority = LEAST(priority, $1),
+    retry_at = LEAST(retry_at, now()),
+    updated_at = now()
+WHERE video_id = $2
+  AND kind = $3
+  AND transcript_hash = $4
+  AND model_digest = $5
+  AND prompt_version = $6
+  AND input_hash = $7
+  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+  AND priority > $1
+`
+
+type PromoteMLJobByKeyParams struct {
+	Priority       int32       `db:"priority" json:"Priority"`
+	VideoID        pgtype.UUID `db:"video_id" json:"VideoID"`
+	Kind           string      `db:"kind" json:"Kind"`
+	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
+	ModelDigest    string      `db:"model_digest" json:"ModelDigest"`
+	PromptVersion  string      `db:"prompt_version" json:"PromptVersion"`
+	InputHash      string      `db:"input_hash" json:"InputHash"`
+}
+
+// PromoteMLJobByKey lowers priority on an existing claimable row matching the
+// uniqueness key so explicit user requests never remain parked in the sweep band.
+//
+//	UPDATE ml_jobs
+//	SET priority = LEAST(priority, $1),
+//	    retry_at = LEAST(retry_at, now()),
+//	    updated_at = now()
+//	WHERE video_id = $2
+//	  AND kind = $3
+//	  AND transcript_hash = $4
+//	  AND model_digest = $5
+//	  AND prompt_version = $6
+//	  AND input_hash = $7
+//	  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+//	  AND priority > $1
+func (q *Queries) PromoteMLJobByKey(ctx context.Context, arg *PromoteMLJobByKeyParams) error {
+	_, err := q.db.Exec(ctx, promoteMLJobByKey,
+		arg.Priority,
+		arg.VideoID,
+		arg.Kind,
+		arg.TranscriptHash,
+		arg.ModelDigest,
+		arg.PromptVersion,
+		arg.InputHash,
+	)
+	return err
+}
+
+const promoteRecentArchiveJobs = `-- name: PromoteRecentArchiveJobs :exec
+UPDATE ml_jobs j
+SET priority = LEAST(j.priority, $1),
+    updated_at = COALESCE(
+        (
+            SELECT MAX(fresh.updated_at)
+            FROM ml_jobs fresh
+            WHERE fresh.video_id = j.video_id
+              AND fresh.priority <= $1
+              AND fresh.id <> j.id
+        ),
+        v.created_at
+    )
+FROM videos v
+WHERE j.video_id = v.id
+  AND v.media = 'file'
+  AND COALESCE(btrim(v.video_path), '') <> ''
+  AND j.status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+  AND j.priority >= 200
+  AND j.priority > $1
+  AND (
+    v.created_at > now() - interval '24 hours'
+    OR EXISTS (
+        SELECT 1
+        FROM ml_jobs fresh
+        WHERE fresh.video_id = v.id
+          AND fresh.priority <= $1
+          AND fresh.updated_at > now() - interval '24 hours'
+    )
+  )
+`
+
+// PromoteRecentArchiveJobs pulls sweep work (priority >= 200) for a newly
+// archived file into the fresh band. Jobs already in that band are not
+// touched, so a minute tick does not reshuffle them. updated_at matches the
+// video's other fresh jobs, or the file's created_at, so a later publish
+// stays at the front. priority is plugin.PriorityFresh.
+//
+//	UPDATE ml_jobs j
+//	SET priority = LEAST(j.priority, $1),
+//	    updated_at = COALESCE(
+//	        (
+//	            SELECT MAX(fresh.updated_at)
+//	            FROM ml_jobs fresh
+//	            WHERE fresh.video_id = j.video_id
+//	              AND fresh.priority <= $1
+//	              AND fresh.id <> j.id
+//	        ),
+//	        v.created_at
+//	    )
+//	FROM videos v
+//	WHERE j.video_id = v.id
+//	  AND v.media = 'file'
+//	  AND COALESCE(btrim(v.video_path), '') <> ''
+//	  AND j.status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+//	  AND j.priority >= 200
+//	  AND j.priority > $1
+//	  AND (
+//	    v.created_at > now() - interval '24 hours'
+//	    OR EXISTS (
+//	        SELECT 1
+//	        FROM ml_jobs fresh
+//	        WHERE fresh.video_id = v.id
+//	          AND fresh.priority <= $1
+//	          AND fresh.updated_at > now() - interval '24 hours'
+//	    )
+//	  )
+func (q *Queries) PromoteRecentArchiveJobs(ctx context.Context, priority int32) error {
+	_, err := q.db.Exec(ctx, promoteRecentArchiveJobs, priority)
+	return err
+}
+
+const reconcileRequestedVideoContext = `-- name: ReconcileRequestedVideoContext :exec
+WITH ready AS MATERIALIZED (
+    SELECT r.video_id
+    FROM requested_video_context r
+    JOIN LATERAL (
+        SELECT t.analysis_ready, t.text FROM video_transcripts t WHERE t.video_id = r.video_id
+        ORDER BY CASE WHEN t.lang::text = 'en' THEN 0 ELSE 1 END, t.lang LIMIT 1
+    ) t ON t.analysis_ready AND btrim(t.text) <> ''
+    JOIN videos v ON v.id = r.video_id AND NOT v.ingest_open
+    WHERE NOT EXISTS (SELECT 1 FROM runtime_settings WHERE key = 'ml.paused' AND value = 'true'::jsonb)
+    ORDER BY r.requested_at, r.video_id
+    LIMIT 100 FOR UPDATE OF r SKIP LOCKED
+), consumed AS (
+    DELETE FROM requested_video_context r USING ready
+    WHERE r.video_id = ready.video_id
+    RETURNING r.video_id, r.requested_at, transcript_fingerprint(r.video_id)::text AS transcript_hash
+)
+INSERT INTO ml_jobs(video_id, kind, priority, transcript_hash, model_digest, prompt_version)
+SELECT c.video_id, 'context_windows', 100, c.transcript_hash, '', $1
+FROM consumed c
+WHERE NOT EXISTS (
+    SELECT 1 FROM ml_jobs j WHERE j.video_id = c.video_id AND j.kind = 'context_windows'
+      AND j.transcript_hash = c.transcript_hash AND j.prompt_version = $1
+      AND (j.status IN ('queued', 'processing', 'waiting_model', 'waiting_assets', 'retry_wait', 'paused', 'succeeded')
+           OR (j.status = 'cancelled' AND j.updated_at >= c.requested_at))
+)
+AND NOT EXISTS (
+    SELECT 1 FROM context_window_sets s WHERE s.video_id = c.video_id
+      AND s.transcript_hash = c.transcript_hash AND s.status = 'succeeded'
+      AND (s.prompt_version = $1 OR s.prompt_version LIKE $1 || ':retry:%')
+)
+ON CONFLICT DO NOTHING
+`
+
+// ReconcileRequestedVideoContext hands off explicit work even when no archive
+// sweep runs. Consume the request and queue its current transcript atomically.
+//
+//	WITH ready AS MATERIALIZED (
+//	    SELECT r.video_id
+//	    FROM requested_video_context r
+//	    JOIN LATERAL (
+//	        SELECT t.analysis_ready, t.text FROM video_transcripts t WHERE t.video_id = r.video_id
+//	        ORDER BY CASE WHEN t.lang::text = 'en' THEN 0 ELSE 1 END, t.lang LIMIT 1
+//	    ) t ON t.analysis_ready AND btrim(t.text) <> ''
+//	    JOIN videos v ON v.id = r.video_id AND NOT v.ingest_open
+//	    WHERE NOT EXISTS (SELECT 1 FROM runtime_settings WHERE key = 'ml.paused' AND value = 'true'::jsonb)
+//	    ORDER BY r.requested_at, r.video_id
+//	    LIMIT 100 FOR UPDATE OF r SKIP LOCKED
+//	), consumed AS (
+//	    DELETE FROM requested_video_context r USING ready
+//	    WHERE r.video_id = ready.video_id
+//	    RETURNING r.video_id, r.requested_at, transcript_fingerprint(r.video_id)::text AS transcript_hash
+//	)
+//	INSERT INTO ml_jobs(video_id, kind, priority, transcript_hash, model_digest, prompt_version)
+//	SELECT c.video_id, 'context_windows', 100, c.transcript_hash, '', $1
+//	FROM consumed c
+//	WHERE NOT EXISTS (
+//	    SELECT 1 FROM ml_jobs j WHERE j.video_id = c.video_id AND j.kind = 'context_windows'
+//	      AND j.transcript_hash = c.transcript_hash AND j.prompt_version = $1
+//	      AND (j.status IN ('queued', 'processing', 'waiting_model', 'waiting_assets', 'retry_wait', 'paused', 'succeeded')
+//	           OR (j.status = 'cancelled' AND j.updated_at >= c.requested_at))
+//	)
+//	AND NOT EXISTS (
+//	    SELECT 1 FROM context_window_sets s WHERE s.video_id = c.video_id
+//	      AND s.transcript_hash = c.transcript_hash AND s.status = 'succeeded'
+//	      AND (s.prompt_version = $1 OR s.prompt_version LIKE $1 || ':retry:%')
+//	)
+//	ON CONFLICT DO NOTHING
+func (q *Queries) ReconcileRequestedVideoContext(ctx context.Context, promptVersion string) error {
+	_, err := q.db.Exec(ctx, reconcileRequestedVideoContext, promptVersion)
+	return err
+}
+
+const recordMLJobTransportFailure = `-- name: RecordMLJobTransportFailure :one
+UPDATE ml_jobs
+SET transport_failures = transport_failures + 1
+WHERE id = $1 AND lease_token = $2 AND status = 'processing'
+RETURNING transport_failures
+`
+
+type RecordMLJobTransportFailureParams struct {
+	ID         pgtype.UUID `db:"id" json:"ID"`
+	LeaseToken pgtype.UUID `db:"lease_token" json:"LeaseToken"`
+}
+
+// RecordMLJobTransportFailure
+//
+//	UPDATE ml_jobs
+//	SET transport_failures = transport_failures + 1
+//	WHERE id = $1 AND lease_token = $2 AND status = 'processing'
+//	RETURNING transport_failures
+func (q *Queries) RecordMLJobTransportFailure(ctx context.Context, arg *RecordMLJobTransportFailureParams) (int32, error) {
+	row := q.db.QueryRow(ctx, recordMLJobTransportFailure, arg.ID, arg.LeaseToken)
+	var transport_failures int32
+	err := row.Scan(&transport_failures)
+	return transport_failures, err
+}
+
 const recordMLRuntimeFailure = `-- name: RecordMLRuntimeFailure :exec
 INSERT INTO ml_runtime_health(kind, failures, last_error, retry_at)
-VALUES ($1, 1, $2, now() + interval '15 minutes')
+VALUES ($1, 1, $2, now() + interval '2 minutes')
 ON CONFLICT (kind) DO UPDATE SET
     failures = ml_runtime_health.failures + 1,
     last_error = EXCLUDED.last_error,
-    retry_at = now() + interval '15 minutes',
+    retry_at = now() + interval '2 minutes',
     updated_at = now()
 `
 
@@ -1026,15 +2092,15 @@ type RecordMLRuntimeFailureParams struct {
 	LastError string `db:"last_error" json:"LastError"`
 }
 
-// RecordMLRuntimeFailure cools the kind immediately. First insert used to
+// RecordMLRuntimeFailure cools the kind briefly. First insert used to
 // default retry_at=now(), so ClaimMLJob reclaimed transcribe every minute.
 //
 //	INSERT INTO ml_runtime_health(kind, failures, last_error, retry_at)
-//	VALUES ($1, 1, $2, now() + interval '15 minutes')
+//	VALUES ($1, 1, $2, now() + interval '2 minutes')
 //	ON CONFLICT (kind) DO UPDATE SET
 //	    failures = ml_runtime_health.failures + 1,
 //	    last_error = EXCLUDED.last_error,
-//	    retry_at = now() + interval '15 minutes',
+//	    retry_at = now() + interval '2 minutes',
 //	    updated_at = now()
 func (q *Queries) RecordMLRuntimeFailure(ctx context.Context, arg *RecordMLRuntimeFailureParams) error {
 	_, err := q.db.Exec(ctx, recordMLRuntimeFailure, arg.Kind, arg.LastError)
@@ -1079,134 +2145,130 @@ func (q *Queries) RecoverStuckMLJobs(ctx context.Context) error {
 	return err
 }
 
-const requeueMLJob = `-- name: RequeueMLJob :exec
+const releaseParkedMLJobs = `-- name: ReleaseParkedMLJobs :execrows
 UPDATE ml_jobs
-SET status = 'queued',
-    failure_count = 0,
-    retry_at = now(),
-    last_error = '',
-    locked_at = NULL,
-    locked_by = '',
-    updated_at = NOW()
-WHERE video_id = $1
-  AND kind = $2
-  AND transcript_hash = $3
-  AND status IN ('failed', 'succeeded', 'waiting_model', 'waiting_assets', 'retry_wait', 'superseded', 'paused', 'cancelled')
+SET priority = $1,
+    updated_at = now()
+WHERE status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+  AND priority >= 200
+  AND ($2 = '' OR kind = $2)
+`
+
+type ReleaseParkedMLJobsParams struct {
+	Priority int32       `db:"priority" json:"Priority"`
+	Kind     interface{} `db:"kind" json:"Kind"`
+}
+
+// ReleaseParkedMLJobs moves claimable sweep rows (priority >= 200) into the
+// active band. The caller passes plugin.PriorityReleased (160). Processing,
+// paused, succeeded, failed, and cancelled rows stay put. An empty kind
+// releases every kind, still only those live statuses.
+//
+//	UPDATE ml_jobs
+//	SET priority = $1,
+//	    updated_at = now()
+//	WHERE status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+//	  AND priority >= 200
+//	  AND ($2 = '' OR kind = $2)
+func (q *Queries) ReleaseParkedMLJobs(ctx context.Context, arg *ReleaseParkedMLJobsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseParkedMLJobs, arg.Priority, arg.Kind)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const requestVideoContextAfterCaptions = `-- name: RequestVideoContextAfterCaptions :exec
+INSERT INTO requested_video_context (video_id)
+SELECT v.id FROM videos v
+WHERE v.id = $1
+  AND NOT COALESCE((SELECT t.analysis_ready FROM video_transcripts t WHERE t.video_id = v.id
+      ORDER BY CASE WHEN t.lang::text = 'en' THEN 0 ELSE 1 END, t.lang LIMIT 1), false)
+ON CONFLICT (video_id) DO NOTHING
+`
+
+// RequestVideoContextAfterCaptions
+//
+//	INSERT INTO requested_video_context (video_id)
+//	SELECT v.id FROM videos v
+//	WHERE v.id = $1
+//	  AND NOT COALESCE((SELECT t.analysis_ready FROM video_transcripts t WHERE t.video_id = v.id
+//	      ORDER BY CASE WHEN t.lang::text = 'en' THEN 0 ELSE 1 END, t.lang LIMIT 1), false)
+//	ON CONFLICT (video_id) DO NOTHING
+func (q *Queries) RequestVideoContextAfterCaptions(ctx context.Context, videoID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, requestVideoContextAfterCaptions, videoID)
+	return err
+}
+
+const requeueMLJob = `-- name: RequeueMLJob :exec
+SELECT rewind_requeue_ml_job_if_available(
+    $1, $2, $3,
+    $4, $5, $6
+)
 `
 
 type RequeueMLJobParams struct {
 	VideoID        pgtype.UUID `db:"video_id" json:"VideoID"`
 	Kind           string      `db:"kind" json:"Kind"`
 	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
+	ModelDigest    string      `db:"model_digest" json:"ModelDigest"`
+	PromptVersion  string      `db:"prompt_version" json:"PromptVersion"`
+	InputHash      string      `db:"input_hash" json:"InputHash"`
 }
 
-// RequeueMLJob flips a terminal row with the same uniqueness key back to queued
-// so caption regeneration is not swallowed by ON CONFLICT DO NOTHING.
+// RequeueMLJob flips a terminal row with the same uniqueness key back to queued.
+// A competing active follow-on makes this a benign no-op.
 //
-//	UPDATE ml_jobs
-//	SET status = 'queued',
-//	    failure_count = 0,
-//	    retry_at = now(),
-//	    last_error = '',
-//	    locked_at = NULL,
-//	    locked_by = '',
-//	    updated_at = NOW()
-//	WHERE video_id = $1
-//	  AND kind = $2
-//	  AND transcript_hash = $3
-//	  AND status IN ('failed', 'succeeded', 'waiting_model', 'waiting_assets', 'retry_wait', 'superseded', 'paused', 'cancelled')
+//	SELECT rewind_requeue_ml_job_if_available(
+//	    $1, $2, $3,
+//	    $4, $5, $6
+//	)
 func (q *Queries) RequeueMLJob(ctx context.Context, arg *RequeueMLJobParams) error {
-	_, err := q.db.Exec(ctx, requeueMLJob, arg.VideoID, arg.Kind, arg.TranscriptHash)
+	_, err := q.db.Exec(ctx, requeueMLJob,
+		arg.VideoID,
+		arg.Kind,
+		arg.TranscriptHash,
+		arg.ModelDigest,
+		arg.PromptVersion,
+		arg.InputHash,
+	)
 	return err
 }
 
-const resumeDemandContextJobs = `-- name: ResumeDemandContextJobs :exec
-UPDATE ml_jobs j
-SET status = 'queued',
-    retry_at = now(),
-    updated_at = now(),
-    priority = LEAST(j.priority, CASE
-        WHEN EXISTS (SELECT 1 FROM clips c WHERE c.video_id = j.video_id) THEN 120
-        WHEN EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = j.video_id) THEN 130
-        ELSE 160
-    END)
-WHERE j.kind = 'context_windows'
-  AND j.status = 'paused'
-  AND EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id = j.video_id AND t.text <> '')
-  AND (
-      EXISTS (SELECT 1 FROM clips c WHERE c.video_id = j.video_id)
-      OR EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = j.video_id)
-      OR EXISTS (
-          SELECT 1 FROM videos v
-          WHERE v.id = j.video_id
-            AND v.media = 'file'
-            AND v.created_at > now() - interval '7 days'
-      )
-  )
+const resetMLJobTransportFailures = `-- name: ResetMLJobTransportFailures :exec
+UPDATE ml_jobs
+SET transport_failures = 0
+WHERE id = $1 AND lease_token = $2 AND status = 'processing'
 `
 
-// ResumeDemandContextJobs unpauses parked demand videos after an archive clear.
+type ResetMLJobTransportFailuresParams struct {
+	ID         pgtype.UUID `db:"id" json:"ID"`
+	LeaseToken pgtype.UUID `db:"lease_token" json:"LeaseToken"`
+}
+
+// ResetMLJobTransportFailures
 //
-//	UPDATE ml_jobs j
-//	SET status = 'queued',
-//	    retry_at = now(),
-//	    updated_at = now(),
-//	    priority = LEAST(j.priority, CASE
-//	        WHEN EXISTS (SELECT 1 FROM clips c WHERE c.video_id = j.video_id) THEN 120
-//	        WHEN EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = j.video_id) THEN 130
-//	        ELSE 160
-//	    END)
-//	WHERE j.kind = 'context_windows'
-//	  AND j.status = 'paused'
-//	  AND EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id = j.video_id AND t.text <> '')
-//	  AND (
-//	      EXISTS (SELECT 1 FROM clips c WHERE c.video_id = j.video_id)
-//	      OR EXISTS (SELECT 1 FROM playback_positions p WHERE p.video_id = j.video_id)
-//	      OR EXISTS (
-//	          SELECT 1 FROM videos v
-//	          WHERE v.id = j.video_id
-//	            AND v.media = 'file'
-//	            AND v.created_at > now() - interval '7 days'
-//	      )
-//	  )
-func (q *Queries) ResumeDemandContextJobs(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, resumeDemandContextJobs)
+//	UPDATE ml_jobs
+//	SET transport_failures = 0
+//	WHERE id = $1 AND lease_token = $2 AND status = 'processing'
+func (q *Queries) ResetMLJobTransportFailures(ctx context.Context, arg *ResetMLJobTransportFailuresParams) error {
+	_, err := q.db.Exec(ctx, resetMLJobTransportFailures, arg.ID, arg.LeaseToken)
 	return err
 }
 
-const retryMLJob = `-- name: RetryMLJob :execrows
-UPDATE ml_jobs
-SET status = 'queued',
-    failure_count = 0,
-    retry_at = now(),
-    last_error = '',
-    locked_at = NULL,
-    locked_by = '',
-    lease_token = NULL,
-    updated_at = NOW()
-WHERE id = $1
-  AND status IN ('failed', 'retry_wait', 'waiting_model', 'waiting_assets', 'superseded', 'paused', 'cancelled')
+const retryMLJob = `-- name: RetryMLJob :one
+SELECT rewind_retry_ml_job_if_available($1)::bigint AS rows_affected
 `
 
 // RetryMLJob requeues one operator-selected job without changing its uniqueness key.
+// The function returns zero when an active follow-on already occupies the slot.
 //
-//	UPDATE ml_jobs
-//	SET status = 'queued',
-//	    failure_count = 0,
-//	    retry_at = now(),
-//	    last_error = '',
-//	    locked_at = NULL,
-//	    locked_by = '',
-//	    lease_token = NULL,
-//	    updated_at = NOW()
-//	WHERE id = $1
-//	  AND status IN ('failed', 'retry_wait', 'waiting_model', 'waiting_assets', 'superseded', 'paused', 'cancelled')
+//	SELECT rewind_retry_ml_job_if_available($1)::bigint AS rows_affected
 func (q *Queries) RetryMLJob(ctx context.Context, id pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, retryMLJob, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	row := q.db.QueryRow(ctx, retryMLJob, id)
+	var rows_affected int64
+	err := row.Scan(&rows_affected)
+	return rows_affected, err
 }
 
 const saveContextChunk = `-- name: SaveContextChunk :exec
@@ -1232,7 +2294,7 @@ UPDATE ml_jobs
 SET priority = $1,
     updated_at = now()
 WHERE id = $2
-  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+  AND 'priority' = ANY(rewind_ml_status_actions(status))
 `
 
 type SetMLJobPriorityParams struct {
@@ -1246,7 +2308,7 @@ type SetMLJobPriorityParams struct {
 //	SET priority = $1,
 //	    updated_at = now()
 //	WHERE id = $2
-//	  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
+//	  AND 'priority' = ANY(rewind_ml_status_actions(status))
 func (q *Queries) SetMLJobPriority(ctx context.Context, arg *SetMLJobPriorityParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setMLJobPriority, arg.Priority, arg.ID)
 	if err != nil {
@@ -1264,13 +2326,19 @@ SET status = 'superseded',
     updated_at = now()
 WHERE video_id = $1
   AND kind = 'context_windows'
-  AND transcript_hash <> $2
-  AND status IN ('queued', 'paused', 'cancelled', 'retry_wait', 'waiting_model')
+  AND NOT (input_hash LIKE 'live-context:%' AND EXISTS (
+      SELECT 1 FROM videos v WHERE v.id=ml_jobs.video_id AND v.ingest_open))
+  AND (
+    transcript_hash <> $2
+    OR ($3 <> '' AND input_hash <> $3)
+  )
+  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
 `
 
 type SupersedeStaleContextJobsParams struct {
 	VideoID        pgtype.UUID `db:"video_id" json:"VideoID"`
 	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
+	InputHash      interface{} `db:"input_hash" json:"InputHash"`
 }
 
 // SupersedeStaleContextJobs drops queued demand rows whose transcript fingerprint
@@ -1284,10 +2352,57 @@ type SupersedeStaleContextJobsParams struct {
 //	    updated_at = now()
 //	WHERE video_id = $1
 //	  AND kind = 'context_windows'
-//	  AND transcript_hash <> $2
-//	  AND status IN ('queued', 'paused', 'cancelled', 'retry_wait', 'waiting_model')
+//	  AND NOT (input_hash LIKE 'live-context:%' AND EXISTS (
+//	      SELECT 1 FROM videos v WHERE v.id=ml_jobs.video_id AND v.ingest_open))
+//	  AND (
+//	    transcript_hash <> $2
+//	    OR ($3 <> '' AND input_hash <> $3)
+//	  )
+//	  AND status IN ('queued', 'retry_wait', 'waiting_model', 'waiting_assets')
 func (q *Queries) SupersedeStaleContextJobs(ctx context.Context, arg *SupersedeStaleContextJobsParams) error {
-	_, err := q.db.Exec(ctx, supersedeStaleContextJobs, arg.VideoID, arg.TranscriptHash)
+	_, err := q.db.Exec(ctx, supersedeStaleContextJobs, arg.VideoID, arg.TranscriptHash, arg.InputHash)
+	return err
+}
+
+const supersedeStoppedMLJobPolicy = `-- name: SupersedeStoppedMLJobPolicy :exec
+UPDATE ml_jobs stopped SET status='superseded',updated_at=now()
+WHERE stopped.video_id=$1 AND stopped.kind=$2
+  AND stopped.status IN ('cancelled','paused')
+  AND stopped.prompt_version=$3
+  AND (
+    ($2::text IN ('diarize','audio_events') AND split_part(stopped.input_hash,':',1)=split_part($4::text,':',1))
+    OR ($2::text NOT IN ('diarize','audio_events') AND stopped.transcript_hash=$5)
+  )
+`
+
+type SupersedeStoppedMLJobPolicyParams struct {
+	VideoID        pgtype.UUID `db:"video_id" json:"VideoID"`
+	Kind           string      `db:"kind" json:"Kind"`
+	PromptVersion  string      `db:"prompt_version" json:"PromptVersion"`
+	InputHash      string      `db:"input_hash" json:"InputHash"`
+	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
+}
+
+// Explicit selected work may replace stopped scheduler aliases for the same policy.
+// Automatic enqueue never calls this; a friendly model name and its digest do
+// not create separate cancellation policies.
+//
+//	UPDATE ml_jobs stopped SET status='superseded',updated_at=now()
+//	WHERE stopped.video_id=$1 AND stopped.kind=$2
+//	  AND stopped.status IN ('cancelled','paused')
+//	  AND stopped.prompt_version=$3
+//	  AND (
+//	    ($2::text IN ('diarize','audio_events') AND split_part(stopped.input_hash,':',1)=split_part($4::text,':',1))
+//	    OR ($2::text NOT IN ('diarize','audio_events') AND stopped.transcript_hash=$5)
+//	  )
+func (q *Queries) SupersedeStoppedMLJobPolicy(ctx context.Context, arg *SupersedeStoppedMLJobPolicyParams) error {
+	_, err := q.db.Exec(ctx, supersedeStoppedMLJobPolicy,
+		arg.VideoID,
+		arg.Kind,
+		arg.PromptVersion,
+		arg.InputHash,
+		arg.TranscriptHash,
+	)
 	return err
 }
 
@@ -1322,4 +2437,51 @@ func (q *Queries) UpdateMLJobProgress(ctx context.Context, arg *UpdateMLJobProgr
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const videoClaimsFreshQueue = `-- name: VideoClaimsFreshQueue :one
+SELECT EXISTS (
+    SELECT 1
+    FROM videos v
+    WHERE v.id = $1
+      AND v.media = 'file'
+      AND COALESCE(btrim(v.video_path), '') <> ''
+      AND (
+        v.created_at > now() - interval '24 hours'
+        OR EXISTS (
+            SELECT 1
+            FROM ml_jobs j
+            WHERE j.video_id = v.id
+              AND j.priority <= 40
+              AND j.updated_at > now() - interval '24 hours'
+        )
+      )
+) AS claims_fresh
+`
+
+// VideoClaimsFreshQueue reports whether follow-on work for this video belongs
+// at the front of the queue.
+//
+//	SELECT EXISTS (
+//	    SELECT 1
+//	    FROM videos v
+//	    WHERE v.id = $1
+//	      AND v.media = 'file'
+//	      AND COALESCE(btrim(v.video_path), '') <> ''
+//	      AND (
+//	        v.created_at > now() - interval '24 hours'
+//	        OR EXISTS (
+//	            SELECT 1
+//	            FROM ml_jobs j
+//	            WHERE j.video_id = v.id
+//	              AND j.priority <= 40
+//	              AND j.updated_at > now() - interval '24 hours'
+//	        )
+//	      )
+//	) AS claims_fresh
+func (q *Queries) VideoClaimsFreshQueue(ctx context.Context, videoID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, videoClaimsFreshQueue, videoID)
+	var claims_fresh bool
+	err := row.Scan(&claims_fresh)
+	return claims_fresh, err
 }

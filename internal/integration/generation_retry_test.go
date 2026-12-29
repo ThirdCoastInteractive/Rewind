@@ -95,6 +95,16 @@ func TestGuidedGenerationRetry(t *testing.T) {
 	if err != nil || repaired.Text != "Actual discussion" {
 		t.Fatalf("caption playback did not select repaired transcript: %v", err)
 	}
+	var lang string
+	if err := tx.QueryRow(ctx, "SELECT lang FROM transcript_repair_languages WHERE job_id=$1", job.ID).Scan(&lang); err != nil || lang != "en" {
+		t.Fatalf("repair language lookup: %s %v", lang, err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM transcript_repair_languages WHERE job_id=$1", job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := q.GetRepairedVideoTranscript(ctx, video); err != nil || legacy.ID != repaired.ID {
+		t.Fatalf("legacy repair lookup: %v", err)
+	}
 	if _, err := contextwindow.EnqueueRetry(ctx, q, video, "After audio repair"); err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ type videosSrcInput struct {
 	WebpageURL      string
 	OriginalURL     string
 	InfoID          string
+	CaptureID       string
 	CanonicalDomain string
 	LiveStatus      string
 	IsLive          bool
@@ -50,6 +51,21 @@ func resolveVideosSrc(in videosSrcInput) (src string, candidates []string) {
 }
 
 func preferLiveSessionSrc(in videosSrcInput) string {
+	// Kick's live extractor uses a title-derived slug for info.id, whereas
+	// the completed VOD uses the immutable broadcast UUID. Both must resolve
+	// to the same source before the growing-capture watcher inserts a row.
+	if strings.EqualFold(in.CanonicalDomain, "kick.com") {
+		if id, err := uuid.Parse(strings.TrimSpace(in.CaptureID)); err == nil && id != uuid.Nil {
+			for _, raw := range []string{in.WebpageURL, in.OriginalURL, in.RawJobURL} {
+				u, err := url.Parse(raw)
+				if err != nil || videoid.ResolveCanonicalDomain(u.Hostname()) != "kick.com" || !isLiveChannelPageURL(raw) {
+					continue
+				}
+				channel := strings.Split(strings.Trim(u.Path, "/"), "/")[0]
+				return "https://kick.com/" + channel + "/videos/" + id.String()
+			}
+		}
+	}
 	for _, u := range []string{in.WebpageURL, in.OriginalURL} {
 		u = strings.TrimSpace(u)
 		if u == "" || isLiveChannelPageURL(u) {

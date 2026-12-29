@@ -12,24 +12,41 @@ import (
 )
 
 const getSpeakerTurns = `-- name: GetSpeakerTurns :one
-SELECT video_id, model, fingerprint, turns, created_at, updated_at
+SELECT video_id, model, fingerprint, turns, source, source_fingerprint, turn_hash, analysis_fingerprint, created_at, updated_at
 FROM speaker_turns
 WHERE video_id = $1
 `
 
+type GetSpeakerTurnsRow struct {
+	VideoID             pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Model               string             `db:"model" json:"Model"`
+	Fingerprint         string             `db:"fingerprint" json:"Fingerprint"`
+	Turns               []byte             `db:"turns" json:"Turns"`
+	Source              string             `db:"source" json:"Source"`
+	SourceFingerprint   string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash            string             `db:"turn_hash" json:"TurnHash"`
+	AnalysisFingerprint string             `db:"analysis_fingerprint" json:"AnalysisFingerprint"`
+	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
 // GetSpeakerTurns
 //
-//	SELECT video_id, model, fingerprint, turns, created_at, updated_at
+//	SELECT video_id, model, fingerprint, turns, source, source_fingerprint, turn_hash, analysis_fingerprint, created_at, updated_at
 //	FROM speaker_turns
 //	WHERE video_id = $1
-func (q *Queries) GetSpeakerTurns(ctx context.Context, videoID pgtype.UUID) (*SpeakerTurn, error) {
+func (q *Queries) GetSpeakerTurns(ctx context.Context, videoID pgtype.UUID) (*GetSpeakerTurnsRow, error) {
 	row := q.db.QueryRow(ctx, getSpeakerTurns, videoID)
-	var i SpeakerTurn
+	var i GetSpeakerTurnsRow
 	err := row.Scan(
 		&i.VideoID,
 		&i.Model,
 		&i.Fingerprint,
 		&i.Turns,
+		&i.Source,
+		&i.SourceFingerprint,
+		&i.TurnHash,
+		&i.AnalysisFingerprint,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -37,16 +54,16 @@ func (q *Queries) GetSpeakerTurns(ctx context.Context, videoID pgtype.UUID) (*Sp
 }
 
 const listVideosNeedingDiarize = `-- name: ListVideosNeedingDiarize :many
-SELECT t.video_id
-FROM video_transcripts t
-WHERE t.text <> ''
+SELECT v.id AS video_id
+FROM videos v
+WHERE (v.video_path IS NOT NULL OR v.file_hash IS NOT NULL)
   AND NOT EXISTS (
       SELECT 1 FROM speaker_turns s
-      WHERE s.video_id = t.video_id
+      WHERE s.video_id = v.id
         AND s.fingerprint = $1
+        AND s.source_fingerprint <> ''
   )
-GROUP BY t.video_id
-ORDER BY max(t.updated_at) DESC
+ORDER BY v.updated_at DESC
 LIMIT $2
 `
 
@@ -57,16 +74,16 @@ type ListVideosNeedingDiarizeParams struct {
 
 // ListVideosNeedingDiarize
 //
-//	SELECT t.video_id
-//	FROM video_transcripts t
-//	WHERE t.text <> ''
+//	SELECT v.id AS video_id
+//	FROM videos v
+//	WHERE (v.video_path IS NOT NULL OR v.file_hash IS NOT NULL)
 //	  AND NOT EXISTS (
 //	      SELECT 1 FROM speaker_turns s
-//	      WHERE s.video_id = t.video_id
+//	      WHERE s.video_id = v.id
 //	        AND s.fingerprint = $1
+//	        AND s.source_fingerprint <> ''
 //	  )
-//	GROUP BY t.video_id
-//	ORDER BY max(t.updated_at) DESC
+//	ORDER BY v.updated_at DESC
 //	LIMIT $2
 func (q *Queries) ListVideosNeedingDiarize(ctx context.Context, arg *ListVideosNeedingDiarizeParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, listVideosNeedingDiarize, arg.Fingerprint, arg.RowLimit)
@@ -88,31 +105,68 @@ func (q *Queries) ListVideosNeedingDiarize(ctx context.Context, arg *ListVideosN
 	return items, nil
 }
 
+const stampSpeakerAnalysisFingerprint = `-- name: StampSpeakerAnalysisFingerprint :exec
+UPDATE speaker_turns
+SET analysis_fingerprint = $1,
+    updated_at = now()
+WHERE video_id = $2
+  AND analysis_fingerprint = ''
+`
+
+type StampSpeakerAnalysisFingerprintParams struct {
+	AnalysisFingerprint string      `db:"analysis_fingerprint" json:"AnalysisFingerprint"`
+	VideoID             pgtype.UUID `db:"video_id" json:"VideoID"`
+}
+
+// StampSpeakerAnalysisFingerprint
+//
+//	UPDATE speaker_turns
+//	SET analysis_fingerprint = $1,
+//	    updated_at = now()
+//	WHERE video_id = $2
+//	  AND analysis_fingerprint = ''
+func (q *Queries) StampSpeakerAnalysisFingerprint(ctx context.Context, arg *StampSpeakerAnalysisFingerprintParams) error {
+	_, err := q.db.Exec(ctx, stampSpeakerAnalysisFingerprint, arg.AnalysisFingerprint, arg.VideoID)
+	return err
+}
+
 const upsertSpeakerTurns = `-- name: UpsertSpeakerTurns :exec
-INSERT INTO speaker_turns (video_id, model, fingerprint, turns)
-VALUES ($1, $2, $3, $4)
+INSERT INTO speaker_turns (video_id, model, fingerprint, turns, source, source_fingerprint, turn_hash, analysis_fingerprint)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (video_id) DO UPDATE SET
     model = EXCLUDED.model,
     fingerprint = EXCLUDED.fingerprint,
     turns = EXCLUDED.turns,
+    source = EXCLUDED.source,
+    source_fingerprint = EXCLUDED.source_fingerprint,
+    turn_hash = EXCLUDED.turn_hash,
+    analysis_fingerprint = EXCLUDED.analysis_fingerprint,
     updated_at = now()
 `
 
 type UpsertSpeakerTurnsParams struct {
-	VideoID     pgtype.UUID `db:"video_id" json:"VideoID"`
-	Model       string      `db:"model" json:"Model"`
-	Fingerprint string      `db:"fingerprint" json:"Fingerprint"`
-	Turns       []byte      `db:"turns" json:"Turns"`
+	VideoID             pgtype.UUID `db:"video_id" json:"VideoID"`
+	Model               string      `db:"model" json:"Model"`
+	Fingerprint         string      `db:"fingerprint" json:"Fingerprint"`
+	Turns               []byte      `db:"turns" json:"Turns"`
+	Source              string      `db:"source" json:"Source"`
+	SourceFingerprint   string      `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash            string      `db:"turn_hash" json:"TurnHash"`
+	AnalysisFingerprint string      `db:"analysis_fingerprint" json:"AnalysisFingerprint"`
 }
 
 // UpsertSpeakerTurns
 //
-//	INSERT INTO speaker_turns (video_id, model, fingerprint, turns)
-//	VALUES ($1, $2, $3, $4)
+//	INSERT INTO speaker_turns (video_id, model, fingerprint, turns, source, source_fingerprint, turn_hash, analysis_fingerprint)
+//	VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 //	ON CONFLICT (video_id) DO UPDATE SET
 //	    model = EXCLUDED.model,
 //	    fingerprint = EXCLUDED.fingerprint,
 //	    turns = EXCLUDED.turns,
+//	    source = EXCLUDED.source,
+//	    source_fingerprint = EXCLUDED.source_fingerprint,
+//	    turn_hash = EXCLUDED.turn_hash,
+//	    analysis_fingerprint = EXCLUDED.analysis_fingerprint,
 //	    updated_at = now()
 func (q *Queries) UpsertSpeakerTurns(ctx context.Context, arg *UpsertSpeakerTurnsParams) error {
 	_, err := q.db.Exec(ctx, upsertSpeakerTurns,
@@ -120,6 +174,10 @@ func (q *Queries) UpsertSpeakerTurns(ctx context.Context, arg *UpsertSpeakerTurn
 		arg.Model,
 		arg.Fingerprint,
 		arg.Turns,
+		arg.Source,
+		arg.SourceFingerprint,
+		arg.TurnHash,
+		arg.AnalysisFingerprint,
 	)
 	return err
 }

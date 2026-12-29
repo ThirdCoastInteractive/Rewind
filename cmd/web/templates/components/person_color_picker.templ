@@ -1,0 +1,52 @@
+package components
+
+import "thirdcoast.systems/rewind/internal/people"
+
+// PersonColorPicker offers available palette swatches and a custom hex color.
+templ PersonColorPicker(swatches []people.ColorSwatch, signal, onChange string) {
+	<fieldset class="grid gap-2 text-xs">
+		<legend class="mb-2 font-medium">Person color</legend>
+		if len(swatches) > 0 {
+			<div class="flex flex-wrap gap-2" role="group" aria-label="Available palette colors">
+				for _, swatch := range swatches {
+					<button
+						type="button"
+						class="h-8 w-8 border border-white/25 aria-pressed:outline aria-pressed:outline-2 aria-pressed:outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+						aria-label={ swatch.Family }
+						title={ swatch.Family + " " + swatch.Color }
+						style={ templ.SafeCSS("background-color: " + swatch.Color) }
+						data-attr:aria-pressed={ "$" + signal + " === '" + swatch.Color + "' ? 'true' : 'false'" }
+						data-on:click={ "$" + signal + " = '" + swatch.Color + "'; " + onChange }
+					></button>
+				}
+			</div>
+		}
+		<div class="flex flex-wrap items-end gap-3">
+			<label class="grid gap-1 text-muted">
+				<span>Custom color</span>
+				<input
+					type="color"
+					class="h-8 w-12 border border-white/20 bg-black"
+					data-attr:value={ "/^#[0-9a-fA-F]{6}$/.test($" + signal + ") ? $" + signal + " : '#808080'" }
+					data-on:input={ "$" + signal + " = evt.target.value; " + onChange }
+				/>
+			</label>
+			<label class="grid gap-1 text-muted">
+				<span>Hex</span>
+				<input
+					type="text"
+					size="8"
+					maxlength="7"
+					class="h-8 w-24 border border-white/20 bg-black px-2 text-white"
+					placeholder="#rrggbb"
+					spellcheck="false"
+					autocomplete="off"
+					data-bind={ signal }
+					if onChange != "" {
+						data-on:input={ onChange }
+					}
+				/>
+			</label>
+		</div>
+	</fieldset>
+}

@@ -1,0 +1,176 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/3f634391/thumb_916.jpg",
+ "video": "2044fe08-46cd-56a0-82a2-3f52de00cca9",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#FF2A2A",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#FF2A2A"
+ },
+ "layers": [
+  {
+   "type": "frame",
+   "t": 1252.2,
+   "crop": [
+    489.7,
+    0.0,
+    1569.7,
+    1440.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    1440
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 1252.2,
+   "crop": [
+    600.0,
+    760.0,
+    1320.0,
+    1080.0
+   ],
+   "box": [
+    0,
+    1440,
+    1080,
+    480
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.0,
+   "contrast": 1.0
+  },
+  {
+   "type": "frame",
+   "t": 1249.2,
+   "crop": [
+    0.0,
+    0.0,
+    349.5,
+    232.5
+   ],
+   "box": [
+    242,
+    1100,
+    466,
+    310
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#FF2A2A",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "ISLAM WILL",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    485,
+    734
+   ],
+   "size": 196,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "CONQUER THE WEST?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    485,
+    946
+   ],
+   "size": 102,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF2A2A"
+  }
+ ]
+}

@@ -8,15 +8,30 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+
+	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
 // FlatEntry is one video entry from a flat playlist/channel enumeration.
+// Count fields are nil when the extractor did not send them. A view count
+// of zero is set: a video posted this hour can legitimately have no views yet.
 type FlatEntry struct {
-	ID    string // yt-dlp entry id (e.g. the YouTube video id)
-	URL   string // entry URL (often a canonical watch URL; may be empty for some extractors)
-	Title string
-	Type  string // yt-dlp "_type" of the entry ("url", "playlist", ...)
-	IEKey string // extractor key yt-dlp reported for the entry (e.g. "Youtube", "YoutubeTab")
+	ID           string // yt-dlp entry id (e.g. the YouTube video id)
+	URL          string // entry URL (often a canonical watch URL; may be empty for some extractors)
+	Title        string
+	Type         string // yt-dlp "_type" of the entry ("url", "playlist", ...)
+	IEKey        string // extractor key yt-dlp reported for the entry (e.g. "Youtube", "YoutubeTab")
+	Timestamp    *int64
+	Duration     *float64
+	ViewCount    *int64
+	LikeCount    *int64
+	CommentCount *int64
+	LiveStatus   string
+	MediaType    string
+	Availability string
+	Channel      string
+	ChannelURL   string
+	Uploader     string
 }
 
 // maxChannelTabs bounds how many nested tab playlists ListChannelVideos will
@@ -26,18 +41,27 @@ const maxChannelTabs = 6
 
 // flatPayload is the JSON shape of --flat-playlist --dump-single-json output.
 type flatPayload struct {
-	ID      string          `json:"id"`
-	URL     string          `json:"url"`
-	Title   string          `json:"title"`
+	flatEntryJSON
 	Entries []flatEntryJSON `json:"entries"`
 }
 
 type flatEntryJSON struct {
-	ID    string `json:"id"`
-	URL   string `json:"url"`
-	Title string `json:"title"`
-	Type  string `json:"_type"`
-	IEKey string `json:"ie_key"`
+	ID           string   `json:"id"`
+	URL          string   `json:"url"`
+	Title        string   `json:"title"`
+	Type         string   `json:"_type"`
+	IEKey        string   `json:"ie_key"`
+	Timestamp    *int64   `json:"timestamp"`
+	Duration     *float64 `json:"duration"`
+	ViewCount    *int64   `json:"view_count"`
+	LikeCount    *int64   `json:"like_count"`
+	CommentCount *int64   `json:"comment_count"`
+	LiveStatus   string   `json:"live_status"`
+	MediaType    string   `json:"media_type"`
+	Availability string   `json:"availability"`
+	Channel      string   `json:"channel"`
+	ChannelURL   string   `json:"channel_url"`
+	Uploader     string   `json:"uploader"`
 	// Entries is non-nil when the entry is itself a playlist that yt-dlp
 	// resolved inline — bare channel URLs enumerate as a wrapper playlist
 	// whose tab playlists (Videos/Shorts/Live) nest their videos this way.
@@ -81,11 +105,7 @@ func (p *flatPayload) entries() []FlatEntry {
 		if strings.TrimSpace(p.ID) == "" {
 			return []FlatEntry{}
 		}
-		return []FlatEntry{{
-			ID:    p.ID,
-			URL:   p.URL,
-			Title: p.Title,
-		}}
+		return []FlatEntry{p.flatEntryJSON.flat()}
 	}
 	return appendLeafEntries(make([]FlatEntry, 0, len(p.Entries)), p.Entries, 0)
 }
@@ -113,15 +133,30 @@ func appendLeafEntries(out []FlatEntry, list []flatEntryJSON, depth int) []FlatE
 		if strings.TrimSpace(e.ID) == "" {
 			continue
 		}
-		out = append(out, FlatEntry{
-			ID:    e.ID,
-			URL:   e.URL,
-			Title: e.Title,
-			Type:  e.Type,
-			IEKey: e.IEKey,
-		})
+		out = append(out, e.flat())
 	}
 	return out
+}
+
+func (e flatEntryJSON) flat() FlatEntry {
+	return FlatEntry{
+		ID:           e.ID,
+		URL:          e.URL,
+		Title:        format.PlainTitle(e.Title),
+		Type:         e.Type,
+		IEKey:        e.IEKey,
+		Timestamp:    e.Timestamp,
+		Duration:     e.Duration,
+		ViewCount:    e.ViewCount,
+		LikeCount:    e.LikeCount,
+		CommentCount: e.CommentCount,
+		LiveStatus:   e.LiveStatus,
+		MediaType:    e.MediaType,
+		Availability: e.Availability,
+		Channel:      e.Channel,
+		ChannelURL:   e.ChannelURL,
+		Uploader:     e.Uploader,
+	}
 }
 
 // isChannelTabJSON reports whether a raw entry is a playlist/channel-tab
@@ -143,7 +178,35 @@ func (c *Client) ListPlaylistEntries(ctx context.Context, url string, extraArgs 
 	if err != nil {
 		return nil, err
 	}
-	return payload.entries(), nil
+	entries := payload.entries()
+	// A playlist that resolved to url stubs with no ids is not an empty
+	// catalog. Callers treat len==0 as "finished" and would stop the crawl.
+	if len(entries) == 0 && countIDLessLeaves(payload.Entries, 0) > 0 {
+		return nil, fmt.Errorf("ytdlp: playlist entries had no id")
+	}
+	return entries, nil
+}
+
+// countIDLessLeaves counts url entries that cannot be queued because they
+// have no id. Channel-tab playlists are not videos and are not counted.
+func countIDLessLeaves(list []flatEntryJSON, depth int) int {
+	if depth > maxFlatNesting || len(list) == 0 {
+		return 0
+	}
+	n := 0
+	for _, e := range list {
+		if e.Entries != nil {
+			n += countIDLessLeaves(e.Entries, depth+1)
+			continue
+		}
+		if isChannelTabJSON(e) {
+			continue
+		}
+		if strings.TrimSpace(e.ID) == "" {
+			n++
+		}
+	}
+	return n
 }
 
 // ChannelListing is the result of enumerating the head of a channel/playlist.
@@ -172,7 +235,7 @@ func (c *Client) ListChannelVideos(ctx context.Context, url string, limit int, e
 		return nil, err
 	}
 
-	listing := &ChannelListing{Title: strings.TrimSpace(payload.Title)}
+	listing := &ChannelListing{Title: format.PlainTitle(payload.Title)}
 	seen := make(map[string]bool)
 	add := func(e FlatEntry) {
 		id := strings.TrimSpace(e.ID)

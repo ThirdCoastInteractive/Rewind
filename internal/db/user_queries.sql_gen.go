@@ -322,6 +322,29 @@ func (q *Queries) UpdateUser(ctx context.Context, arg *UpdateUserParams) error {
 	return err
 }
 
+const updateUserName = `-- name: UpdateUserName :exec
+UPDATE users
+SET user_name = $1,
+    updated_at = NOW()
+WHERE id = $2 AND deleted_at IS NULL
+`
+
+type UpdateUserNameParams struct {
+	UserName string      `db:"user_name" json:"UserName"`
+	ID       pgtype.UUID `db:"id" json:"ID"`
+}
+
+// UpdateUserName changes only the signed-in user's username.
+//
+//	UPDATE users
+//	SET user_name = $1,
+//	    updated_at = NOW()
+//	WHERE id = $2 AND deleted_at IS NULL
+func (q *Queries) UpdateUserName(ctx context.Context, arg *UpdateUserNameParams) error {
+	_, err := q.db.Exec(ctx, updateUserName, arg.UserName, arg.ID)
+	return err
+}
+
 const usernameTaken = `-- name: UsernameTaken :one
 SELECT EXISTS (
     SELECT 1

@@ -1,0 +1,77 @@
+package templates
+
+import (
+	"strconv"
+	"strings"
+
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchSafeZoneView contains the result or error state shown by the safe-zone fragment.
+type StitchSafeZoneView struct {
+	Checked bool
+	Error   string
+	Report  stitch.SafeReport
+}
+
+templ StitchSafeZonePanel(projectID string) {
+	<div class="stitch-safe-zone-panel">
+		<p class="stitch-muted">Checks teaser layers and captions against the platform safe zone. This check does not render video.</p>
+		<button type="button" class="stitch-button" data-on:click={ "@get('/api/stitch/projects/" + projectID + "/safe-zone/html', {retry:'never'})" } data-indicator:checking-safe-zone>Check safe zone</button>
+		<div id="stitch-safe-zone-report" aria-live="polite">
+			<p class="stitch-muted">Run the check to see results.</p>
+		</div>
+	</div>
+}
+
+templ StitchSafeZoneReport(view StitchSafeZoneView) {
+	<div id="stitch-safe-zone-report" aria-live="polite">
+		if view.Error != "" {
+			<p class="stitch-error" role="alert">{ view.Error }</p>
+		} else if view.Checked {
+			<p class="stitch-muted">{ safeZoneStatus(view.Report.OK) }</p>
+			<p class="stitch-muted">Warnings</p>
+			<ul>
+				if len(view.Report.Warnings) == 0 {
+					<li>None</li>
+				} else {
+					for _, warning := range view.Report.Warnings {
+						<li>{ warning }</li>
+					}
+				}
+			</ul>
+			<p class="stitch-muted">Shots</p>
+			<ul>
+				if len(view.Report.Shots) == 0 {
+					<li>No shots in this teaser.</li>
+				} else {
+					for _, shot := range view.Report.Shots {
+						<li>Shot { strconv.Itoa(shot.ShotIndex + 1) } — { safeZoneShotProblems(shot) }</li>
+					}
+				}
+			</ul>
+		}
+	</div>
+}
+
+func safeZoneStatus(ok bool) string {
+	if ok {
+		return "Safe zone: OK"
+	}
+	return "Safe zone: issues found"
+}
+
+func safeZoneShotProblems(shot stitch.SafeHit) string {
+	if len(shot.Problems) == 0 {
+		return "OK"
+	}
+	parts := make([]string, 0, len(shot.Problems))
+	for _, problem := range shot.Problems {
+		label := problem.Layer
+		if problem.Kind != "" {
+			label += " " + problem.Kind
+		}
+		parts = append(parts, label)
+	}
+	return strings.Join(parts, "; ")
+}

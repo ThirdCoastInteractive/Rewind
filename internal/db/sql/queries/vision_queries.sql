@@ -7,20 +7,36 @@ WHERE v.media='file' AND v.duration_seconds>0 AND (a.checked_at IS NULL OR a.che
 ORDER BY a.checked_at NULLS FIRST,v.created_at DESC LIMIT 50;
 
 -- name: ListFaceCandidates :many
-SELECT v.* FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='face_index' WHERE v.media='file' AND v.duration_seconds>0
-AND EXISTS(SELECT 1 FROM face_index_selections s WHERE s.enabled AND (s.video_id=v.id OR s.channel_id=v.channel_row_id))
-AND (a.checked_at IS NULL OR a.checked_at<now()-interval '1 hour')
-ORDER BY a.checked_at NULLS FIRST,v.created_at DESC LIMIT 50;
+SELECT v.id
+FROM videos v
+LEFT JOIN face_index_selections individual ON individual.video_id = v.id
+LEFT JOIN face_index_selections channel ON channel.channel_id = v.channel_row_id
+LEFT JOIN vision_asset_checks a ON a.video_id = v.id AND a.kind = 'face_index'
+WHERE v.media = 'file' AND v.duration_seconds > 0
+  AND v.deleted_at IS NULL AND v.storage_purge_claimed_at IS NULL
+  AND COALESCE(individual.enabled, channel.enabled, false)
+  AND (a.checked_at IS NULL OR a.checked_at < now() - interval '1 hour')
+ORDER BY a.checked_at NULLS FIRST, v.created_at DESC LIMIT 50;
 
 -- name: RecordVisionAssetCheck :exec
 INSERT INTO vision_asset_checks(video_id,kind) VALUES(sqlc.arg(video_id),sqlc.arg(kind)) ON CONFLICT(video_id,kind) DO UPDATE SET checked_at=now();
 
 -- name: ResumeSelectedFaceJobs :exec
 UPDATE ml_jobs j SET status='queued',retry_at=now() FROM videos v WHERE j.video_id=v.id AND j.kind='face_index' AND j.status='paused'
-AND EXISTS(SELECT 1 FROM face_index_selections s WHERE s.enabled AND (s.video_id=v.id OR s.channel_id=v.channel_row_id));
+AND v.deleted_at IS NULL AND v.storage_purge_claimed_at IS NULL
+AND COALESCE((SELECT enabled FROM face_index_selections WHERE video_id=v.id), (SELECT s.enabled FROM face_index_selections s WHERE s.channel_id=v.channel_row_id), false);
 
 -- name: FaceIndexEnabled :one
-SELECT EXISTS(SELECT 1 FROM face_index_selections s JOIN videos v ON s.video_id=v.id OR s.channel_id=v.channel_row_id WHERE s.enabled AND v.id=sqlc.arg(video_id))::boolean;
+SELECT COALESCE((SELECT s.enabled FROM face_index_selections s WHERE s.video_id=sqlc.arg(video_id)), (SELECT s.enabled FROM face_index_selections s JOIN videos v ON v.channel_row_id=s.channel_id WHERE v.id=sqlc.arg(video_id)), false)::boolean;
+
+-- name: AutoSelectFaceVideo :exec
+INSERT INTO face_index_selections(video_id,enabled)
+SELECT sqlc.arg(video_id),true
+WHERE NOT EXISTS (
+ SELECT 1 FROM videos v JOIN face_index_selections s ON s.channel_id=v.channel_row_id
+ WHERE v.id=sqlc.arg(video_id) AND s.enabled=false
+)
+ON CONFLICT(video_id) DO NOTHING;
 
 -- name: SelectFaceVideo :exec
 INSERT INTO face_index_selections(video_id,enabled) VALUES(sqlc.arg(video_id),sqlc.arg(enabled)) ON CONFLICT(video_id) DO UPDATE SET enabled=EXCLUDED.enabled;
@@ -84,7 +100,7 @@ ORDER BY s.video_id,f.sample_ts,f.id LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(
 -- name: QueueVisualRange :one
 INSERT INTO ml_jobs(video_id,kind,priority,transcript_hash,model_digest,prompt_version,checkpoint)
 VALUES(sqlc.arg(video_id),'visual_index',300,sqlc.arg(asset_fingerprint),sqlc.arg(model_id),sqlc.arg(recipe),sqlc.arg(checkpoint))
-ON CONFLICT(video_id,kind,transcript_hash,model_digest,prompt_version) DO UPDATE SET retry_at=now(),status=CASE WHEN ml_jobs.status IN ('failed','waiting_assets','waiting_model') THEN 'queued' ELSE ml_jobs.status END
+ON CONFLICT(video_id,kind,transcript_hash,model_digest,prompt_version,input_hash) DO UPDATE SET retry_at=now(),status=CASE WHEN ml_jobs.status IN ('failed','waiting_assets','waiting_model') THEN 'queued' ELSE ml_jobs.status END
 RETURNING id;
 
 -- name: SearchPeople :many
@@ -98,19 +114,124 @@ INSERT INTO people(name,representative_id) VALUES(sqlc.arg(name),sqlc.narg(repre
 UPDATE people SET name=COALESCE(sqlc.narg(name),name),hidden=COALESCE(sqlc.narg(hidden),hidden),creator_id=COALESCE(sqlc.narg(creator_id),creator_id),
 representative_id=COALESCE(sqlc.narg(representative_id),representative_id),revision=revision+1 WHERE id=sqlc.arg(id) AND revision=sqlc.arg(revision) AND merged_into IS NULL RETURNING *;
 
+-- name: FaceIndexHasEligibleFaces :one
+SELECT EXISTS(SELECT 1 FROM face_observations WHERE set_id=$1 AND eligible AND NOT dismissed);
+
 -- name: ListUngroupedFaces :many
-SELECT f.id,f.embedding::text AS embedding,f.sample_ts,s.video_id FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id
-WHERE s.model_id=sqlc.arg(model_id) AND s.active AND f.eligible AND NOT f.dismissed AND f.person_id IS NULL AND f.assignment='unassigned' ORDER BY f.grouping_checked_at NULLS FIRST,f.id LIMIT 1000;
+SELECT id,embedding::text AS embedding
+FROM face_observations
+WHERE set_id=sqlc.arg(set_id) AND eligible AND NOT dismissed AND person_id IS NULL
+  AND assignment='unassigned' AND grouping_checked_at IS NULL
+ORDER BY sample_index,face_index LIMIT sqlc.arg(batch_limit)::int;
 
+-- Nearest assigned faces of this model. HNSW is used only for ORDER BY distance LIMIT.
+-- The model filter has to be an index qual: a join does not keep iterative_scan walking
+-- past other models. Callers discourage bitmap scans and sorts, or Postgres walks
+-- every assigned face of those sets and sorts. iterative_scan is set in this statement
+-- because a filtered HNSW scan stops early without it.
 -- name: FacePersonCandidates :many
-SELECT p.id AS person_id,(f.embedding <=> sqlc.arg(embedding)::text::vector)::float8 AS distance FROM people p
-JOIN face_observations f ON f.id=p.representative_id JOIN face_index_sets s ON s.id=f.set_id
-WHERE s.model_id=sqlc.arg(model_id) AND NOT f.dismissed AND f.eligible AND p.merged_into IS NULL
-AND f.embedding <=> sqlc.arg(embedding)::text::vector <= 0.4 ORDER BY distance LIMIT 2;
+WITH configured AS MATERIALIZED (
+ SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan,
+        set_config('hnsw.ef_search', '100', true) AS ef,
+        set_config('hnsw.max_scan_tuples', '60000', true) AS cap
+),
+sets AS MATERIALIZED (
+ SELECT COALESCE(array_agg(s.id), '{}'::uuid[]) AS ids
+ FROM face_index_sets s
+ JOIN videos v ON v.id = s.video_id
+ WHERE s.model_id = sqlc.arg(model_id)
+   AND s.active AND s.status = 'succeeded'
+   AND v.deleted_at IS NULL
+   AND COALESCE(v.tenant_id, '00000000-0000-0000-0000-000000000000'::uuid) = sqlc.arg(tenant_id)
+),
+knn AS MATERIALIZED (
+ SELECT f.person_id,
+        (f.embedding <=> sqlc.arg(embedding)::text::vector)::float8 AS distance
+ FROM face_observations f
+ WHERE f.person_id IS NOT NULL
+   AND f.eligible AND NOT f.dismissed
+   AND f.set_id = ANY ((SELECT ids FROM sets)::uuid[])
+   AND (SELECT scan FROM configured) IS NOT NULL
+ ORDER BY f.embedding <=> sqlc.arg(embedding)::text::vector
+ LIMIT sqlc.arg(match_limit)::int
+),
+window_state AS (
+ SELECT (count(*) = sqlc.arg(match_limit)::int AND COALESCE(max(distance), 1) <= 0.4) AS saturated
+ FROM knn
+),
+grouped AS (
+ SELECT knn.person_id, min(knn.distance)::float8 AS distance
+ FROM knn
+ JOIN people p ON p.id = knn.person_id AND p.merged_into IS NULL
+ WHERE knn.distance <= 0.4
+ GROUP BY knn.person_id
+ ORDER BY distance, knn.person_id
+ LIMIT 2
+)
+SELECT grouped.person_id, grouped.distance, window_state.saturated
+FROM window_state
+LEFT JOIN grouped ON true
+ORDER BY grouped.distance NULLS LAST, grouped.person_id;
 
+-- name: SimilarPeopleForPerson :many
+WITH source_observations AS (
+ SELECT f.embedding
+ FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+ WHERE f.person_id=sqlc.arg(person_id) AND f.eligible AND NOT f.dismissed
+ AND s.model_id=sqlc.arg(model_id) AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+ AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=sqlc.arg(tenant_id)
+), candidate_distances AS (
+ SELECT p.id AS person_id,p.name,(source.embedding <=> f.embedding)::float8 AS distance
+ FROM source_observations source
+ JOIN face_observations f ON f.person_id IS NOT NULL
+ JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id JOIN people p ON p.id=f.person_id
+ WHERE p.id<>sqlc.arg(person_id) AND p.merged_into IS NULL AND NOT p.hidden AND f.eligible AND NOT f.dismissed
+ AND s.model_id=sqlc.arg(model_id) AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+ AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=sqlc.arg(tenant_id)
+), nearest_per_person AS (
+ SELECT person_id,name,min(distance)::float8 AS distance FROM candidate_distances GROUP BY person_id,name
+)
+SELECT person_id,name,distance FROM nearest_per_person WHERE distance<=0.4 ORDER BY distance,person_id LIMIT 6;
+
+-- Same index shape as FacePersonCandidates, over unassigned faces. saturated is true when
+-- the limit was filled entirely inside the 0.4 radius, so the count is a lower bound.
 -- name: FaceSupportCount :one
-SELECT count(DISTINCT (s.video_id,floor(f.sample_ts/30)))::int FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id
-WHERE s.model_id=sqlc.arg(model_id) AND s.active AND f.eligible AND NOT f.dismissed AND f.embedding <=> sqlc.arg(embedding)::text::vector <= 0.4;
+WITH configured AS MATERIALIZED (
+ SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan,
+        set_config('hnsw.ef_search', '100', true) AS ef,
+        set_config('hnsw.max_scan_tuples', '60000', true) AS cap
+),
+sets AS MATERIALIZED (
+ SELECT COALESCE(array_agg(s.id), '{}'::uuid[]) AS ids
+ FROM face_index_sets s
+ JOIN videos v ON v.id = s.video_id
+ WHERE s.model_id = sqlc.arg(model_id)
+   AND s.active AND s.status = 'succeeded'
+   AND v.deleted_at IS NULL
+   AND COALESCE(v.tenant_id, '00000000-0000-0000-0000-000000000000'::uuid) = sqlc.arg(tenant_id)
+),
+knn AS MATERIALIZED (
+ SELECT f.set_id, f.sample_ts,
+        (f.embedding <=> sqlc.arg(embedding)::text::vector)::float8 AS distance
+ FROM face_observations f
+ WHERE f.person_id IS NULL
+   AND f.assignment = 'unassigned'
+   AND f.eligible AND NOT f.dismissed
+   AND f.set_id = ANY ((SELECT ids FROM sets)::uuid[])
+   AND (SELECT scan FROM configured) IS NOT NULL
+ ORDER BY f.embedding <=> sqlc.arg(embedding)::text::vector
+ LIMIT sqlc.arg(match_limit)::int
+)
+SELECT (
+ SELECT count(DISTINCT (s.video_id, floor(knn.sample_ts / 30)))::int
+ FROM knn
+ JOIN face_index_sets s ON s.id = knn.set_id
+ WHERE knn.distance <= 0.4
+) AS support,
+(
+ SELECT count(*) = sqlc.arg(match_limit)::int AND COALESCE(max(knn.distance), 1) <= 0.4
+ FROM knn
+) AS saturated;
 
 -- name: AssignAutomaticFace :exec
 UPDATE face_observations SET person_id=sqlc.arg(person_id),assignment='automatic' WHERE id=sqlc.arg(id) AND assignment='unassigned' AND NOT dismissed;
@@ -158,15 +279,97 @@ SELECT width,height FROM face_observations WHERE id=sqlc.arg(id);
 -- name: ListVisionVideos :many
 SELECT id,title AS label FROM videos WHERE media='file' AND (title ILIKE '%'||sqlc.arg(query)::text||'%' OR uploader ILIKE '%'||sqlc.arg(query)::text||'%') ORDER BY created_at DESC LIMIT 200;
 
+-- These lists are filters over the visual index, not a dump of every channel in the archive.
 -- name: ListVisionChannels :many
-SELECT id,coalesce(nullif(uploader,''),canonical_url) AS label FROM channels ORDER BY uploader LIMIT 1000;
+SELECT c.id, btrim(c.uploader) AS label
+FROM channels c
+WHERE nullif(btrim(c.uploader), '') IS NOT NULL
+  AND position('://' IN btrim(c.uploader)) = 0
+  AND EXISTS (
+    SELECT 1
+    FROM videos v
+    JOIN visual_index_sets s ON s.video_id = v.id AND s.active
+    WHERE v.channel_row_id = c.id
+  )
+ORDER BY label
+LIMIT 200;
 
+-- These lists are filters over the visual index, not a dump of every channel in the archive.
 -- name: ListVisionCreators :many
-SELECT id,name AS label FROM creators ORDER BY name LIMIT 1000;
+SELECT r.id, btrim(r.name) AS label
+FROM creators r
+WHERE nullif(btrim(r.name), '') IS NOT NULL
+  AND position('://' IN btrim(r.name)) = 0
+  AND EXISTS (
+    SELECT 1
+    FROM channels c
+    JOIN videos v ON v.channel_row_id = c.id
+    JOIN visual_index_sets s ON s.video_id = v.id AND s.active
+    WHERE c.creator_id = r.id
+  )
+ORDER BY label
+LIMIT 200;
+
+-- name: GetActiveVisualIndexSet :one
+SELECT * FROM visual_index_sets
+WHERE video_id = sqlc.arg(video_id) AND status = 'succeeded' AND active
+ORDER BY updated_at DESC
+LIMIT 1;
+
+-- name: GetActiveFaceIndexSummary :one
+SELECT s.id,
+       s.status::text AS status,
+       (SELECT count(*)::bigint FROM face_observations f WHERE f.set_id = s.id AND NOT f.dismissed) AS face_count
+FROM face_index_sets s
+WHERE s.video_id = sqlc.arg(video_id) AND s.active AND s.status = 'succeeded'
+ORDER BY s.updated_at DESC
+LIMIT 1;
+
+-- name: ListVisualSampleDistances :many
+SELECT b.sample_ts::float8 AS sample_ts, (a.embedding <=> b.embedding)::float8 AS distance
+FROM visual_frame_embeddings a
+JOIN visual_frame_embeddings b ON b.set_id = a.set_id AND b.sample_index = a.sample_index + 1
+WHERE a.set_id = sqlc.arg(set_id)
+ORDER BY b.sample_index;
 
 -- name: SetPersonRepresentative :execrows
 UPDATE people p SET representative_id=sqlc.arg(face_id),revision=revision+1
-WHERE p.id=sqlc.arg(person_id) AND p.merged_into IS NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.id=sqlc.arg(face_id) AND f.person_id=p.id AND NOT f.dismissed);
+WHERE p.id=sqlc.arg(person_id) AND p.merged_into IS NULL AND EXISTS(
+ SELECT 1 FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+ WHERE f.id=sqlc.arg(face_id) AND f.person_id=p.id AND f.eligible AND NOT f.dismissed AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+);
+
+-- Repair people affected by this video, including representatives from retired
+-- sets. A replacement may come from any current index in the same tenant.
+-- name: RefreshFaceRepresentatives :exec
+WITH video_faces AS MATERIALIZED (
+ SELECT f.id,f.person_id FROM face_index_sets s JOIN face_observations f ON f.set_id=s.id
+ WHERE s.video_id=sqlc.arg(video_id)
+), video_people AS MATERIALIZED (
+ SELECT person_id AS id FROM video_faces WHERE person_id IS NOT NULL
+ UNION
+ SELECT p.id FROM video_faces f JOIN people p ON p.representative_id=f.id
+), needs_repair AS MATERIALIZED (
+ SELECT p.id FROM video_people scoped JOIN people p ON p.id=scoped.id
+ WHERE p.merged_into IS NULL AND (p.representative_id IS NULL OR NOT EXISTS(
+  SELECT 1 FROM face_observations old_face
+  JOIN face_index_sets old_set ON old_set.id=old_face.set_id
+  JOIN videos old_video ON old_video.id=old_set.video_id
+  WHERE old_face.id=p.representative_id AND old_face.person_id=p.id
+  AND old_face.eligible AND NOT old_face.dismissed AND old_set.active
+  AND old_set.status='succeeded' AND old_video.deleted_at IS NULL
+  AND COALESCE(old_video.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=sqlc.arg(tenant_id)
+ ))
+)
+UPDATE people p SET representative_id=replacement.id,revision=revision+1
+FROM needs_repair affected_person
+JOIN LATERAL (
+ SELECT f.id FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+ WHERE f.person_id=affected_person.id AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=sqlc.arg(tenant_id)
+ AND v.deleted_at IS NULL AND s.active AND s.status='succeeded' AND f.eligible AND NOT f.dismissed
+ ORDER BY f.score DESC,s.updated_at DESC,f.sample_ts,f.id LIMIT 1
+) replacement ON true
+WHERE p.id=affected_person.id AND p.merged_into IS NULL;
 
 -- name: GetActivePerson :one
 SELECT * FROM people WHERE id=sqlc.arg(id) AND merged_into IS NULL FOR UPDATE;
@@ -175,3 +378,19 @@ SELECT * FROM people WHERE id=sqlc.arg(id) AND merged_into IS NULL FOR UPDATE;
 INSERT INTO face_corrections(video_id,asset_fingerprint,sample_ts,box,person_id,dismissed)
 SELECT s.video_id,s.asset_fingerprint,f.sample_ts,f.box,sqlc.arg(target_id),f.dismissed FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id WHERE f.person_id=sqlc.arg(source_id)
 ON CONFLICT(video_id,asset_fingerprint,sample_ts,box) DO UPDATE SET person_id=EXCLUDED.person_id,updated_at=now();
+
+-- name: RestoreNamedFaceAssignments :exec
+-- Carry a named identity across model recipes by the same source frame and box,
+-- never by comparing embeddings from different models. Manual corrections run next.
+WITH matches AS (
+ SELECT f.id,old.person_id,row_number() OVER(PARTITION BY f.id ORDER BY face_box_iou(f.box,old.box) DESC,old.id) AS rank
+ FROM face_observations f JOIN face_index_sets current ON current.id=f.set_id
+ JOIN face_index_sets prior ON prior.video_id=current.video_id AND prior.asset_fingerprint=current.asset_fingerprint
+ AND prior.id<>current.id AND prior.active AND prior.status='succeeded'
+ JOIN face_observations old ON old.set_id=prior.id AND old.person_id IS NOT NULL AND NOT old.dismissed
+ JOIN people p ON p.id=old.person_id AND p.merged_into IS NULL AND NOT p.hidden AND btrim(p.name)<>''
+ WHERE current.id=sqlc.arg(set_id) AND f.assignment='unassigned' AND f.person_id IS NULL AND NOT f.dismissed
+ AND abs(f.sample_ts-old.sample_ts)<0.2 AND face_box_iou(f.box,old.box)>0.5
+), unambiguous AS (SELECT id FROM matches GROUP BY id HAVING count(DISTINCT person_id)=1)
+UPDATE face_observations f SET person_id=m.person_id,assignment='automatic'
+FROM matches m JOIN unambiguous u ON u.id=m.id WHERE f.id=m.id AND m.rank=1;

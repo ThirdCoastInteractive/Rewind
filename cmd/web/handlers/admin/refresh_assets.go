@@ -3,12 +3,12 @@ package admin
 import (
 	"fmt"
 	"log/slog"
-	"net/url"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 )
 
 // HandleAdminRefreshAssets serves POST /admin/refresh-assets, queueing asset regeneration jobs for all videos.
@@ -19,10 +19,13 @@ func HandleAdminRefreshAssets(sm *auth.SessionManager, dbc *db.DatabaseConnectio
 		q := dbc.Queries(c.Request().Context())
 
 		// Get all videos that have a video_path (can regenerate)
-		videos, err := q.ListVideosForAssetCatchup(c.Request().Context(), 10000)
+		videos, err := q.ListVideosForAssetCatchup(c.Request().Context(), &db.ListVideosForAssetCatchupParams{
+			PriorityCreatorIds: runtimecfg.PriorityCreatorIDs(c.Request().Context()),
+			RowLimit:           10000,
+		})
 		if err != nil {
 			slog.Error("failed to list videos for bulk regeneration", "error", err)
-			return c.Redirect(302, "/admin?err="+url.QueryEscape("Failed to start bulk regeneration"))
+			return assetHealthResult(c, dbc, "error", "Failed to start bulk regeneration")
 		}
 
 		// Queue regeneration jobs for all videos
@@ -46,6 +49,6 @@ func HandleAdminRefreshAssets(sm *auth.SessionManager, dbc *db.DatabaseConnectio
 		}
 
 		slog.Info("bulk asset regeneration queued", "videos", queuedCount)
-		return c.Redirect(302, "/admin?msg="+url.QueryEscape(fmt.Sprintf("Queued asset regeneration for %d videos", queuedCount)))
+		return assetHealthResult(c, dbc, "success", fmt.Sprintf("Queued asset regeneration for %d videos", queuedCount))
 	}
 }

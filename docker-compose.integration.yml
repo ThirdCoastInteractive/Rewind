@@ -26,3 +26,8 @@ services:
     command: ["python3", "-m", "pytest", "-q", "/app/test_service.py"]
     environment:
       VISION_MODEL_DIR: /tmp/test-models
+  vision-lockgen:
+    build:
+      context: ./services/vision
+      dockerfile: Dockerfile.lockgen
+    image: rewind-vision-lockgen:test

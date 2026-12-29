@@ -30,8 +30,9 @@ templ CropPresetButton(clipID, aspectRatio string) {
 
 templ CropManager(clipID string, clipCrops crops.CropArray) {
 	<div class="space-y-3 pt-3 border-t-2 border-white/10" id="crop-manager">
+		<p class="text-xs text-white/40">Optional. Export uses the full frame unless you pick a crop.</p>
 		<div class="flex items-center justify-between gap-2">
-			<div class={ "section-label" }>Multi-Crop Presets</div>
+			<div class={ "section-label" }>Crops</div>
 			<div class="text-xs text-white/60 font-mono" data-show="$_selectedCropId">
 				Selected:
 				<span class="text-white/80" data-text="$_selectedCropName"></span>
@@ -66,7 +67,7 @@ templ CropManager(clipID string, clipCrops crops.CropArray) {
 		<div class="space-y-2" id="crop-list">
 			if len(clipCrops) == 0 {
 				<p class="text-xs text-white/40 font-mono">
-					Click a preset above or enter a custom ratio like 2.39:1.
+					Add a preset or a ratio like 2.39:1 when you want a reframed export.
 				</p>
 			} else {
 				for _, crop := range clipCrops {

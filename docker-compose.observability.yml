@@ -1,0 +1,36 @@
+# ClickStack is included by default in the workstation source-build stack.
+services:
+  rewind:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://clickstack:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_HEADERS: authorization=${CLICKSTACK_API_KEY:-}
+      OTEL_SERVICE_NAME: rewind
+
+  rewind-ml:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://clickstack:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_HEADERS: authorization=${CLICKSTACK_API_KEY:-}
+      OTEL_SERVICE_NAME: rewind-ml
+
+  clickstack:
+    image: clickhouse/clickstack-all-in-one:2.41.0
+    restart: unless-stopped
+    environment:
+      INGESTION_API_KEY: ${CLICKSTACK_API_KEY:-}
+      EXPRESS_SESSION_SECRET: ${CLICKSTACK_SESSION_SECRET:-}
+      FRONTEND_URL: ${CLICKSTACK_EXTERNAL_URL:-http://localhost:8130}
+    ports:
+      - "${CLICKSTACK_BIND_ADDRESS:-0.0.0.0}:${CLICKSTACK_UI_PORT:-8130}:8080"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./bin/dev/clickstack/data:/var/lib/clickhouse
+      - ./bin/dev/clickstack/logs:/var/log/clickhouse-server
+      - clickstack-mongo:/data/db
+    networks:
+      - rewind-network
+
+volumes:
+  clickstack-mongo:

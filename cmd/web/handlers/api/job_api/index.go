@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os/exec"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a-h/templ"
@@ -16,86 +19,98 @@ import (
 	"thirdcoast.systems/rewind/internal/events"
 )
 
-// HandleIndex sends an initial snapshot, then pushes committed job changes via LISTEN/NOTIFY.
+// HandleIndex sends an initial snapshot, then refreshes when download or ML jobs change.
 func HandleIndex(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	snapshots := newJobsSnapshotHub(events.Default, func(ctx context.Context) (*jobsSnapshot, error) {
+		return loadJobsSnapshot(ctx, dbc)
+	})
 	return func(c echo.Context) error {
 		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
 			return err
 		}
-		// Subscribe before reading, so commits during the snapshot cannot be lost.
-		wake, unsubscribe := events.Default.Subscribe("jobs_ui")
-		defer unsubscribe()
 		common.SetSSEHeaders(c)
 		sse := datastar.NewSSE(c.Response().Writer, c.Request())
 		last := map[string]string{}
-		refresh := func() error {
-			ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
-			defer cancel()
-			q := dbc.Queries(ctx)
-			jobs, err := q.ListRecentDownloadJobs(ctx)
-			if err != nil {
-				return err
-			}
-			ml, err := q.ListRecentMLJobs(ctx)
-			if err != nil {
-				return err
-			}
-			health, err := q.ListMLRuntimeHealth(ctx)
-			if err != nil {
-				return err
-			}
-			counts, err := q.CountMLJobs(ctx)
-			if err != nil {
-				return err
-			}
+		render := func(snapshot *jobsSnapshot) error {
+			mlPaused, _ := snapshot.settings["ml.paused"].(bool)
+			sweepOn, _ := snapshot.settings["ml.catchup"].(bool)
+			renderCtx := snapshot.renderContext(c.Request().Context())
 			for _, fragment := range []struct {
 				key       string
 				component templ.Component
 			}{
-				{"downloads", templates.JobsList(jobs)},
-				{"summary", templates.JobsSummary(jobs)},
-				{"ml", templates.MLJobsList(ml, health, counts, "")},
+				{"downloads", templates.JobsList(snapshot.jobs)},
+				{"summary", templates.JobsSummary(snapshot.jobs)},
+				{"ml", templates.MLJobsList(snapshot.ml, snapshot.health, "", sweepOn, snapshot.parkedCounts)},
 			} {
 				var buf bytes.Buffer
-				if err := fragment.component.Render(ctx, &buf); err != nil {
+				if err := fragment.component.Render(renderCtx, &buf); err != nil {
 					return err
 				}
-				html := buf.String()
-				if html != last[fragment.key] {
-					if err := sse.PatchElements(html); err != nil {
-						return err
-					}
-					last[fragment.key] = html
+				if err := patchIfChanged(last, fragment.key, buf.String(), func(html string) error {
+					return sse.PatchElements(html)
+				}); err != nil {
+					return err
 				}
 			}
-			b, _ := json.Marshal(map[string]any{"jobsLastSync": time.Now().UnixMilli(), "jobsHeartbeat": time.Now().UnixMilli()})
+			now := time.Now().UnixMilli()
+			b, _ := json.Marshal(map[string]any{"jobsLastSync": now, "jobsHeartbeat": now, "mlPaused": mlPaused})
 			return sse.PatchSignals(b)
 		}
-		if err := refresh(); err != nil {
+		if c.QueryParam("live") != "1" {
+			snapshot, err := snapshots.Read(c.Request().Context())
+			if err != nil {
+				return err
+			}
+			return render(snapshot)
+		}
+		sub, unsubscribe, err := snapshots.Subscribe(c.Request().Context())
+		if err != nil {
 			return err
 		}
-		if c.QueryParam("live") != "1" {
-			return nil
-		}
-		heartbeat := time.NewTicker(15 * time.Second)
+		defer unsubscribe()
+		heartbeat := time.NewTicker(jobStreamHeartbeat)
 		defer heartbeat.Stop()
+		initial := true
 		for {
 			select {
 			case <-c.Request().Context().Done():
 				return nil
-			case <-wake:
-				if err := refresh(); err != nil {
+			case result := <-sub:
+				if result.err != nil {
+					return result.err
+				}
+				if err := render(result.snapshot); err != nil {
 					return err
 				}
+				initial = false
 			case <-heartbeat.C:
-				// Transport liveness only: no database queries or job refresh.
+				if initial || c.Request().Context().Err() != nil {
+					continue
+				}
 				b, _ := json.Marshal(map[string]any{"jobsHeartbeat": time.Now().UnixMilli()})
 				if err := sse.PatchSignals(b); err != nil {
-					return nil
+					return errJobStreamClosed
 				}
 			}
 		}
 	}
+}
+
+func gpuMemoryUsedMB(ctx context.Context) (int, bool) {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probe, "nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return 0, false
+	}
+	for _, field := range strings.Fields(string(out)) {
+		n, convErr := strconv.Atoi(strings.Trim(field, ","))
+		if convErr == nil {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 func jobActionResponse(c echo.Context, payload map[string]any, notice string) error {

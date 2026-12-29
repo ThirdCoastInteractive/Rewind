@@ -26,3 +26,9 @@ Topic pages may attach a creator or channel. Harvested context-window topic bind
 On a topic page, Rewind can list playable context windows bound to that topic across channels. Use those timestamps to *find* a moment. Do not copy chapter bounds onto a clip; prefer a nested short or a Cut/Stitch range you actually reviewed.
 
 Agents should call `list_topic_windows` (see [MCP](mcp.md)) rather than treating wiki timestamps as cuts.
+
+## Special pages
+
+`/wiki/special` is the directory. Each report is `/wiki/special/{name}`.
+
+Reports are generated from pages, links, and revisions: empty and short pages, dead-ends, orphans, wanted targets, recent changes, and vault counts. There are no redirect or protection pages.

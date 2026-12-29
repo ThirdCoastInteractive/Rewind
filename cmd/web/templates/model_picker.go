@@ -10,8 +10,10 @@ import (
 	"thirdcoast.systems/rewind/internal/modelruntime"
 )
 
+type inventoryRow = modelruntime.InventoryRow
+
 func modelAction(m inventoryRow, action string) string {
-	return fmt.Sprintf("@post('/api/models/action?runtime=%s&model=%s&action=%s')", strings.ToLower(m.Runtime), url.QueryEscape(m.Name), action)
+	return fmt.Sprintf("@post('/api/models/action?runtime=%s&model=%s&action=%s')", m.RuntimeID, url.QueryEscape(m.Name), action)
 }
 
 func modelAssignment(m inventoryRow, key string) string {
@@ -42,6 +44,12 @@ func modelMemoryHint(raw []byte, m inventoryRow) string {
 	}
 	_ = json.Unmarshal(raw, &in)
 	if m.Runtime != "Ollama" {
+		if m.Runtime == "Audio events" {
+			return "Runs locally on CPU. Test verifies the installed YAMNet weights."
+		}
+		if m.Runtime == "Vision" {
+			return "Runs on the local vision service."
+		}
 		return "Device is selected in the runtime settings above. CPU is available with a compatible runtime image; Test verifies weight loading on the selected device."
 	}
 	for _, running := range in.Running.Models {
@@ -81,7 +89,7 @@ func modelAssignments(raw []byte, name string) string {
 	var in struct{ Assignments map[string]any }
 	_ = json.Unmarshal(raw, &in)
 	var labels []string
-	for _, item := range []struct{ key, label string }{{"agent.model", "Assistant"}, {"ml.context_model", "Context"}, {"whisper.model", "Transcription"}, {"vision.clip_model", "Visual search"}, {"textcls.sentiment_model", "Sentiment"}, {"textcls.toxicity_model", "Toxicity"}, {"diarize.model", "Diarization"}} {
+	for _, item := range []struct{ key, label string }{{"agent.model", "Assistant"}, {"ml.context_model", "Context"}, {"whisper.model", "Transcription"}, {"vision.clip_model", "Visual search"}, {"textcls.sentiment_model", "Sentiment"}, {"textcls.toxicity_model", "Toxicity"}, {"diarize.model", "Diarization"}, {"audio_events.model", "Audio events"}, {"clip_judgment.model", "Clip judgments"}} {
 		if fmt.Sprint(in.Assignments[item.key]) == name {
 			labels = append(labels, item.label)
 		}

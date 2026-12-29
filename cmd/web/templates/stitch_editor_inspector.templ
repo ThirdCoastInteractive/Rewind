@@ -1,0 +1,183 @@
+package templates
+
+import (
+	"fmt"
+	"strconv"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchEditorInspector renders fields for one selected document item. Its
+// forms submit scalar values; the handler converts them into typed operations.
+templ StitchEditorInspector(projectID string, revision int64, snapshot stitch.Snapshot, selectedID string, readOnly bool) {
+	<div id="stitch-inspector-content" class="stitch-inspector-content" data-inspector-content>
+		if selectedID == "" {
+			<p class="stitch-muted">Click a clip.</p>
+		} else {
+			@StitchInspectorSelected(projectID, revision, snapshot.Document, selectedID, readOnly)
+		}
+	</div>
+}
+
+templ StitchInspectorSelected(projectID string, revision int64, document stitch.Document, selectedID string, readOnly bool) {
+	{{ ordered := stitch.OrderedSegments(document) }}
+	for index, segment := range ordered {
+		if segment.ID == selectedID {
+			if !readOnly && index > 0 {
+				{{ prev := ordered[index-1] }}
+				{{ overlap := prev.StartUS + prev.DurationUS - segment.StartUS }}
+				if overlap <= 0 {
+					{{ overlap = min(int64(250_000), prev.DurationUS, segment.DurationUS) }}
+				}
+				@stitchCutTransition(projectID, revision, segment, overlap)
+			}
+			@StitchInspectorSegment(projectID, revision, segment, readOnly)
+		}
+	}
+	for _, caption := range document.Captions {
+		if caption.ID == selectedID {
+			@StitchInspectorCaption(projectID, revision, caption, readOnly)
+		}
+	}
+	for _, overlay := range document.Overlays {
+		if overlay.ID == selectedID {
+			@StitchInspectorOverlay(projectID, revision, overlay, readOnly)
+		}
+	}
+	if !hasInspectorItem(document, selectedID) {
+		<p class="stitch-muted">The selected item is no longer in this project.</p>
+	}
+}
+
+func hasInspectorItem(document stitch.Document, selectedID string) bool {
+	for _, segment := range document.Segments {
+		if segment.ID == selectedID {
+			return true
+		}
+	}
+	for _, caption := range document.Captions {
+		if caption.ID == selectedID {
+			return true
+		}
+	}
+	for _, overlay := range document.Overlays {
+		if overlay.ID == selectedID {
+			return true
+		}
+	}
+	return false
+}
+
+templ StitchInspectorSegment(projectID string, revision int64, segment stitch.Segment, readOnly bool) {
+	<section class="stitch-inspector-section">
+		<h3>{ segment.Type } · { segment.ID }</h3>
+		if !readOnly {
+			<form id={ "inspector-trim-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-trim-"+segment.ID) }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="trim_segment"/><input type="hidden" name="target_id" value={ segment.ID }/>
+				<label>Start offset (seconds)<input name="start_seconds" type="number" min="0" step="0.000001" value="0"/></label>
+				<label>End offset (seconds)<input name="end_seconds" type="number" min="0" step="0.000001" value={ fmt.Sprintf("%.6f", float64(segment.DurationUS)/1e6) }/></label>
+				<button type="submit">Apply trim</button>
+			</form>
+			<form id={ "inspector-split-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-split-"+segment.ID) }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="split_segment"/><input type="hidden" name="target_id" value={ segment.ID }/><label>Split at (seconds)<input name="split_seconds" type="number" min="0.001" step="0.001" value={ fmt.Sprintf("%.3f", float64(segment.DurationUS)/2e6) }/></label><button type="submit">Split segment</button>
+			</form>
+			if segment.Type != "title" && segment.Type != "gap" {
+				<form id={ "inspector-sound-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-sound-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="set_audio_range"/><input type="hidden" name="target_id" value={ segment.ID }/>
+					<label>Sound in (source seconds)<input name="start_seconds" type="number" min="0" step="0.001" value={ fmt.Sprintf("%.3f", float64(segment.SoundInUS())/1e6) }/></label>
+					<label>Sound out (source seconds)<input name="end_seconds" type="number" min="0" step="0.001" value={ fmt.Sprintf("%.3f", float64(segment.SoundOutUS())/1e6) }/></label>
+					<button type="submit">Set sound range</button>
+				</form>
+				<form id={ "inspector-lock-sound-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-lock-sound-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="lock_audio"/><input type="hidden" name="target_id" value={ segment.ID }/><button type="submit">Lock sound to picture</button>
+				</form>
+				<form id={ "inspector-j-cut-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-j-cut-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="split_edit_j"/><input type="hidden" name="target_id" value={ segment.ID }/><label>J-cut (seconds)<input name="split_seconds" type="number" min="0" step="0.001" value="0.250"/></label><button type="submit">J-cut</button>
+				</form>
+				<form id={ "inspector-l-cut-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-l-cut-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="split_edit_l"/><input type="hidden" name="target_id" value={ segment.ID }/><label>L-cut (seconds)<input name="split_seconds" type="number" min="0" step="0.001" value="0.250"/></label><button type="submit">L-cut</button>
+				</form>
+				<form id={ "inspector-slip-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-slip-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="slip_segment"/><input type="hidden" name="target_id" value={ segment.ID }/><label>Slip (seconds)<input name="split_seconds" type="number" step="0.001" value="0"/></label><button type="submit">Slip</button>
+				</form>
+				<form id={ "inspector-roll-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-roll-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="roll_edit"/><input type="hidden" name="target_id" value={ segment.ID }/><label>Roll (seconds)<input name="split_seconds" type="number" step="0.001" value="0"/></label><button type="submit">Roll</button>
+				</form>
+				<form id={ "inspector-slide-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-slide-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="slide_segment"/><input type="hidden" name="target_id" value={ segment.ID }/><label>Slide (seconds)<input name="split_seconds" type="number" step="0.001" value="0"/></label><button type="submit">Slide</button>
+				</form>
+			}
+			<form id={ "inspector-bleep-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-bleep-"+segment.ID) }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="upsert_censor_mark"/>
+				<label>Bleep from (seconds)<input name="start_seconds" type="number" min="0" step="0.001" value={ fmt.Sprintf("%.3f", float64(segment.StartUS)/1e6) }/></label>
+				<label>Bleep to (seconds)<input name="end_seconds" type="number" min="0" step="0.001" value={ fmt.Sprintf("%.3f", float64(segment.StartUS+segment.DurationUS)/1e6) }/></label>
+				<label>Label<input name="text" type="text" maxlength="80" value="bleep"/></label>
+				<button type="submit">Bleep range</button>
+			</form>
+			<form id={ "inspector-unbleep-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-unbleep-"+segment.ID) }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="delete_censor_mark"/><label>Remove bleep id<input name="target_id" type="text"/></label><button type="submit">Remove bleep</button>
+			</form>
+			if segment.Type == "title" {
+				<form id={ "inspector-title-" + segment.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-title-"+segment.ID) }>
+					<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="update_segment"/><input type="hidden" name="target_id" value={ segment.ID }/><label>Title<textarea name="text">{ segment.Text }</textarea></label><button type="submit">Save title</button>
+				</form>
+			}
+			@StitchInspectorLayout(projectID, revision, segment, inspectorLayout(segment))
+		}
+	</section>
+}
+
+templ StitchInspectorLayout(projectID string, revision int64, segment stitch.Segment, layout stitch.TeaserLayout) {
+	<form id={ "inspector-layout-" + segment.ID } data-on:input__debounce.300ms={ editorFormAction(projectID, "inspector-layout-"+segment.ID) } data-on:submit__prevent={ editorFormAction(projectID, "inspector-layout-"+segment.ID) }>
+		<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="set_segment_layout"/><input type="hidden" name="target_id" value={ segment.ID }/>
+		<label>Layout mode<select name="layout_mode"><option value="two_speakers" selected?={ layout.Mode == "two_speakers" }>Two speakers</option><option value="screen_hosts" selected?={ layout.Mode == "screen_hosts" }>Screen with hosts</option><option value="single_speaker" selected?={ layout.Mode == "single_speaker" }>Single camera</option><option value="picture_in_picture" selected?={ layout.Mode == "picture_in_picture" }>Picture in picture</option><option value="preserve_scene" selected?={ layout.Mode == "preserve_scene" }>Preserve scene</option></select></label>
+		<label>Split<select name="layout_split"><option value="50/50" selected?={ layout.Split == "50/50" }>50 / 50</option><option value="60/40" selected?={ layout.Split == "60/40" }>60 / 40</option><option value="cam_top_pip" selected?={ layout.Split == "cam_top_pip" }>Camera with picture in picture</option></select></label>
+		for index, crop := range layout.Crops {
+			if index < 2 || layout.Mode == stitch.TeaserLayoutScreenHosts {
+				<fieldset>
+					<legend>{ "Pane " + strconv.Itoa(index+1) + " crop" }</legend>
+					<label>X<input name={ fmt.Sprintf("crop%d_x", index) } type="number" min="0" max="1" step="0.01" value={ fmt.Sprintf("%g", crop.X) }/></label><label>Y<input name={ fmt.Sprintf("crop%d_y", index) } type="number" min="0" max="1" step="0.01" value={ fmt.Sprintf("%g", crop.Y) }/></label>
+					<label>Width<input name={ fmt.Sprintf("crop%d_width", index) } type="number" min="0.01" max="1" step="0.01" value={ fmt.Sprintf("%g", crop.Width) }/></label><label>Height<input name={ fmt.Sprintf("crop%d_height", index) } type="number" min="0.01" max="1" step="0.01" value={ fmt.Sprintf("%g", crop.Height) }/></label>
+				</fieldset>
+			}
+		}
+		<button type="submit">Save layout</button>
+	</form>
+}
+
+func inspectorLayout(segment stitch.Segment) stitch.TeaserLayout {
+	layout := stitch.TeaserLayout{Mode: "two_speakers", Split: "50/50", Fit: "cover", Crops: []stitch.TeaserCrop{{X: 0, Y: 0, Width: 1, Height: 1}, {X: 0, Y: 0, Width: 1, Height: 1}}}
+	if segment.Layout != nil {
+		layout = *segment.Layout
+		layout.Crops = append([]stitch.TeaserCrop(nil), layout.Crops...)
+	}
+	minimumCrops := 2
+	if layout.Mode == stitch.TeaserLayoutScreenHosts {
+		minimumCrops = 3
+	}
+	for len(layout.Crops) < minimumCrops {
+		layout.Crops = append(layout.Crops, stitch.TeaserCrop{X: 0, Y: 0, Width: 1, Height: 1})
+	}
+	return layout
+}
+
+templ StitchInspectorCaption(projectID string, revision int64, caption stitch.Caption, readOnly bool) {
+	<section class="stitch-inspector-section">
+		<h3>Caption · { caption.ID }</h3>
+		if !readOnly {
+			<form id={ "inspector-caption-" + caption.ID } data-on:input__debounce.300ms={ editorFormAction(projectID, "inspector-caption-"+caption.ID) } data-on:submit__prevent={ editorFormAction(projectID, "inspector-caption-"+caption.ID) }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="update_caption"/><input type="hidden" name="target_id" value={ caption.ID }/>
+				<label>Text<textarea name="text">{ caption.Text }</textarea></label><button type="submit">Save caption</button>
+			</form>
+		}
+	</section>
+}
+
+templ StitchInspectorOverlay(projectID string, revision int64, overlay stitch.Overlay, readOnly bool) {
+	<section class="stitch-inspector-section">
+		<h3>{ overlay.Kind } · { overlay.ID }</h3>
+		<p>{ overlay.Text }</p>
+		if !readOnly {
+			<form id={ "inspector-delete-overlay-" + overlay.ID } data-on:submit__prevent={ editorFormAction(projectID, "inspector-delete-overlay-"+overlay.ID) }><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="delete_overlay"/><input type="hidden" name="target_id" value={ overlay.ID }/><button type="submit">Remove layer</button></form>
+		}
+	</section>
+}

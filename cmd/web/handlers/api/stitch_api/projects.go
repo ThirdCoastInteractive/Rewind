@@ -43,8 +43,9 @@ func HandleCreateProject(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 			slog.Error("failed to create stitch project", "error", err)
 			return c.String(500, "failed to create project")
 		}
+		stitch.NoteProjectChange(ctx, dbc, projectID, true)
 
-		return c.Redirect(302, "/stitch/"+projectID.String())
+		return common.StudioActionRedirect(c, 302, "/stitch/"+projectID.String())
 	}
 }
 

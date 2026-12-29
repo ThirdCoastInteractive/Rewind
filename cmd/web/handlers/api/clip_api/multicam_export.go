@@ -15,6 +15,8 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/pkg/audiobeds"
+	"thirdcoast.systems/rewind/pkg/censor"
 )
 
 // HandleMulticamExport serves POST /clips/:clipId/multicam-export.
@@ -40,9 +42,10 @@ func HandleMulticamExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 		}
 
 		var req struct {
-			Format     string `json:"format"`
-			Quality    string `json:"quality"`
-			Resolution int    `json:"resolution"` // target long-edge: 1080, 1440, 1920, etc.
+			Format     string          `json:"format"`
+			Quality    string          `json:"quality"`
+			Resolution int             `json:"resolution"` // target long-edge: 1080, 1440, 1920, etc.
+			Censor     *censor.Options `json:"censor"`
 		}
 		if c.Request().ContentLength > 0 {
 			_ = json.NewDecoder(c.Request().Body).Decode(&req)
@@ -62,13 +65,22 @@ func HandleMulticamExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 		if quality != "high" && quality != "max" {
 			return sseError("Invalid quality (high or max)")
 		}
-
 		ctx := c.Request().Context()
+		censorOpt := censor.Resolve(nil, censor.FromRuntime(ctx))
+		if err := censorOpt.Valid(); err != nil {
+			return sseError(err.Error())
+		}
+		if censorOpt.Enabled && censorOpt.Mode == "clip" && audiobeds.File(censorOpt.Clip) == "" {
+			return sseError("censor sound is missing")
+		}
 		q := dbc.Queries(ctx)
 
 		clip, err := q.GetClip(ctx, clipUUID)
 		if err != nil {
 			return sseError("Clip not found")
+		}
+		if err := requireClipRead(c, sm, q, clip, userUUID); err != nil {
+			return err
 		}
 
 		if len(clip.ShotList) == 0 {
@@ -103,7 +115,9 @@ func HandleMulticamExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 			title = "Multicam export"
 		}
 
-		jobID, err := q.CreateStitchJob(ctx, &db.CreateStitchJobParams{
+		// The queued row and its immutable censor options must become visible
+		// together: the encoder also polls without waiting for a notification.
+		jobID, err := queueMulticamJob(ctx, dbc, &db.CreateStitchJobParams{
 			CreatedBy:     userUUID,
 			Title:         title,
 			Format:        format,
@@ -111,13 +125,11 @@ func HandleMulticamExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 			Segments:      segmentsJSON,
 			GlobalFilters: []byte("[]"),
 			ProjectID:     pgtype.UUID{},
-		})
+		}, censorOpt)
 		if err != nil {
 			slog.Error("failed to create multicam stitch job", "error", err)
 			return sseError("Failed to queue export")
 		}
-
-		_, _ = dbc.Exec(ctx, "SELECT pg_notify('stitch_jobs', $1)", jobID.String())
 
 		if err := sse.PatchElementTempl(components.ExportStatus("multicam-export-status", "Queued...", "queued", "")); err != nil {
 			return err

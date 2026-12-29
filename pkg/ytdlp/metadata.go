@@ -41,7 +41,7 @@ func (c *Client) WriteComments(ctx context.Context, url string, destDir string, 
 		return fmt.Errorf("ytdlp: destDir is required")
 	}
 
-	tmpl := filepath.Join(destDir, "%(extractor)s_%(id)s.%(ext)s")
+	tmpl := spoolOutputTemplate(destDir, false)
 
 	args := []string{
 		"--skip-download",
@@ -73,7 +73,7 @@ func (c *Client) WriteThumbnail(ctx context.Context, url string, destDir string,
 		return fmt.Errorf("ytdlp: destDir is required")
 	}
 
-	tmpl := filepath.Join(destDir, "%(extractor)s_%(id)s.%(ext)s")
+	tmpl := spoolOutputTemplate(destDir, false)
 
 	args := []string{
 		"--skip-download",
@@ -101,13 +101,15 @@ func (c *Client) WriteSubtitles(ctx context.Context, url string, destDir string,
 		return fmt.Errorf("ytdlp: destDir is required")
 	}
 
-	tmpl := filepath.Join(destDir, "%(extractor)s_%(id)s.%(ext)s")
+	tmpl := spoolOutputTemplate(destDir, false)
 
 	args := []string{
 		"--skip-download",
 		"--write-subs",
 		"--write-auto-subs",
-		"--sub-lang", "en",
+		// Same English match as Download: yt-dlp anchors this as ^en.*$, which
+		// picks up Rumble's en-auto tracks. Plain "en" does not.
+		"--sub-lang", "en.*",
 		"--sub-format", "vtt",
 		"-o", tmpl,
 	}

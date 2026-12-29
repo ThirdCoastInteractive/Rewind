@@ -2,6 +2,7 @@ package osint
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -54,64 +55,78 @@ func Organic(harvested, campaign, sockOverlapFree int64) int64 {
 	return n
 }
 
-// LoadChannelEngagement aggregates harvested comments for an uploader and/or
-// channel row. Views are summed only on videos that have harvested comments.
+// LoadChannelEngagement reads the rollup stored by refresh_channel_engagement.
+// Comment ingest and OSINT maintenance keep that row current; the page does
+// not scan video_comments.
 func LoadChannelEngagement(ctx context.Context, q rowQuerier, uploader string, channelID pgtype.UUID) (ChannelEngagement, error) {
 	var e ChannelEngagement
 	if q == nil || (uploader == "" && !channelID.Valid) {
 		return e, nil
 	}
-	err := q.QueryRow(ctx, `
-WITH vids AS (
-  SELECT v.id, COALESCE(v.view_count, 0)::bigint AS view_count,
-         COALESCE(v.comment_count, 0)::bigint AS platform_comments
-  FROM videos v
-  WHERE ($1::text <> '' AND v.uploader = $1)
-     OR ($2::uuid IS NOT NULL AND v.channel_row_id = $2)
-),
-flagged AS (
-  SELECT DISTINCT commenter_id
-  FROM osint_flags
-  WHERE dismissed_at IS NULL
-    AND kind = 'sock_suggest'
-    AND commenter_id IS NOT NULL
-),
-scored AS (
-  SELECT
-    vc.commenter_id,
-    (cm.comment_id IS NOT NULL) AS in_campaign,
-    (f.commenter_id IS NOT NULL) AS sock_suspect
-  FROM vids
-  JOIN video_comments vc ON vc.video_id = vids.id
-  LEFT JOIN campaign_members cm ON cm.comment_id = vc.id
-  LEFT JOIN flagged f ON f.commenter_id = vc.commenter_id
-)
-SELECT
-  (SELECT COUNT(*) FROM vids),
-  (SELECT COUNT(*) FROM vids v WHERE EXISTS (SELECT 1 FROM video_comments c WHERE c.video_id = v.id)),
-  (SELECT COALESCE(SUM(view_count), 0) FROM vids v WHERE EXISTS (SELECT 1 FROM video_comments c WHERE c.video_id = v.id)),
-  (SELECT COALESCE(SUM(platform_comments), 0) FROM vids),
-  COUNT(*)::bigint,
-  COUNT(*) FILTER (WHERE in_campaign)::bigint,
-  COUNT(*) FILTER (WHERE sock_suspect)::bigint,
-  COUNT(*) FILTER (WHERE NOT in_campaign AND NOT sock_suspect)::bigint,
-  COUNT(DISTINCT commenter_id) FILTER (WHERE commenter_id IS NOT NULL)::bigint,
-  COUNT(DISTINCT commenter_id) FILTER (WHERE commenter_id IS NOT NULL AND NOT in_campaign AND NOT sock_suspect)::bigint,
-  COUNT(DISTINCT commenter_id) FILTER (WHERE commenter_id IS NOT NULL AND sock_suspect)::bigint
-FROM scored
-`, uploader, channelID).Scan(
-		&e.Videos,
-		&e.VideosCommented,
-		&e.ViewsCommented,
-		&e.PlatformComments,
-		&e.HarvestedComments,
-		&e.CampaignComments,
-		&e.SockComments,
-		&e.OrganicComments,
-		&e.UniqueCommenters,
-		&e.UniqueOrganic,
-		&e.SockCommenters,
-	)
+	if uploader == "" {
+		err := func() error {
+			v, err := sqlcQueries(q).EngagementLoadChannelEngagementArgs(ctx, channelID)
+			if err != nil {
+				return err
+			}
+			if err = sqlcAssign(&uploader, v); err != nil {
+				return err
+			}
+			return nil
+		}()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return e, nil
+		}
+		if err != nil {
+			return e, err
+		}
+	}
+	err := func() error {
+		v, err := sqlcQueries(q).EngagementLoadChannelEngagement2Args(ctx, uploader)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&e.Videos, v.Videos); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.VideosCommented, v.VideosCommented); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.ViewsCommented, v.ViewsCommented); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.PlatformComments, v.PlatformComments); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.HarvestedComments, v.HarvestedComments); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.CampaignComments, v.CampaignComments); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.SockComments, v.SockComments); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.OrganicComments, v.OrganicComments); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.UniqueCommenters, v.UniqueCommenters); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.UniqueOrganic, v.UniqueOrganic); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&e.SockCommenters, v.SockCommenters); err != nil {
+			return err
+		}
+		return nil
+	}()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return e, nil
+	}
 	if err != nil {
 		return ChannelEngagement{}, err
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/ingest"
 	"thirdcoast.systems/rewind/internal/videoid"
 	"thirdcoast.systems/rewind/pkg/ytdlp"
 )
@@ -97,6 +98,9 @@ func processMetadataCatalogJob(ctx context.Context, q *db.Queries, client *ytdlp
 
 func processMetadataJob(ctx context.Context, q *db.Queries, client *ytdlp.Client, job *db.DownloadJob, destDir string) error {
 	jobID := uuidString(job.ID)
+	if !metadataRefreshableSource(job.URL) {
+		return skipUnfetchableMetadata(ctx, q, job)
+	}
 	slog.Info("Fetching metadata only", "job_id", jobID, "url", job.URL)
 
 	infoPath := filepath.Join(destDir, "metadata.info.json")
@@ -126,9 +130,30 @@ func processMetadataJob(ctx context.Context, q *db.Queries, client *ytdlp.Client
 		}
 	}
 
-	if err := q.MarkDownloadJobSucceeded(ctx, &db.MarkDownloadJobSucceededParams{ID: job.ID, SpoolDir: &destDir, InfoJsonPath: &infoPath}); err != nil {
+	if err := markDownloadSucceeded(ctx, q, &db.MarkDownloadJobSucceededParams{ID: job.ID, SpoolDir: &destDir, InfoJsonPath: &infoPath}); err != nil {
 		return err
 	}
-	_, err := q.EnqueueIngestJob(ctx, job.ID)
+	_, err := ingest.EnqueueForDownload(ctx, q, job)
 	return err
+}
+
+// skipUnfetchableMetadata refuses yt-dlp for upload:// and stream:// sources.
+// A local file has no remote caption page. Marking the video unavailable stops
+// the subtitle sweep from inserting another metadata job for the same src.
+func skipUnfetchableMetadata(ctx context.Context, q *db.Queries, job *db.DownloadJob) error {
+	slog.Info("skipping metadata fetch for non-http source", "job_id", uuidString(job.ID), "url", job.URL)
+	video, err := q.SelectVideoBySrc(ctx, &db.SelectVideoBySrcParams{
+		Src:      job.URL,
+		TenantID: db.OSSTenant(),
+	})
+	if err == nil && video != nil {
+		if setErr := q.SetVideoSubtitleState(ctx, &db.SetVideoSubtitleStateParams{
+			ID:            video.ID,
+			SubtitleState: "unavailable",
+			LastError:     "local file has no remote captions",
+		}); setErr != nil {
+			slog.Warn("failed to mark local subtitles unavailable", "job_id", uuidString(job.ID), "error", setErr)
+		}
+	}
+	return fmt.Errorf("metadata is only fetched for http(s) sources")
 }

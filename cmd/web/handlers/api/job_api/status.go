@@ -1,6 +1,8 @@
 package job_api
 
 import (
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -11,9 +13,13 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/db"
 )
+
 // HandleStatus serves GET /jobs/:id/status, streaming real-time job progress updates via SSE.
 func HandleStatus(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+			return err
+		}
 		jobUUID, err := common.RequireUUIDParam(c, "id")
 		if err != nil {
 			return err
@@ -32,7 +38,7 @@ func HandleStatus(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		timeout := time.NewTimer(2 * time.Hour)
 		defer timeout.Stop()
 
-		var lastStatus db.JobStatus
+		var lastKey string
 
 		for {
 			select {
@@ -47,24 +53,40 @@ func HandleStatus(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 					return nil
 				}
 			case <-ticker.C:
-				job, err := dbc.Queries(ctx).GetDownloadJobByID(ctx, jobUUID)
+				job, stages, videoAvailable, err := dbc.Queries(ctx).GetDownloadJobDetail(ctx, jobUUID)
 				if err != nil {
 					slog.Error("failed to fetch job for SSE", "error", err, "job_id", jobUUID)
 					return err
 				}
 
-				if job.Status != lastStatus {
-					lastStatus = job.Status
-					if err := sse.PatchElementTempl(templates.JobDetailCard(job)); err != nil {
+				stageKey, _ := json.Marshal(stages)
+				key := fmt.Sprintf("%s:%t:%t:%s", job.Status, job.FinishPartial, videoAvailable, stageKey)
+				if key != lastKey {
+					lastKey = key
+					if err := sse.PatchElementTempl(templates.JobDetailCard(job, stages, videoAvailable)); err != nil {
 						slog.Error("failed to send SSE patch", "error", err, "job_id", jobUUID)
-						return err
-					}
-					if job.Status == db.JobStatusSucceeded || job.Status == db.JobStatusFailed {
-						slog.Info("Job finished, closing SSE connection", "job_id", jobUUID, "status", job.Status)
 						return nil
 					}
+				}
+				if downloadDetailFinished(job, stages) {
+					return nil
 				}
 			}
 		}
 	}
+}
+
+func downloadDetailFinished(job *db.DownloadJob, stages []*db.ListDownloadJobStagesRow) bool {
+	switch job.Status {
+	case db.JobStatusSucceeded, db.JobStatusFailed, db.JobStatusCancelled:
+	default:
+		return false
+	}
+	for _, stage := range stages {
+		switch stage.Status {
+		case db.JobStatusQueued, db.JobStatusProcessing:
+			return false
+		}
+	}
+	return true
 }

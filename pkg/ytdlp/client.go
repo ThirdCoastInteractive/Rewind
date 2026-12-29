@@ -14,7 +14,9 @@ import (
 	"os/exec"
 	"strings"
 
-	"thirdcoast.systems/rewind/pkg/useragent"
+	"go.opentelemetry.io/otel/attribute"
+
+	"thirdcoast.systems/rewind/internal/observability"
 )
 
 // streamWriter wraps an io.Writer and calls a callback for each line.
@@ -74,13 +76,22 @@ type ExecError struct {
 	Cause    error
 }
 
-// Error returns a summary including the exit code and command line.
+// Error returns a summary including the exit code, command line, and a short
+// stderr tail. Catalog retries store this string, so the tail has to be here.
 func (e *ExecError) Error() string {
 	cmdline := strings.TrimSpace(e.Cmd + " " + strings.Join(e.Args, " "))
+	msg := fmt.Sprintf("ytdlp: command failed: %s", cmdline)
 	if e.ExitCode != 0 {
-		return fmt.Sprintf("ytdlp: command failed (exit %d): %s", e.ExitCode, cmdline)
+		msg = fmt.Sprintf("ytdlp: command failed (exit %d): %s", e.ExitCode, cmdline)
 	}
-	return fmt.Sprintf("ytdlp: command failed: %s", cmdline)
+	stderr := strings.Join(strings.Fields(e.Stderr), " ")
+	if stderr == "" {
+		return msg
+	}
+	if len(stderr) > 400 {
+		stderr = stderr[:400]
+	}
+	return msg + ": " + stderr
 }
 
 // Unwrap returns the underlying process error for errors.Is/As chains.
@@ -115,15 +126,31 @@ type Client struct {
 	// bestvideo+bestaudio merge (which fails on EVENT playlists).
 	Live bool
 
+	// KickDVRTail binds a linked replay to its existing capture checkpoint.
+	// Ingest remuxes the completed TS directly onto the archive volume.
+	KickDVRTail bool
+
+	// SegmentCacheDir scopes persistent HLS segments for the current user. It is
+	// passed only to media Download invocations.
+	SegmentCacheDir string
+
+	// LocalRangesPath names an optional per-user local-ranges descriptor. It is
+	// passed only to media Download invocations.
+	LocalRangesPath string
+
 	// LastPID is the process ID of the most recently executed command.
 	// Only populated after exec() is called.
 	LastPID int
+
+	// PIDCallback runs immediately after a command starts with its process ID.
+	PIDCallback func(int)
 
 	// LogCallback is called for each line of stdout/stderr output.
 	// If nil, output is buffered in memory.
 	LogCallback func(stream string, line string)
 
-	execFn func(ctx context.Context, name string, args ...string) (stdout []byte, stderr []byte, err error)
+	execFn    func(ctx context.Context, name string, args ...string) (stdout []byte, stderr []byte, err error)
+	execEnvFn func(ctx context.Context, name string, env, args []string) (stdout []byte, stderr []byte, err error)
 }
 
 // New returns a Client that looks up yt-dlp on PATH.
@@ -132,6 +159,13 @@ func New() *Client {
 }
 
 func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stderr []byte, err error) {
+	return c.execWithEnv(ctx, nil, args...)
+}
+
+func (c *Client) execWithEnv(ctx context.Context, extraEnv []string, args ...string) (stdout []byte, stderr []byte, err error) {
+	ctx, end := observability.Start(ctx, "yt-dlp", attribute.String("ytdlp.op", ytdlpOp(args)))
+	defer func() { end(err) }()
+
 	name := c.Path
 	if strings.TrimSpace(name) == "" {
 		name = "yt-dlp"
@@ -148,11 +182,12 @@ func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stder
 		fullArgs = append(fullArgs, "--newline")
 	}
 
-	// Impersonate a real Chrome browser: --impersonate matches Chrome's TLS/HTTP2
-	// fingerprint (via curl_cffi, bundled in the yt-dlp_linux binary), and the
-	// User-Agent header keeps yt-dlp consistent with the rest of the app. Together
-	// they get past bot walls that a UA header alone won't.
-	fullArgs = append(fullArgs, "--impersonate", "chrome", "--user-agent", useragent.Get(ctx))
+	// --impersonate chrome picks the newest curl-cffi Chrome profile and sends
+	// its TLS fingerprint, HTTP/2 settings, client hints, and User-Agent as one
+	// browser. Do not also pass --user-agent. That flag replaces only the
+	// header, so a Chrome 152 Windows agent on the Chrome 150 macOS profile is
+	// a split browser. downloads.user_agent still applies to Rewind's own HTTP.
+	fullArgs = append(fullArgs, "--impersonate", "chrome")
 
 	// Create temporary cookies file if content is provided
 	var cookiesFile string
@@ -168,6 +203,12 @@ func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stder
 
 	fullArgs = append(fullArgs, args...)
 
+	if c.execEnvFn != nil {
+		if cookiesFile != "" {
+			defer os.Remove(cookiesFile)
+		}
+		return c.execEnvFn(ctx, name, append([]string(nil), extraEnv...), append([]string(nil), fullArgs...))
+	}
 	if c.execFn != nil {
 		if cookiesFile != "" {
 			defer os.Remove(cookiesFile)
@@ -177,6 +218,8 @@ func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stder
 
 	slog.Info("ytdlp: Executing command", "cmd", name, "args", fullArgs)
 	cmd := exec.CommandContext(ctx, name, fullArgs...)
+	processTreeDone := configureCommandProcessTree(cmd)
+	cmd.Env = ytdlpCommandEnv(extraEnv)
 	var outBuf, errBuf bytes.Buffer
 
 	// If LogCallback is set, stream output line-by-line
@@ -190,6 +233,7 @@ func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stder
 
 	err = cmd.Start()
 	if err != nil {
+		_ = processTreeDone()
 		if cookiesFile != "" {
 			_ = os.Remove(cookiesFile)
 		}
@@ -198,8 +242,14 @@ func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stder
 
 	// Store the PID
 	c.LastPID = cmd.Process.Pid
+	if c.PIDCallback != nil {
+		c.PIDCallback(c.LastPID)
+	}
 
 	err = cmd.Wait()
+	if treeErr := processTreeDone(); treeErr != nil {
+		err = errors.Join(err, treeErr)
+	}
 
 	// If a cookies file was used, read it back and keep it if it changed.
 	if cookiesFile != "" {
@@ -217,6 +267,50 @@ func (c *Client) exec(ctx context.Context, args ...string) (stdout []byte, stder
 	}
 
 	return outBuf.Bytes(), errBuf.Bytes(), err
+}
+
+// ytdlpOp is a short label for the command. It never includes the URL or cookies.
+func ytdlpOp(args []string) string {
+	skip := false
+	for _, arg := range args {
+		switch arg {
+		case "--version":
+			return "version"
+		case "--dump-single-json", "--dump-json", "-J":
+			return "info"
+		case "--flat-playlist":
+			return "playlist"
+		case "--skip-download":
+			skip = true
+		}
+	}
+	if !skip {
+		return "download"
+	}
+	for _, arg := range args {
+		switch arg {
+		case "--write-comments":
+			return "comments"
+		case "--write-subs", "--write-auto-subs", "--write-sub":
+			return "subtitles"
+		case "--write-thumbnail":
+			return "thumbnail"
+		}
+	}
+	return "metadata"
+}
+
+func ytdlpCommandEnv(extra []string) []string {
+	const cacheEnv = "REWIND_SEGMENT_CACHE="
+	const localRangesEnv = "REWIND_LOCAL_RANGES="
+	env := os.Environ()
+	filtered := env[:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, cacheEnv) && !strings.HasPrefix(entry, localRangesEnv) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return append(filtered, extra...)
 }
 
 // Version returns `yt-dlp --version`.
@@ -278,7 +372,7 @@ func (c *Client) GetInfo(ctx context.Context, url string, extraArgs ...string) (
 		return nil, fmt.Errorf("ytdlp: url is required")
 	}
 
-	args := []string{"--dump-single-json", "--skip-download"}
+	args := []string{"--dump-single-json", "--skip-download", "--no-write-comments"}
 	args = append(args, extraArgs...)
 	args = append(args, url)
 

@@ -1,0 +1,16 @@
+package templates
+
+import "thirdcoast.systems/rewind/internal/db"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+templ ClipInspectorShared(clip *db.Clip) {
+	<div data-cut-clip-form class="space-y-3 text-sm">
+		<h3>{ clip.Title }</h3>
+		<p>{ clip.Description }</p>
+		<p>Shared clip · View only. Copy to Mine before editing.</p>
+		<form id={ "copy-inspector-" + clip.ID.String() } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Studio-Action':'true'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/clips/" + clip.ID.String() + "/copy") }>
+			<button type="submit" class="btn-primary btn-sm">Copy to Mine</button>
+			@components.ActionError()
+		</form>
+	</div>
+}

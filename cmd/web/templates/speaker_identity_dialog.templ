@@ -1,0 +1,101 @@
+package templates
+
+import "fmt"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+// SpeakerIdentityDialog is the watch-page shell for assigning one transcript speaker.
+// The body is filled when a speaker name is clicked.
+templ SpeakerIdentityDialog(videoID string) {
+	<dialog id="speaker-identity-dialog" class="ui-dialog w-full" aria-labelledby="speaker-identity-dialog-title" data-signals="{speakerIdentityKey:'', speakerIdentityTicket:'', speakerIdentityTicketEcho:'', identityNewPerson:'', identitySpeaker:'', identityDisplayName:'', identityPersonID:'', identityPersonColor:'', identityWikiTree:'', identityWikiSlug:'', identityWikiSelection:'|', identityWikiQuery:'', identitySourceFingerprint:'', identityTurnHash:'', identityDirty:false, identityDetailsOpen:true, speakerIdentityError:'', voiceEligibility:'', voiceEligibilityDirty:false, voiceProfileError:'', voiceProfileNotice:''}">
+		<header class="ui-dialog-header flex items-center justify-between gap-2">
+			<h2 id="speaker-identity-dialog-title">Speaker</h2>
+			<button type="button" class="ghost-btn-sm" data-on:click="document.getElementById('speaker-identity-dialog').close()">Close</button>
+		</header>
+		<div class="ui-dialog-body">
+			<p class="text-xs text-muted" data-show="$speakerIdentityTicketEcho !== $speakerIdentityTicket">Loading speaker…</p>
+			<div id="speaker-identity-dialog-body"></div>
+			<input type="hidden" data-bind="speakerIdentityKey" data-speaker-identity-key/>
+			<input type="hidden" data-bind="speakerIdentityTicket" data-speaker-identity-ticket/>
+			<button type="button" hidden id="speaker-identity-load" data-on:click={ speakerIdentityDialogLoad(videoID) }>Load speaker</button>
+		</div>
+	</dialog>
+}
+
+// SpeakerIdentityDialogBody is the person-association form for one speaker.
+templ SpeakerIdentityDialogBody(view AudioAnalysisView) {
+	<div id="speaker-identity-dialog-body" class="space-y-2" data-show="$speakerIdentityTicketEcho === $speakerIdentityTicket">
+		<p class="text-xs text-red-200" role="alert" data-show="$speakerIdentityError != ''" data-text="$speakerIdentityError"></p>
+		if view.CanEdit && view.IdentitySpeaker != "" && view.SourceFingerprint != "" {
+			<p class="text-xs text-muted">Rename { view.speakerLabel(view.IdentitySpeaker) }</p>
+			<label class="flex flex-col gap-1 text-xs text-muted">
+				<span>Display name</span>
+				<input class="w-full border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="identityDisplayName" data-on:input="$identityDirty = true" maxlength="120" placeholder={ view.speakerLabel(view.IdentitySpeaker) }/>
+			</label>
+			<label class="flex flex-col gap-1 text-xs text-muted">
+				<span>Person</span>
+				<select class="border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="identityPersonID" data-on:change={ speakerIdentityDialogPersonChange(view.VideoID) }>
+					<option value="">No person link</option>
+					for _, option := range view.PersonOptions {
+						<option value={ option.ID } selected?={ option.ID == view.IdentityPersonID } data-wiki-tree={ option.WikiTree } data-wiki-slug={ option.WikiSlug } data-color={ option.Color }>{ personOptionLabel(option.Name, option.ID) }</option>
+					}
+				</select>
+			</label>
+			<label class="flex flex-col gap-1 text-xs text-muted">
+				<span>New person</span>
+				<input class="w-full border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="identityNewPerson" maxlength="80" placeholder="Name" autocomplete="off" data-on:keydown={ speakerIdentityDialogCreateKey(view.VideoID) }/>
+			</label>
+			<button type="button" class="btn-primary btn-sm" data-attr:disabled="$identityNewPerson.trim() === ''" data-indicator:person-creating data-on:click={ speakerIdentityDialogCreate(view.VideoID) }>Create and assign</button>
+			<div class="flex flex-wrap items-center gap-2">
+				<button type="button" class="btn-primary btn-sm" data-indicator:identity-saving data-on:click={ speakerIdentityDialogSave(view.VideoID) }>Save</button>
+				<button type="button" class="ghost-btn-sm" data-on:click="document.getElementById('speaker-identity-dialog').close()">Discard</button>
+				<button type="button" class="ghost-btn-sm" data-on:click="$identityDetailsOpen = !$identityDetailsOpen" data-attr:aria-expanded="$identityDetailsOpen ? 'true' : 'false'">More identity options</button>
+			</div>
+			<div class="grid gap-2 sm:grid-cols-2" data-show="$identityDetailsOpen">
+				<div data-show="$identityPersonID !== ''">
+					@components.PersonColorPicker(view.PersonColorSwatches, "identityPersonColor", "$identityDirty = true")
+				</div>
+				<label class="flex flex-col gap-1 text-xs text-muted">
+					<span>Find wiki page</span>
+					@components.SearchField("speaker-identity-wiki-search", "Find wiki page", "Search wiki pages", "", templ.Attributes{"data-bind": "identityWikiQuery", "data-on:input__debounce.250ms": speakerIdentityDialogWikiSearch(view.VideoID)})
+				</label>
+				<label class="flex flex-col gap-1 text-xs text-muted">
+					<span>Wiki page</span>
+					@SpeakerIdentityDialogWikiOptions(view.WikiOptions, view.IdentityWikiTree, view.IdentityWikiSlug)
+				</label>
+			</div>
+			@speakerVoiceControls(view)
+			<input type="hidden" data-bind="identityWikiTree"/>
+			<input type="hidden" data-bind="identityWikiSlug"/>
+		}
+	</div>
+}
+
+templ speakerVoiceControls(view AudioAnalysisView) {
+	<div class="border-t border-white/10 pt-2" data-show="$identityDetailsOpen">
+		if profile, hasProfile := view.VoiceProfiles[view.IdentitySpeaker]; hasProfile {
+			<p class="text-xs text-muted">Voice reference: { audioEligibilityLabel(profile.Eligibility) } · { fmt.Sprintf("%d usable, %d awaiting usable speech", profile.ReferenceCount, profile.PendingReferences) } · { fmt.Sprintf("%.0f seconds", profile.SpeechSeconds) }</p>
+			if profile.PersonID != "" && profile.PersonID == view.IdentityPersonID {
+				if profile.Enabled {
+					<button type="button" class="ghost-btn-sm mt-1" data-attr:disabled="$identityDirty" data-on:click={ audioVoiceProfileToggle(view.VideoID, false) }>Disable voice matching</button>
+				} else {
+					<button type="button" class="ghost-btn-sm mt-1" data-attr:disabled="$identityDirty" data-on:click={ audioVoiceProfileToggle(view.VideoID, true) }>Enable voice matching</button>
+				}
+			}
+		}
+		<p class="mt-2 text-xs text-muted">Saving an eligible person queues a voice reference after 30 seconds of solo speech. Manual references need at least 12 seconds of clean speech.</p>
+		<label class="mt-2 flex flex-col gap-1 text-xs text-muted">
+			<span>Voice matching on save</span>
+			<select class="w-fit border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="voiceEligibility" data-on:change="$voiceEligibilityDirty = true">
+				<option value="">Use existing voice eligibility</option>
+				<option value="skip">Do not enroll on this save</option>
+				<option value="public_figure">Public figure</option>
+				<option value="consented">Has consented</option>
+			</select>
+		</label>
+		if view.CanEnrollVoiceProfile {
+			<button type="button" class="ghost-btn-sm mt-2" data-attr:disabled="$identityDirty || $voiceEligibility === '' || $voiceEligibility === 'skip'" data-indicator:voice-enrolling data-on:click={ audioVoiceEnroll(view.VideoID) }>{ audioVoiceEnrollLabel(view.IdentityHasVoiceProfile) }</button>
+		} else {
+			<p class="mt-2 text-xs text-muted">Save a manual person link for this speaker before adding a voice reference.</p>
+		}
+	</div>
+}

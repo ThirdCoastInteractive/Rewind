@@ -17,7 +17,7 @@ var keybindingActions = []templates.KeybindingAction{
 	{ID: "seek_forward", Label: "Seek Forward 10s", DefaultKey: "F19"},
 	{ID: "prev_frame", Label: "Previous Frame", DefaultKey: "F20"},
 	{ID: "next_frame", Label: "Next Frame", DefaultKey: "F21"},
-	{ID: "create_marker", Label: "Create Marker", DefaultKey: "F22"},
+	{ID: "create_marker", Label: "Flag Moment", DefaultKey: "F22"},
 }
 
 // keybindingSignals represents the DataStar signals for keybinding updates.

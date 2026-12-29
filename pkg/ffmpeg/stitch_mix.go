@@ -2,34 +2,6 @@ package ffmpeg
 
 import "fmt"
 
-// StitchLoudnorm is the single-pass fallback when a first-pass measure fails.
-var StitchLoudnorm = LoudnormFilter(DefaultLoudnessI, nil)
-
-// MatchLoudnessEnabled reports whether a stitch should loudness-match clips.
-// Missing or empty global filters default to ON — quiet sources next to
-// loud ones is the usual clipper failure, not an opt-in feature.
-func MatchLoudnessEnabled(specs []FilterSpec) bool {
-	for _, s := range specs {
-		if s.Type != "match_loudness" {
-			continue
-		}
-		if s.Params == nil {
-			return true
-		}
-		switch v := s.Params["enabled"].(type) {
-		case bool:
-			return v
-		case string:
-			return v != "false" && v != "0" && v != ""
-		case float64:
-			return v != 0
-		default:
-			return true
-		}
-	}
-	return true
-}
-
 // StripControlFilters drops stitch UI flags that are not ffmpeg filters.
 func StripControlFilters(specs []FilterSpec) []FilterSpec {
 	out := make([]FilterSpec, 0, len(specs))
@@ -64,10 +36,9 @@ func LookFilterSpecs(look string) []FilterSpec {
 	}
 }
 
-// AppendStitchMix adds look, loudness match, and trim gain onto compiled
-// per-segment filter lists. Loudnorm runs before user gain so a clipper can
-// still nudge a matched clip.
-func AppendStitchMix(video, audio []string, look string, gainDb float64, match bool, existing []FilterSpec) (v, a []string) {
+// AppendStitchMix adds look and trim gain onto compiled per-segment filters.
+// Export loudness normalization is applied once to the completed mix.
+func AppendStitchMix(video, audio []string, look string, gainDb float64) (v, a []string) {
 	v, a = video, audio
 	if specs := LookFilterSpecs(look); len(specs) > 0 {
 		if lv, la, err := CompileFilterStrings(specs, nil); err == nil {
@@ -75,16 +46,7 @@ func AppendStitchMix(video, audio []string, look string, gainDb float64, match b
 			a = append(a, la...)
 		}
 	}
-	hasNorm := false
-	for _, f := range existing {
-		if f.Type == "normalize" {
-			hasNorm = true
-			break
-		}
-	}
-	if match && !hasNorm {
-		a = append(a, LoudnormFilter(DefaultLoudnessI, nil))
-	}
+	a = RemoveLoudnormFilters(a)
 	if gainDb != 0 {
 		a = append(a, fmt.Sprintf("volume=%.3fdB", gainDb))
 	}

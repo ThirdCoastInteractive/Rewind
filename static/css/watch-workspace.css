@@ -1,0 +1,133 @@
+/* Task organization preserves each editor's own controls and geometry. */
+.watch-task-workspace { margin-top:2rem; }
+.watch-task-workspace .recording-tools { margin:0; padding-top:0; border-top:0; }
+.watch-task-workspace [role="tabpanel"] { min-width:0; }
+.watch-title h1 { overflow-wrap:anywhere; letter-spacing:-.025em; }
+.watch-page .font-mono,.cut-task-panel .font-mono { font-family:var(--rw-font-sans); }
+.cut-task-sidebar { border:1px solid var(--rw-line); border-radius:var(--rw-radius); background:var(--rw-surface); }
+.cut-task-tabs { flex-shrink:0; gap:1rem; padding:0 .75rem; margin-bottom:0; }
+.cut-task-panel { min-width:0; padding:.75rem; }
+.cut-optional > summary { list-style:none; cursor:pointer; }
+.cut-optional > summary::-webkit-details-marker { display:none; }
+.cut-optional > summary::before { content:"▸ "; color:var(--rw-muted); }
+.cut-optional[open] > summary::before { content:"▾ "; }
+.cut-tool-heading { color:var(--rw-ink); font-size:.875rem; font-weight:600; padding:.75rem 0 .5rem; }
+.cut-tool-heading:not(:first-child) { margin-top:1.25rem; border-top:1px solid var(--rw-line); }
+.cut-task-panel :is(input,select,textarea) { border-width:1px; border-radius:var(--rw-radius); }
+.cut-task-panel p { line-height:1.5; }
+[data-cut-transport-time],[data-cut-range],[data-timecode],.watch-page code,.watch-page pre,[data-cut-page] code,[data-cut-page] pre { font-family:var(--rw-font-mono); font-variant-numeric:tabular-nums; }
+@media(max-width:767px) { .watch-task-workspace { margin-top:1.5rem; } .cut-task-sidebar { min-height:16rem; } }
+[data-cut-page] [data-cut-clip-start-ts], [data-cut-page] [data-cut-clip-end-ts], [data-cut-page] [data-cut-context-list] time { font-family:var(--rw-font-mono); }
+#video-audio-analysis :is([role="status"],[role="alert"]) { color:var(--rw-ink); }
+
+/* Keep clip actions available while the timeline or inspector scrolls. */
+[data-cut-page] .cut-actions,
+[data-cut-page] .cut-source,
+[data-cut-page] .cut-action-group,
+[data-cut-page] .cut-range-tools,
+[data-cut-page] .cut-tool-group {
+  display:flex;
+  align-items:center;
+  gap:.5rem;
+  min-width:0;
+}
+[data-cut-page] .cut-actions {
+  flex:none;
+  flex-wrap:wrap;
+  padding:.25rem .25rem .65rem;
+  border-bottom:1px solid var(--rw-line);
+}
+[data-cut-page] .cut-source { flex:1 1 14rem; font-size:.8125rem; color:var(--rw-muted); }
+[data-cut-page] .cut-source a:hover { color:var(--rw-ink); text-decoration:underline; }
+[data-cut-page] .cut-source h1 {
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-size:.9375rem;
+  font-weight:600;
+  color:var(--rw-ink);
+}
+[data-cut-page] .cut-action-group { margin-inline-start:auto; flex-wrap:wrap; justify-content:flex-end; }
+[data-cut-page] .cut-autosave,
+[data-cut-page] .cut-meters-toggle {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:.45rem;
+  font-size:.8125rem;
+  min-height:2.25rem;
+  padding:0 .5rem;
+  color:var(--rw-ink);
+}
+[data-cut-page] .cut-autosave::before {
+  content:"";
+  width:1.85rem;
+  height:1.125rem;
+  background:radial-gradient(circle at .5rem center,var(--rw-canvas) .34rem,transparent .36rem) var(--rw-muted);
+  border-radius:1rem;
+}
+[data-cut-page] .cut-autosave[aria-checked="true"]::before {
+  background:radial-gradient(circle at 1.3rem center,var(--rw-canvas) .34rem,transparent .36rem) var(--rw-accent);
+}
+[data-cut-page] .cut-picture { background:#000; }
+[data-cut-page] .cut-task-tabs { position:sticky; top:0; z-index:4; background:var(--rw-surface); }
+[data-cut-page] .cut-range-tools { flex:none; flex-wrap:wrap; row-gap:.375rem; }
+[data-cut-page] .cut-tool-group,
+[data-cut-page] .cut-censor-summary {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:.6rem;
+  padding:.5rem 0;
+  font-size:.8125rem;
+}
+[data-cut-page] .cut-match-form,
+[data-cut-page] .cut-sound-form {
+  display:grid;
+  gap:.625rem;
+  min-width:0;
+  margin-top:1rem;
+  padding:.875rem 0;
+  border-top:1px solid var(--rw-line);
+}
+[data-cut-page] .cut-match-form [role="status"] { margin-top:.5rem; }
+[data-cut-page] .cut-sound-form input { width:100%; min-width:0; font-size:.8rem; }
+[data-cut-page] .cut-sound-form button { justify-self:start; }
+.watch-layout-tools summary { cursor:pointer; }
+.watch-layout-tools summary::-webkit-details-marker { display:none; }
+.watch-layout-actions { display:flex; flex-wrap:wrap; gap:.5rem; max-width:min(28rem,85vw); }
+[data-cut-page] .cut-tool-group { gap:0; }
+[data-cut-page] .cut-tool-group button {
+  min-height:2.125rem;
+  min-width:2rem;
+  padding:.3rem .5rem;
+  border:0;
+  border-radius:0;
+  color:var(--rw-ink);
+  font-size:.8125rem;
+  white-space:nowrap;
+}
+[data-cut-page] .cut-tool-group button:hover,
+[data-cut-page] .cut-meters-toggle:hover { background:var(--rw-raised); }
+[data-cut-page] .cut-tool-group button[aria-pressed="true"],
+[data-cut-page] .cut-meters-toggle[aria-expanded="true"],
+[data-cut-page] [data-cut-transport-loop][aria-pressed="true"] { background:var(--rw-ink); color:var(--rw-canvas); }
+[data-cut-page] .cut-range-edge button:nth-child(2) { border-inline:1px solid var(--rw-line); font-weight:600; }
+[data-cut-page] [data-cut-play-selection] { border-inline-start:1px solid var(--rw-line); }
+[data-cut-page] .cut-range-edge button i { font-size:.7rem; }
+[data-cut-page] .cut-tool-group [data-cut-snap-status] { padding-inline:0 .4rem; }
+[data-cut-page] .cut-tool-group .snap-mod { color:var(--rw-muted); text-transform:none; }
+[data-cut-page] .cut-range-readout { color:var(--rw-muted); font-size:.75rem; line-height:1.5; }
+[data-cut-page] .cut-range-readout:empty { display:none; }
+[data-cut-page] button:focus-visible { outline:2px solid var(--rw-accent); outline-offset:-2px; }
+@media(max-width:767px) {
+  [data-cut-page] .cut-picture { min-height:0; flex:none; width:100%; }
+  [data-cut-page] .cut-action-group { gap:.2rem; }
+  [data-cut-page] .cut-range-tools { justify-content:center; }
+  [data-cut-page] .cut-tool-group button { min-height:2.5rem; }
+  [data-cut-page] .cut-task-sidebar { overflow:visible; }
+}
+@media(max-width:390px) {
+  [data-cut-page] .cut-tool-group button { padding-inline:.3rem; }
+  [data-cut-page] .cut-tool-group [data-cut-mod] { display:none; }
+}

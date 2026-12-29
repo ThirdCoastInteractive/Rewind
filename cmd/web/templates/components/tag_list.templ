@@ -80,7 +80,7 @@ templ TagFilterBar(tags []TagFilterItem) {
 					type="button"
 					class="px-2 py-0.5 text-xs font-mono border-2 border-white/20 bg-white/5 text-white/70 hover:border-white/40 ring-white"
 					data-class={ fmt.Sprintf("{'ring-2': $tagIds.includes('%s')}", t.ID) }
-					data-on:click={ fmt.Sprintf("$tagIds = $tagIds.includes('%s') ? $tagIds.filter(x => x !== '%s') : [...$tagIds, '%s']; $page = 1; @get('/api/videos/index')", t.ID, t.ID, t.ID) }
+					data-on:click={ fmt.Sprintf("$tagIds = $tagIds.includes('%s') ? $tagIds.filter(x => x !== '%s') : [...$tagIds, '%s']; $page = 1; window.refreshVideoIndex()", t.ID, t.ID, t.ID) }
 				>
 					{ t.Name }
 					<span class="text-white/30 ml-1">{ fmt.Sprintf("%d", t.Count) }</span>

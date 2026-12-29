@@ -1,0 +1,88 @@
+package templates
+
+import (
+	"fmt"
+
+	"thirdcoast.systems/rewind/pkg/utils/format"
+)
+
+// AnalyzerMirrorsView is the channel-analyzer duplicate transcript list.
+// An empty Clusters slice renders one line and nothing else.
+type AnalyzerMirrorsView struct {
+	Clusters []AnalyzerMirrorCluster
+}
+
+// AnalyzerMirrorCluster is one near-duplicate group.
+type AnalyzerMirrorCluster struct {
+	Members []AnalyzerMirrorMember
+}
+
+// AnalyzerMirrorMember is one copy. Offset is nil when alignment was not measured;
+// the template must not show a mapped time in that case.
+type AnalyzerMirrorMember struct {
+	Title       string
+	VideoID     string
+	ChannelName string
+	Canonical   bool
+	Offset      *float64
+	Media       string
+	Src         string
+}
+
+func mirrorTitle(m AnalyzerMirrorMember) string {
+	if title := format.PlainTitle(m.Title); title != "" {
+		return title
+	}
+	return "Untitled"
+}
+
+// mirrorHasFile reports a local media file. "metadata" is catalog-only.
+func mirrorHasFile(media string) bool {
+	return media != "" && media != "metadata"
+}
+
+func mirrorPlayHref(m AnalyzerMirrorMember) string {
+	if mirrorHasFile(m.Media) && m.VideoID != "" {
+		return "/videos/" + m.VideoID
+	}
+	if m.Src != "" {
+		return m.Src
+	}
+	if m.VideoID != "" {
+		return "/videos/" + m.VideoID
+	}
+	return ""
+}
+
+templ AnalyzerMirrors(v AnalyzerMirrorsView) {
+	if len(v.Clusters) == 0 {
+		<p class="font-sans text-sm text-white/50">No duplicate transcripts yet.</p>
+	} else {
+		<div class="border-2 border-white/10 divide-y-2 divide-white/10">
+			for _, cluster := range v.Clusters {
+				<section class="p-3">
+					<ul class="space-y-1">
+						for _, member := range cluster.Members {
+							<li class="font-sans text-sm flex flex-wrap items-baseline gap-x-2 gap-y-1">
+								if href := mirrorPlayHref(member); href != "" {
+									<a href={ templ.SafeURL(href) } class="text-white hover:underline">{ mirrorTitle(member) }</a>
+								} else {
+									<span>{ mirrorTitle(member) }</span>
+								}
+								if member.ChannelName != "" {
+									<span class="text-xs text-white/50">{ member.ChannelName }</span>
+								}
+								if member.Canonical {
+									<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-white/40 text-white/80">Canonical</span>
+								}
+								if member.Offset != nil {
+									<span class="text-xs text-white/50">{ fmt.Sprintf("offset %+.3fs", *member.Offset) }</span>
+								}
+							</li>
+						}
+					</ul>
+				</section>
+			}
+		</div>
+	}
+}

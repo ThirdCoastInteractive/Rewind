@@ -1,0 +1,232 @@
+package templates
+
+// TimelinePage renders the people directory and topic list.
+templ TimelinePage(username string, index TimelineIndex) {
+	@Layout("Timeline", username) {
+		@Container("wide") {
+			<div class="bg-canvas text-ink">
+				@TimelineNotice(index.Notice)
+				<header class="mb-4">
+					<h1 class="text-xl">Timeline</h1>
+					<p class="text-sm text-muted">People and storylines across the archive.</p>
+				</header>
+				<form method="get" action="/timeline" class="flex flex-wrap items-end gap-2 mb-4">
+					<label class="rw-field text-sm">Search <input name="q" value={ index.Query }/></label>
+					<label class="rw-field text-sm">
+						Topic status
+						<select name="status">
+							<option value="" selected?={ index.Status == "" }>Any</option>
+							<option value="active" selected?={ index.Status == "active" }>Active</option>
+							<option value="dormant" selected?={ index.Status == "dormant" }>Dormant</option>
+							<option value="resolved" selected?={ index.Status == "resolved" }>Resolved</option>
+						</select>
+					</label>
+					<button class="rw-button" type="submit">Search</button>
+				</form>
+				<div class="grid gap-4 lg:grid-cols-2">
+					<section class="rw-panel rounded-none border border-line bg-surface p-3" aria-label="People">
+						<h2 class="text-sm mb-2">People</h2>
+						if len(index.People) == 0 {
+							<p class="text-sm text-muted">No people yet.</p>
+						}
+						<ul class="grid gap-2">
+							for _, person := range index.People {
+								<li class="border border-line p-2">
+									if person.Image != "" {
+										<img class="w-12 h-12 object-cover mb-1" src={ person.Image } alt=""/>
+									}
+									<a class="text-sm underline" href={ templ.SafeURL("/timeline/people/" + person.ID) }>{ person.Name }</a>
+									if person.Aliases != "" {
+										<p class="text-xs text-muted">{ person.Aliases }</p>
+									}
+									if person.Count != "" || person.LastSeen != "" {
+										<p class="text-xs text-muted">{ person.Count }{ person.LastSeen }</p>
+									}
+								</li>
+							}
+						</ul>
+					</section>
+					<section class="rw-panel rounded-none border border-line bg-surface p-3" aria-label="Topics">
+						<h2 class="text-sm mb-2">Topics</h2>
+						if len(index.Topics) == 0 {
+							<p class="text-sm text-muted">No topics yet.</p>
+						}
+						<ul class="grid gap-2">
+							for _, topic := range index.Topics {
+								<li class="border border-line p-2">
+									<a class="text-sm underline" href={ templ.SafeURL("/timeline/topics/" + topic.ID) }>{ topic.Title }</a>
+									if topic.Status != "" {
+										<p class="text-xs"><span class="rw-badge">{ topic.Status }</span></p>
+									}
+									if topic.Summary != "" {
+										<p class="text-sm">{ topic.Summary }</p>
+									}
+									if topic.Count != "" || topic.Last != "" {
+										<p class="text-xs text-muted">{ topic.Count }{ topic.Last }</p>
+									}
+								</li>
+							}
+						</ul>
+					</section>
+				</div>
+			</div>
+		}
+	}
+}
+
+// TimelineView renders one person or topic across weeks.
+templ TimelineView(username string, screen TimelineScreen) {
+	@Layout("Timeline", username) {
+		@Container("wide") {
+			<div class="bg-canvas text-ink">
+				@TimelineNotice(screen.Notice)
+				<header class="flex flex-wrap items-end justify-between gap-3 mb-4">
+					<div>
+						<h1 class="text-xl">{ screen.Title }</h1>
+						if screen.Summary != "" {
+							<p class="text-sm text-muted">{ screen.Summary }</p>
+						}
+					</div>
+					<a class="rw-button" href="/timeline">Directory</a>
+				</header>
+				<form method="get" action={ templ.SafeURL(screen.Base) } class="flex flex-wrap items-end gap-2 mb-4">
+					<label class="rw-field text-sm">From <input type="date" name="from" value={ screen.From }/></label>
+					<label class="rw-field text-sm">To <input type="date" name="to" value={ screen.To }/></label>
+					<label class="rw-field text-sm">Show <input name="show" value={ screen.Show }/></label>
+					if screen.Kind == "topic" {
+						<label class="rw-field text-sm">Person <input name="person" value={ screen.Person }/></label>
+					} else {
+						<label class="rw-field text-sm">Topic <input name="topic" value={ screen.Topic }/></label>
+					}
+					<button class="rw-button" type="submit">Filter</button>
+				</form>
+				if len(screen.Lanes) == 0 {
+					<p class="text-sm text-muted mb-4">No moments in this range.</p>
+				} else {
+					<div class="overflow-x-auto mb-4" aria-label="Timeline lanes">
+						<div class="flex gap-2 mb-2">
+							<div class="w-32 shrink-0"></div>
+							for _, week := range screen.Weeks {
+								<div class="w-32 shrink-0 text-xs text-muted">{ week }</div>
+							}
+						</div>
+						for _, lane := range screen.Lanes {
+							<div class="flex gap-2 mb-2">
+								<div class="w-32 shrink-0 text-sm">{ lane.Show }</div>
+								for _, cell := range lane.Cells {
+									<div class="w-32 shrink-0 border border-line bg-canvas p-1">
+										for _, moment := range cell {
+											@timelineChip(moment)
+										}
+									</div>
+								}
+							</div>
+						}
+					</div>
+				}
+				if len(screen.Related) > 0 || len(screen.People) > 0 || len(screen.Topics) > 0 {
+					<section class="mb-4" aria-label="Related">
+						if len(screen.Related) > 0 {
+							<h2 class="text-sm mb-2">Related topics</h2>
+							<ul class="flex flex-wrap gap-2 mb-2">
+								for _, link := range screen.Related {
+									<li><a class="rw-button" href={ templ.SafeURL(link.Href) }>{ link.Label }</a></li>
+								}
+							</ul>
+						}
+						if len(screen.People) > 0 {
+							<h2 class="text-sm mb-2">People</h2>
+							<ul class="flex flex-wrap gap-2 mb-2">
+								for _, person := range screen.People {
+									<li><a class="rw-button" href={ templ.SafeURL("/timeline/people/" + person.ID) }>{ person.Name }</a></li>
+								}
+							</ul>
+						}
+						if len(screen.Topics) > 0 {
+							<h2 class="text-sm mb-2">Topics</h2>
+							<ul class="flex flex-wrap gap-2">
+								for _, topic := range screen.Topics {
+									<li><a class="rw-button" href={ templ.SafeURL("/timeline/topics/" + topic.ID) }>{ topic.Title }</a></li>
+								}
+							</ul>
+						}
+					</section>
+				}
+				<section class="rw-panel rounded-none border border-line bg-surface p-3 mb-4" aria-label="Create review project">
+					<h2 class="text-sm mb-2">Create a project from moments</h2>
+					<p class="text-xs text-muted mb-2">Select moments below or leave them unchecked to use Auto-pick. The project stays in review.</p>
+					if len(screen.Moments) == 0 {
+						<p class="text-sm text-muted">No moments in this range.</p>
+					} else {
+						<ul class="grid gap-2 mb-3">
+							for _, moment := range screen.Moments {
+								<li class="border border-line p-2">
+									<label class="flex flex-wrap items-center gap-2 text-sm">
+										<input type="checkbox" name="moment_id" value={ moment.ID } form="timeline-stitch"/>
+										<span>{ moment.When } · { moment.Show } · { moment.Title }</span>
+									</label>
+									if moment.Excerpt != "" {
+										<p class="text-xs text-muted">{ moment.Excerpt }</p>
+									}
+									<label class="rw-field text-xs">Order <input type="number" min="1" name={ "order_" + moment.ID } value={ moment.OrderText() } form="timeline-stitch"/></label>
+								</li>
+							}
+						</ul>
+					}
+					if len(screen.Cards) > 0 {
+						<section class="mb-3" aria-label="Context cards">
+							<h3 class="text-xs mb-1">Context cards</h3>
+							<ul class="grid gap-1">
+								for _, card := range screen.Cards {
+									<li class="text-sm">{ card }</li>
+								}
+							</ul>
+						</section>
+					}
+					<form id="timeline-stitch" method="post" action="/timeline/stitch" class="grid gap-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#timeline-stitch', retry:'never'})">
+						<input type="hidden" name="kind" value={ screen.Kind }/>
+						<input type="hidden" name="subject_id" value={ screen.SubjectID }/>
+						<input type="hidden" name="from" value={ screen.From }/>
+						<input type="hidden" name="to" value={ screen.To }/>
+						<input type="hidden" name="show" value={ screen.Show }/>
+						<input type="hidden" name="person" value={ screen.Person }/>
+						<input type="hidden" name="topic" value={ screen.Topic }/>
+						if screen.Kind == "topic" {
+							<input type="hidden" name="topic_id" value={ screen.SubjectID }/>
+						} else {
+							<input type="hidden" name="person_id" value={ screen.SubjectID }/>
+						}
+						<label class="rw-field text-sm">Title <input name="title" required/></label>
+						<label class="rw-field text-sm">Auto-pick <input type="number" min="0" name="auto_pick" value="0"/></label>
+						<label class="rw-field text-sm">Target minutes <input type="number" min="0" step="1" name="target_minutes" value="8"/></label>
+						<label class="text-sm"><input type="checkbox" name="context_cards" value="true" checked/> Context cards between moments</label>
+						<button class="rw-button" type="submit">Create review project</button>
+					</form>
+				</section>
+				if screen.Kind == "topic" {
+					<section class="rw-panel rounded-none border border-line bg-surface p-3" aria-label="Distill">
+						<h2 class="text-sm mb-2">Distill to wiki</h2>
+						<p class="text-xs text-muted mb-2">Writes a draft. Nothing is published.</p>
+						<form id="timeline-distill" method="post" action={ templ.SafeURL("/timeline/topics/" + screen.SubjectID + "/distill") } data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#timeline-distill', retry:'never'})">
+							<input type="hidden" name="mode" value="draft"/>
+							<button class="rw-button" type="submit">Distill draft</button>
+						</form>
+					</section>
+				}
+			</div>
+		}
+	}
+}
+
+// TimelineNotice is the status line for timeline mutations.
+templ TimelineNotice(text string) {
+	if text != "" {
+		<p id="timeline-notice" role="status" class="rw-panel rounded-none border border-line bg-surface text-ink p-3 mb-4">{ text }</p>
+	} else {
+		<p id="timeline-notice" role="status" class="mb-4"></p>
+	}
+}
+
+templ timelineChip(moment TimelineMoment) {
+	<a class="block text-xs underline mb-1" href={ templ.SafeURL(moment.PlayURL) } title={ moment.Excerpt }>{ moment.When } { moment.Title }</a>
+}

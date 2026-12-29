@@ -9,7 +9,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/pkg/utils/commentfmt"
 )
+
+func sqlcQueries(q any) *db.Queries { return db.Adapt(q) }
+
+func sqlcAssign(dest any, src any) error { return db.Assign(dest, src) }
 
 const (
 	batchLimit           = 500
@@ -42,32 +49,39 @@ type scoredComment struct {
 }
 
 func (s store) fillMissingSimhashes(ctx context.Context) error {
-	rows, err := s.pool.Query(ctx, `
-SELECT vc.id, vc.text, cs.simhash
-FROM comment_scores cs
-JOIN video_comments vc ON vc.id = cs.comment_id
-WHERE cs.simhash IS NULL AND vc.text IS NOT NULL AND length(vc.text) > 0
-ORDER BY cs.scored_at DESC NULLS LAST
-LIMIT $1`, batchLimit)
+	rows, err := sqlcQueries(s.pool).DetectorsFillMissingSimhashesArgs(ctx, batchLimit)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
 	type item struct {
 		id   uuid.UUID
 		text string
 	}
 	var items []item
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var it item
 		var existing *int64
-		if err := rows.Scan(&it.id, &it.text, &existing); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&it.id, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&it.text, sqlcRow.Text); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&existing, sqlcRow.Simhash); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return err
 		}
 		items = append(items, it)
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return err
 	}
 	for _, it := range items {
@@ -83,38 +97,36 @@ func (s store) refreshCommenterStyles(ctx context.Context) error {
 	// Pick the commenters first (LIMIT), then at most styleTextCap texts each.
 	// The previous GROUP BY joined every comment onto every under-trained
 	// commenter (~1.1M × 2.6M) before applying LIMIT.
-	rows, err := s.pool.Query(ctx, `
-WITH need AS (
-  SELECT id, style_features, style_n
-  FROM commenters
-  WHERE style_n < $1
-  ORDER BY last_seen DESC NULLS LAST
-  LIMIT $2
-)
-SELECT n.id, n.style_features, n.style_n,
-       ARRAY(
-         SELECT vc.text
-         FROM video_comments vc
-         WHERE vc.commenter_id = n.id
-           AND vc.text IS NOT NULL
-           AND length(vc.text) > 0
-         ORDER BY vc.published_at DESC NULLS LAST
-         LIMIT $3
-       )
-FROM need n`, styleRefreshMaxN, batchLimit/5, styleTextCap)
+	rows, err := sqlcQueries(s.pool).DetectorsRefreshCommenterStylesArgs(ctx, styleRefreshMaxN, batchLimit/5, styleTextCap)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var (
 			id      uuid.UUID
 			featRaw []byte
 			styleN  int
 			texts   []string
 		)
-		if err := rows.Scan(&id, &featRaw, &styleN, &texts); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&featRaw, sqlcRow.StyleFeatures); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&styleN, sqlcRow.StyleN); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&texts, sqlcRow.Exists); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return err
 		}
 		if len(texts) == 0 {
@@ -134,23 +146,14 @@ FROM need n`, styleRefreshMaxN, batchLimit/5, styleTextCap)
 			return err
 		}
 	}
-	return rows.Err()
+	return err
 }
 
 func (s store) detectCopyPasteCampaigns(ctx context.Context) error {
-	rows, err := s.pool.Query(ctx, `
-SELECT vc.id, vc.video_id, vc.commenter_id, vc.text, vc.published_at, cs.simhash
-FROM comment_scores cs
-JOIN video_comments vc ON vc.id = cs.comment_id
-WHERE cs.simhash IS NOT NULL
-  AND vc.commenter_id IS NOT NULL
-  AND length(COALESCE(vc.text, '')) >= $1
-ORDER BY cs.scored_at DESC NULLS LAST
-LIMIT $2`, minCopyPasteLen, batchLimit)
+	rows, err := sqlcQueries(s.pool).DetectorsDetectCopyPasteCampaignsArgs(ctx, minCopyPasteLen, batchLimit)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
 	type row struct {
 		scoredComment
@@ -159,14 +162,37 @@ LIMIT $2`, minCopyPasteLen, batchLimit)
 	}
 	var items []row
 	byHash := map[uint64][]int{}
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var r row
 		var sh int64
-		if err := rows.Scan(&r.CommentID, &r.VideoID, &r.CommenterID, &r.Text, &r.PublishedAt, &sh); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&r.CommentID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&r.VideoID, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&r.CommenterID, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&r.Text, sqlcRow.Text); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&r.PublishedAt, sqlcRow.PublishedAt); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&sh, sqlcRow.Simhash); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return err
 		}
 		r.hash = uint64(sh)
-		r.norm = NormalizeText(r.Text)
+		r.norm = commentfmt.NormalizeEmotes(NormalizeText(r.Text))
 		if len(r.norm) < minCopyPasteLen {
 			continue
 		}
@@ -174,7 +200,7 @@ LIMIT $2`, minCopyPasteLen, batchLimit)
 		items = append(items, r)
 		byHash[r.hash] = append(byHash[r.hash], idx)
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -263,30 +289,21 @@ LIMIT $2`, minCopyPasteLen, batchLimit)
 }
 
 func (s store) detectRaids(ctx context.Context, raidRatio float64) error {
-	rows, err := s.pool.Query(ctx, `
-SELECT video_id
-FROM video_comments
-WHERE published_at > NOW() - $1::interval
-  AND commenter_id IS NOT NULL
-GROUP BY video_id
-ORDER BY max(published_at) DESC
-LIMIT $2`, raidLookbackInterval, raidVideoLimit)
+	rows, err := sqlcQueries(s.pool).DetectorsDetectRaidsArgs(ctx, raidLookbackInterval, raidVideoLimit)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	var videoIDs []uuid.UUID
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		if err := sqlcAssign(&id, sqlcRow); err != nil {
 			return err
 		}
 		videoIDs = append(videoIDs, id)
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return err
 	}
-	rows.Close()
 
 	for _, videoID := range videoIDs {
 		if err := s.detectRaidForVideo(ctx, videoID, raidRatio); err != nil {
@@ -297,16 +314,10 @@ LIMIT $2`, raidLookbackInterval, raidVideoLimit)
 }
 
 func (s store) detectRaidForVideo(ctx context.Context, videoID uuid.UUID, raidRatio float64) error {
-	rows, err := s.pool.Query(ctx, `
-SELECT vc.id, vc.published_at, vc.commenter_id, c.first_seen
-FROM video_comments vc
-JOIN commenters c ON c.id = vc.commenter_id
-WHERE vc.video_id = $1 AND vc.published_at IS NOT NULL AND vc.commenter_id IS NOT NULL
-ORDER BY vc.published_at`, videoID)
+	rows, err := sqlcQueries(s.pool).DetectorsDetectRaidForVideoArgs(ctx, videoID)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
 	var stamps []CommentStamp
 	type meta struct {
@@ -314,14 +325,31 @@ ORDER BY vc.published_at`, videoID)
 		commenterID uuid.UUID
 	}
 	metas := map[string]meta{}
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var (
 			cid   uuid.UUID
 			pub   time.Time
 			crID  uuid.UUID
 			first time.Time
 		)
-		if err := rows.Scan(&cid, &pub, &crID, &first); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&cid, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&pub, sqlcRow.PublishedAt); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&crID, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&first, sqlcRow.FirstSeen); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return err
 		}
 		id := cid.String()
@@ -333,7 +361,7 @@ ORDER BY vc.published_at`, videoID)
 		})
 		metas[id] = meta{commentID: cid, commenterID: crID}
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -510,16 +538,10 @@ LIMIT $3`, toxicityLookback, toxicityFlag, batchLimit/2, toxicityActiveLimit)
 }
 
 func (s store) detectSockSuggestions(ctx context.Context, styleMinN int) error {
-	rows, err := s.pool.Query(ctx, `
-SELECT id, style_features, style_n
-FROM commenters
-WHERE style_n >= $1 AND style_features <> '{}'::jsonb
-ORDER BY last_seen DESC NULLS LAST
-LIMIT $2`, styleMinN, sockCandidateLimit)
+	rows, err := sqlcQueries(s.pool).DetectorsDetectSockSuggestionsArgs(ctx, styleMinN, sockCandidateLimit)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
 	type cand struct {
 		id    uuid.UUID
@@ -527,14 +549,28 @@ LIMIT $2`, styleMinN, sockCandidateLimit)
 		style int
 	}
 	var cands []cand
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var (
 			id     uuid.UUID
 			raw    []byte
 			styleN int
 			feat   map[string]float64
 		)
-		if err := rows.Scan(&id, &raw, &styleN); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&raw, sqlcRow.StyleFeatures); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&styleN, sqlcRow.StyleN); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return err
 		}
 		if err := json.Unmarshal(raw, &feat); err != nil || len(feat) == 0 {
@@ -542,7 +578,7 @@ LIMIT $2`, styleMinN, sockCandidateLimit)
 		}
 		cands = append(cands, cand{id: id, feat: feat, style: styleN})
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -592,32 +628,28 @@ LIMIT $2`, styleMinN, sockCandidateLimit)
 }
 
 func (s store) maintainCommentedByEdges(ctx context.Context) error {
-	rows, err := s.pool.Query(ctx, `
-WITH sparse AS (
-  SELECT id FROM commenters WHERE channel_id IS NOT NULL
-  UNION
-  SELECT commenter_id FROM osint_flags
-  WHERE dismissed_at IS NULL AND commenter_id IS NOT NULL
-  UNION
-  SELECT a_id FROM commenter_links WHERE kind = 'user'
-  UNION
-  SELECT b_id FROM commenter_links WHERE kind = 'user'
-)
-SELECT DISTINCT v.channel_row_id, s.id, vc.video_id
-FROM sparse s
-JOIN video_comments vc ON vc.commenter_id = s.id
-JOIN videos v ON v.id = vc.video_id
-WHERE v.channel_row_id IS NOT NULL
-ORDER BY v.channel_row_id, s.id
-LIMIT $1`, batchLimit)
+	rows, err := sqlcQueries(s.pool).DetectorsMaintainCommentedByEdgesArgs(ctx, batchLimit)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var channelID, commenterID, videoID uuid.UUID
-		if err := rows.Scan(&channelID, &commenterID, &videoID); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&channelID, sqlcRow.ChannelRowID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&commenterID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&videoID, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return err
 		}
 		evidence := map[string]any{
@@ -628,16 +660,21 @@ LIMIT $1`, batchLimit)
 			return err
 		}
 	}
-	return rows.Err()
+	return err
 }
 
 // tablesReady is true when the contract OSINT tables exist.
 func (s store) tablesReady(ctx context.Context) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
-SELECT EXISTS (
-  SELECT 1 FROM information_schema.tables
-  WHERE table_schema = 'public' AND table_name = 'osint_flags'
-)`).Scan(&ok)
+	err := func() error {
+		v, err := sqlcQueries(s.pool).DetectorsTablesReady(ctx)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&ok, v); err != nil {
+			return err
+		}
+		return nil
+	}()
 	return ok, err
 }

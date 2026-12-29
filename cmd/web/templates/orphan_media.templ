@@ -1,0 +1,43 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"thirdcoast.systems/rewind/internal/storage"
+	"thirdcoast.systems/rewind/pkg/utils/format"
+)
+
+func orphanMediaAction(row storage.OrphanMedia, action string) string {
+	params := url.Values{"path": {row.Path}, "size": {fmt.Sprint(row.Size)}, "modified": {fmt.Sprint(row.Modified)}, "action": {action}}
+	return "/admin/storage/orphan-media?" + params.Encode()
+}
+
+templ OrphanMediaNotice(message string) {
+	<p id="orphan-media-error" role="alert" class="mt-2 text-sm">{ message }</p>
+}
+
+// OrphanMediaResults presents unregistered source files for review.
+templ OrphanMediaResults(rows []storage.OrphanMedia, notice string) {
+	<div id="orphan-media-results" class="mt-3">
+		if notice != "" {
+			<p role="status" class="mb-3 text-sm">{ notice }</p>
+		}
+		if len(rows) == 0 {
+			<p class="text-sm text-muted">No unregistered media found.</p>
+		}
+		if len(rows) > 0 {
+			<p class="mb-2 text-sm text-muted">{ fmt.Sprintf("%d files found", len(rows)) }</p>
+			<div class="divide-y divide-white/15">
+				for _, row := range rows {
+					<div class="flex flex-wrap items-center justify-between gap-3 py-2">
+						<div class="min-w-0"><p class="break-all text-sm">{ row.Path }</p><p class="text-xs text-muted">{ format.Bytes(row.Size) }</p></div>
+						<div class="flex gap-2">
+							<button type="button" class="btn-secondary btn-sm" data-indicator:orphan-action data-attr:disabled="$orphanAction" data-on:click={ "@post('" + orphanMediaAction(row, "import") + "', {filterSignals:{include:/^$/}, retry:'never'})" }>Import</button>
+							<button type="button" class="btn-secondary btn-sm" data-attr:disabled="$orphanAction" data-on:click={ "if(confirm('Permanently remove this unregistered file?')) @post('" + orphanMediaAction(row, "remove") + "', {filterSignals:{include:/^$/}, retry:'never'})" }>Remove</button>
+						</div>
+					</div>
+				}
+			</div>
+		}
+	</div>
+}

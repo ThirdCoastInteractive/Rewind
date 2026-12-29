@@ -20,11 +20,22 @@ WHERE ch.creator_id = sqlc.arg(creator_id)
 ORDER BY cc.created_at DESC;
 
 -- name: ClaimCatalogCrawl :one
+WITH exhausted AS (
+    UPDATE catalog_crawls
+    SET status='failed', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at=NULL, locked_by='', finished_at=NOW(), updated_at=NOW()
+    WHERE id IN (
+      SELECT id FROM catalog_crawls WHERE status IN ('queued','retry_wait') AND attempts>=5
+      ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+)
 UPDATE catalog_crawls SET status = 'running', locked_at = NOW(), locked_by = sqlc.arg(worker_id),
     attempts = attempts + 1, updated_at = NOW()
 WHERE id = (
     SELECT c.id FROM catalog_crawls c
     WHERE c.status IN ('queued', 'retry_wait')
+      AND c.attempts < 5
       AND (c.retry_at IS NULL OR c.retry_at <= NOW())
       AND NOT EXISTS (
         SELECT 1 FROM catalog_crawls active
@@ -56,6 +67,10 @@ WHERE id = sqlc.arg(id);
 -- name: SetRunningCatalogCrawlStatus :exec
 UPDATE catalog_crawls SET status = sqlc.arg(status), last_error = sqlc.arg(last_error),
     retry_at = sqlc.narg(retry_at), locked_at = NULL, locked_by = '',
+    -- attempts increments on every claim. The failure backoff is exponential
+    -- in that counter, so a successful page clears it. One transient miss
+    -- then waits minutes, not hours, after a long crawl.
+    attempts = CASE WHEN sqlc.arg(status)::text IN ('queued', 'complete') THEN 0 ELSE attempts END,
     finished_at = CASE WHEN sqlc.arg(status)::text IN ('complete', 'failed') THEN NOW() ELSE finished_at END,
     updated_at = NOW()
 WHERE id = sqlc.arg(id) AND status = 'running';
@@ -73,6 +88,9 @@ WHERE id = sqlc.arg(id);
 SELECT id, src FROM videos
 WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = videos.id)
   AND subtitle_state <> 'unavailable'
+  -- yt-dlp can only fetch captions for a remote page. upload:// and stream://
+  -- stay out of this list; a failed metadata job would be replaced every pass.
+  AND src ~* '^https?://'
 ORDER BY subtitle_checked_at NULLS FIRST, created_at
 LIMIT sqlc.arg(page_limit);
 
@@ -92,6 +110,12 @@ SELECT v.src, v.archived_by, 'queued', 'metadata'
 FROM videos v
 WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = v.id)
   AND v.subtitle_state <> 'unavailable'
+  -- yt-dlp can only fetch captions for a remote page. upload:// and stream://
+  -- have no caption host, and a failed metadata job would be replaced every pass.
+  AND v.src ~* '^https?://'
+  -- Rumble listing pages already stored the public counts. A per-video
+  -- metadata job would only be hunting captions and would refill the queue.
+  AND NOT (v.media = 'metadata' AND v.src ILIKE '%rumble.com/%' AND v.upload_date IS NOT NULL)
   AND NOT EXISTS (
       SELECT 1 FROM download_jobs dj
       WHERE (dj.video_id = v.id OR dj.url = v.src)
@@ -99,3 +123,57 @@ WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = v.id)
   )
 ORDER BY v.subtitle_checked_at NULLS FIRST, v.created_at
 LIMIT sqlc.arg(page_limit);
+
+-- UpsertCatalogStat stores public counts from a channel listing page.
+-- A downloaded file keeps its media, path, thumbnail, and description.
+-- Conflict is the video id. That id is the platform identity, and the listing
+-- URL often differs from the src already stored for that id. Conflict on
+-- (tenant_id, src) then inserts a second row and hits videos_pkey.
+-- name: UpsertCatalogStat :exec
+INSERT INTO videos (
+    id, src, archived_by, title, uploader, upload_date, duration_seconds,
+    view_count, like_count, comment_count, media, channel_row_id, format,
+    availability, metadata_refreshed_at, tenant_id, search
+)
+VALUES (
+    sqlc.arg(id),
+    sqlc.arg(src),
+    sqlc.arg(archived_by),
+    sqlc.arg(title),
+    sqlc.arg(uploader),
+    CASE
+        WHEN btrim(sqlc.arg(upload_date)::text) ~ '^[0-9]{8}$' THEN to_date(sqlc.arg(upload_date)::text, 'YYYYMMDD')
+        ELSE (sqlc.arg(upload_date)::text)::date
+    END,
+    sqlc.narg(duration_seconds),
+    sqlc.narg(view_count)::bigint,
+    sqlc.narg(like_count)::bigint,
+    COALESCE(sqlc.narg(comment_count)::bigint, 0),
+    'metadata',
+    sqlc.arg(channel_row_id),
+    sqlc.arg(format),
+    sqlc.arg(availability),
+    NOW(),
+    sqlc.arg(tenant_id),
+    video_search_vector(sqlc.arg(title), sqlc.arg(uploader), ARRAY[]::text[], '')
+)
+ON CONFLICT (id) DO UPDATE SET
+    updated_at = NOW(),
+    title = EXCLUDED.title,
+    uploader = CASE WHEN btrim(EXCLUDED.uploader) <> '' THEN EXCLUDED.uploader ELSE videos.uploader END,
+    upload_date = EXCLUDED.upload_date,
+    duration_seconds = COALESCE(EXCLUDED.duration_seconds, videos.duration_seconds),
+    view_count = CASE WHEN sqlc.narg(view_count)::bigint IS NULL THEN videos.view_count ELSE sqlc.narg(view_count)::bigint END,
+    like_count = CASE WHEN sqlc.narg(like_count)::bigint IS NULL THEN videos.like_count ELSE sqlc.narg(like_count)::bigint END,
+    comment_count = CASE WHEN sqlc.narg(comment_count)::bigint IS NULL THEN videos.comment_count ELSE sqlc.narg(comment_count)::bigint END,
+    channel_row_id = EXCLUDED.channel_row_id,
+    format = EXCLUDED.format,
+    availability = EXCLUDED.availability,
+    metadata_refreshed_at = NOW(),
+    media = CASE WHEN videos.media = 'file' THEN videos.media ELSE EXCLUDED.media END,
+    search = video_search_vector(
+        EXCLUDED.title,
+        CASE WHEN btrim(EXCLUDED.uploader) <> '' THEN EXCLUDED.uploader ELSE videos.uploader END,
+        videos.tags,
+        videos.description
+    );

@@ -1,119 +1,142 @@
 package templates
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
+	"slices"
 	"strings"
+	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/pkg/plugin"
+	"time"
 )
 
 // Jobs renders the jobs workspace.
-templ Jobs(jobs []*db.DownloadJob, username string) {
-	@Layout("Jobs", username) {
+templ Jobs(jobs []*db.ListRecentDownloadJobsRow, username string) {
+	@Layout("Downloads", username) {
 		@JobsContent(jobs)
 	}
 }
 
 // JobsContent owns local controls and the page-scoped DataStar subscription.
-templ JobsContent(jobs []*db.DownloadJob) {
+templ JobsContent(jobs []*db.ListRecentDownloadJobsRow) {
 	@Container("") {
 		<div
 			id="jobs-workspace"
-			data-signals="{jobsTab: (['captions','context','visual'].includes(new URLSearchParams(location.search).get('tab')) ? 'processing' : (new URLSearchParams(location.search).get('tab') === 'processing' ? 'processing' : 'downloads')), jobsStatus: 'all', mlKind: (new URLSearchParams(location.search).get('tab') === 'captions' ? 'transcribe' : (new URLSearchParams(location.search).get('tab') === 'context' ? 'context_windows' : (new URLSearchParams(location.search).get('tab') === 'visual' ? 'visual_index' : 'all'))), mlStatus: 'all', jobsSearch: '', job_ids: [], jobsSelecting: false, jobsBusy: false, jobsNotice: '', jobsLastSync: 0, jobsHeartbeat: 0, jobsClock: Date.now(), clearingMl: false}"
-			data-on:datastar-fetch="if (evt.detail.el.closest('#jobs-workspace') && evt.detail.el.id !== 'jobs-live') { if (evt.detail.type === 'started') { $jobsBusy = true; $jobsNotice = '' }; if (evt.detail.type === 'finished') $jobsBusy = false; if (evt.detail.type === 'error') $jobsNotice = 'Could not complete the request. Check your connection and try again.' }"
+			class="proc-shell"
+			data-signals="{jobsTab: (['captions','context','visual'].includes(new URLSearchParams(location.search).get('tab')) ? 'processing' : (new URLSearchParams(location.search).get('tab') === 'processing' ? 'processing' : 'downloads')), jobsStatus: 'all', mlKind: (new URLSearchParams(location.search).get('tab') === 'captions' ? 'transcribe' : (new URLSearchParams(location.search).get('tab') === 'context' ? 'context_windows' : 'all')), mlStatus: 'all', mlLane: 'all', mlSearch: '', mlPaused: false, jobsSearch: '', job_ids: [], jobsSelecting: false, jobsBusy: false, jobsNotice: '', jobsLastSync: 0, jobsHeartbeat: 0, jobsClock: Date.now(), clearingMl: false}"
+			data-on:datastar-fetch="if (evt.detail.el.closest('#jobs-workspace') && evt.detail.el.id !== 'jobs-live') { if (evt.detail.type === 'started') { $jobsBusy = true; $jobsNotice = '' }; if (evt.detail.type === 'finished') $jobsBusy = false; if (evt.detail.type === 'error') { $jobsBusy = false; $jobsNotice = 'Could not complete the request. Check your connection and try again.'; if (evt.detail.el.id === 'ml-pause-control') $mlPaused = !$mlPaused } }"
 		>
-			<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+			<header class="proc-header">
 				<div>
-					<p class="text-xs font-mono uppercase tracking-widest text-white/50 mb-2">Archive activity</p>
-					<h1 class="page-heading text-3xl mb-2">Jobs</h1>
-					<p class="text-sm text-white/60">Follow downloads and video processing as they happen.</p>
+					<h1 class="page-heading text-3xl" data-text="$jobsTab === 'processing' ? 'Processing' : 'Downloads'">Downloads</h1>
+					<p class="proc-subtitle">Track video imports and background work.</p>
 				</div>
-				<div class="text-right text-xs font-mono" data-on-interval__duration.1000ms="$jobsClock = Date.now()">
-					<div class="flex items-center gap-2" role="status">
-						<span class="w-2 h-2 rounded-full bg-white/40" data-class="{'bg-emerald-400': $jobsLastSync > 0 && $jobsClock - $jobsHeartbeat < 45000}"></span>
-						<span data-text="$jobsLastSync === 0 ? 'Connecting…' : ($jobsClock - $jobsHeartbeat < 45000 ? 'Live · push updates' : 'Reconnecting…')">Connecting…</span>
+				<div class="proc-header-meta">
+					<div class="proc-live-pill" role="status" data-on-interval__duration.1000ms="$jobsClock = Date.now()">
+						<span class="proc-live-dot" data-class="{'is-live': $jobsLastSync > 0 && $jobsClock - $jobsHeartbeat < 45000}"></span>
+						<span data-text="$jobsLastSync === 0 ? 'Connecting…' : ($jobsClock - $jobsHeartbeat < 45000 ? 'Live' : 'Reconnecting…')">Connecting…</span>
+						<span class="proc-live-time" data-show="$jobsLastSync > 0" data-text="new Date($jobsLastSync).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago', timeZoneName: 'short'})"></span>
 					</div>
-					<p class="text-white/50 mt-1" data-show="$jobsLastSync > 0" data-text="'Last update ' + new Date($jobsLastSync).toLocaleTimeString()"></p>
 				</div>
-			</div>
+			</header>
 			<div id="jobs-live" data-init="@get('/api/jobs/index?live=1', {retry: 'always'})"></div>
-			<p role="status" class="border border-white/20 bg-white/5 p-3 mb-4 text-sm" data-show="$jobsNotice !== ''" data-text="$jobsNotice"></p>
-			<div class="flex flex-wrap gap-2 border-b border-white/10 mb-6" role="group" aria-label="Job queues">
+			<p role="status" class="proc-notice" data-show="$jobsNotice !== ''" data-text="$jobsNotice"></p>
+			<div class="flex flex-wrap gap-2 border-b border-white/10" role="group" aria-label="Job queues">
 				<button type="button" class="tab-button" data-class:tab-btn-active="$jobsTab === 'downloads'" data-attr:aria-pressed="$jobsTab === 'downloads'" data-on:click="$jobsTab = 'downloads'">Downloads</button>
-				<button type="button" class="tab-button" data-class:tab-btn-active="$jobsTab === 'processing'" data-attr:aria-pressed="$jobsTab === 'processing'" data-on:click="$jobsTab = 'processing'">Video processing</button>
+				<button type="button" class="tab-button" data-class:tab-btn-active="$jobsTab === 'processing'" data-attr:aria-pressed="$jobsTab === 'processing'" data-on:click="$jobsTab = 'processing'; $jobsSelecting = false; $job_ids = []">Processing</button>
 			</div>
 			<section data-show="$jobsTab === 'downloads'" aria-label="Download jobs">
-				<div id="jobs-summary" class="mb-5 text-sm text-white/50">Loading download activity…</div>
+				<div id="jobs-summary" class="mb-4 text-sm text-muted">Loading download activity…</div>
 				<div class="flex flex-wrap items-end gap-3 mb-4">
 					<label class="flex-1 min-w-0">
-						<span class="block text-xs font-mono text-white/60 mb-2">Search downloads</span>
-						<input id="jobs-search" type="search" data-bind:jobs-search placeholder="Search URL, source, or job ID" class="w-full bg-black border border-white/20 p-3 text-sm"/>
+						<span class="block text-xs font-mono text-muted mb-1.5">Search downloads</span>
+						@components.SearchField("jobs-search", "Search downloads", "Search URL, source, or job ID", "", templ.Attributes{"data-bind": "jobsSearch", "data-on:input": "$job_ids = []", "class": "w-full"})
 					</label>
-					<button type="button" class="ghost-btn-sm" data-attr:aria-pressed="$jobsSelecting" data-on:click="$jobsSelecting = !$jobsSelecting; $job_ids = []" data-text="$jobsSelecting ? 'Done selecting' : 'Select jobs'">Select jobs</button>
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-attr:aria-pressed": "$jobsSelecting", "data-on:click": "$jobsSelecting = !$jobsSelecting; $job_ids = []", "data-text": "$jobsSelecting ? 'Done selecting' : 'Select downloads'"}) {
+						{ "Select downloads" }
+					}
 				</div>
-				<div class="flex flex-wrap items-center gap-3 p-3 mb-4 border border-white/20 bg-white/5" data-show="$jobsSelecting">
-					<span class="text-sm font-mono" data-text="$job_ids.length + ' selected'"></span>
-					<button type="button" class="ghost-btn-sm" data-on:click="$job_ids = $jobsVisibleIds">Select visible</button>
-					<button type="button" class="ghost-btn-sm" data-on:click="$job_ids = []">Clear</button>
-					<button type="button" class="btn-secondary btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy || $job_ids.length === 0" data-on:click="@post('/api/jobs/archive?render=1')" data-text="$jobsBusy ? 'Archiving…' : 'Archive selected'">Archive selected</button>
-					<span class="text-xs text-white/50">Archiving hides job history. Video files are kept.</span>
-				</div>
+				@components.BulkSelection("$job_ids.length", templ.Attributes{"class": "mb-4", "style": "display:none", "data-show": "$jobsSelecting"}) {
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-on:click": "$job_ids = $jobsVisibleIds"}) {
+						{ "Select visible" }
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-on:click": "$job_ids = []"}) {
+						{ "Clear" }
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", PendingSignal: "jobsBusy", PendingLabel: "Hiding…"}, templ.Attributes{"data-attr:disabled": "$jobsBusy || $job_ids.length === 0", "data-on:click": "@post('/api/jobs/archive?render=1')"}) {
+						{ "Hide selected" }
+					}
+					<span class="text-xs text-muted">Hiding a download keeps the video in your Library.</span>
+				}
 				if jobs == nil {
-					<div id="jobs-list" class="p-8 border border-white/10 text-sm text-white/50">Loading jobs…</div>
+					<div id="jobs-list" class="proc-empty"><p>Loading downloads…</p></div>
 				} else {
 					@JobsList(jobs)
 				}
 			</section>
 			<section data-show="$jobsTab === 'processing'" aria-label="Video processing jobs">
-				<h2 class="text-lg font-bold mb-2">Video processing</h2>
-				<p class="text-sm text-white/60 mb-4">Captions, context, and visual index — split by kind. Counts include succeeded jobs, not just the live queue.</p>
-				<div id="ml-jobs-list" class="p-8 border border-white/10 text-sm text-white/50">Loading processing activity…</div>
+				<div class="proc-section-head mb-3">
+					<div>
+						<h2 class="text-lg font-bold">Background work</h2>
+						<p class="text-xs text-muted mt-0.5">Filter by video, workflow or status.</p>
+					</div>
+					<a href="/admin/processing" class="ghost-btn-sm">Processing</a>
+				</div>
+				<div id="ml-jobs-list" class="proc-empty"><p>Loading processing activity…</p></div>
 			</section>
 		</div>
 	}
 }
 
 // JobsSummary renders status counts for the loaded download window.
-templ JobsSummary(jobs []*db.DownloadJob) {
-	<div id="jobs-summary" class="mb-5">
-		<div class="grid grid-cols-2 md:grid-cols-5 gap-2" role="group" aria-label="Filter downloads by status">
-			for _, status := range []string{"all", "processing", "queued", "failed", "succeeded"} {
+templ JobsSummary(jobs []*db.ListRecentDownloadJobsRow) {
+	<div id="jobs-summary" class="mb-4">
+		<div class="proc-chip-row" role="group" aria-label="Filter downloads by status">
+			for _, status := range []string{"all", "processing", "queued", "failed", "succeeded", "cancelled"} {
 				<button
 					type="button"
-					class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40 transition-colors"
-					data-class={ fmt.Sprintf("{'border-white/60': $jobsStatus === '%s'}", status) }
+					class="proc-chip"
+					data-class={ fmt.Sprintf("{'is-active': $jobsStatus === '%s'}", status) }
 					data-attr:aria-pressed={ fmt.Sprintf("$jobsStatus === '%s'", status) }
 					data-on:click={ fmt.Sprintf("$jobsStatus = '%s'; $job_ids = []", status) }
 				>
-					<span class="block text-xs font-mono uppercase tracking-wide text-white/60">{ status }</span>
-					<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(jobCount(jobs, status)) }</span>
+					<span class="capitalize">{ status }</span>
+					<span>({ fmt.Sprint(jobCount(jobs, status)) })</span>
 				</button>
 			}
 		</div>
-		<p class="text-xs text-white/50 mt-3">Latest 100 unarchived downloads · counts and search apply to this window</p>
+		<p class="text-xs text-muted mt-2">Search covers the latest 100 sources. Repeated downloads are grouped by URL and type.</p>
 	</div>
 }
 
 // JobsList renders stable job rows and a reactive filtered empty state.
-templ JobsList(jobs []*db.DownloadJob) {
-	<div id="jobs-list" data-computed:jobs-visible-ids={ visibleJobIDs(jobs) }>
-		<p class="text-xs font-mono text-white/50 mb-3" data-text="$jobsVisibleIds.length + ' downloads shown'"></p>
-		<div class="border border-white/10 divide-y divide-white/10">
-			for _, job := range jobs {
-				@DownloadJobCard(job)
+templ JobsList(jobs []*db.ListRecentDownloadJobsRow) {
+	{{ rows := collapseJobRows(jobs) }}
+	<div id="jobs-list" data-computed:jobs-visible-ids={ visibleJobIDs(rows) }>
+		<p class="proc-section-meta mb-2" data-text="$jobsVisibleIds.length + ' downloads shown'"></p>
+		<div class="proc-list" data-show="$jobsVisibleIds.length > 0">
+			for _, row := range rows {
+				@DownloadJobCard(downloadJobPtr(row), int(row.DuplicateCount))
 			}
 		</div>
-		<div class="p-10 border border-white/10 text-center" data-show="$jobsVisibleIds.length === 0">
-			<h3 class="font-bold mb-2">No matching downloads</h3>
-			<p class="text-sm text-white/60 mb-4">New downloads will appear here automatically.</p>
-			<button type="button" class="ghost-btn-sm" data-on:click="$jobsStatus = 'all'; $jobsSearch = ''">Clear filters</button>
+		<div class="proc-empty" data-show="$jobsVisibleIds.length === 0">
+			<h3 class="font-bold text-sm">No matching downloads</h3>
+			<p>Try another search or clear the filters.</p>
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-on:click": "$jobsStatus = 'all'; $jobsSearch = ''; $job_ids = []"}) {
+				{ "Clear filters" }
+			}
 		</div>
 	</div>
 }
 
 // DownloadJobCard renders a job without nesting buttons inside its detail link.
-templ DownloadJobCard(job *db.DownloadJob) {
+templ DownloadJobCard(job *db.DownloadJob, duplicates int) {
 	<article id={ "job-card-" + job.ID.String() } class="job-card grid grid-cols-1 lg:grid-cols-3 p-4 hover:bg-white/5 transition-colors" data-status={ job.Status } data-show={ jobMatches(job) }>
 		<div class="flex items-start gap-3 lg:col-span-2">
 			<input
@@ -127,8 +150,18 @@ templ DownloadJobCard(job *db.DownloadJob) {
 			/>
 			<div class="flex-1 min-w-0">
 				<div class="flex flex-wrap items-center gap-3 mb-2">
-					@StatusBadge(job.Status)
+					if downloadStopping(job) {
+						<span class="badge">
+							<i class="fa-sharp fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+							stopping
+						</span>
+					} else {
+						@StatusBadge(job.Status)
+					}
 					<span class="text-sm font-semibold">{ jobSource(job) }</span>
+					if duplicates > 1 {
+						<span class="text-xs font-mono text-white/70" title={ fmt.Sprintf("%d jobs for this source and type", duplicates) }>×{ fmt.Sprint(duplicates) }</span>
+					}
 					if job.Refresh {
 						<span class="text-xs text-white/50">Refresh</span>
 					}
@@ -136,129 +169,809 @@ templ DownloadJobCard(job *db.DownloadJob) {
 				<a href={ templ.SafeURL("/jobs/" + job.ID.String()) } class="block text-sm font-mono break-all hover:underline">{ job.URL }</a>
 				<div class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs text-white/50">
 					<span>{ jobStage(job) }</span>
-					<time datetime={ job.CreatedAt.Time.Format("2006-01-02T15:04:05Z07:00") }>{ job.CreatedAt.Time.Format("Jan 2 · 15:04") }</time>
-					<span>{ fmt.Sprintf("%d attempts", job.Attempts) }</span>
+					if job.CreatedAt.Valid {
+						<time datetime={ job.CreatedAt.Time.Format(time.RFC3339) } title={ archiveTimeTitle(job.CreatedAt.Time) }>{ archiveTimeLabel(job.CreatedAt.Time) }</time>
+					}
+					if job.Attempts == 1 {
+						<span>1 attempt</span>
+					} else {
+						<span>{ fmt.Sprintf("%d attempts", job.Attempts) }</span>
+					}
 				</div>
 			</div>
 		</div>
 		<div class="flex flex-wrap items-start gap-2 mt-3 lg:mt-0 lg:justify-end">
-			<a class="ghost-btn-sm" href={ templ.SafeURL("/jobs/" + job.ID.String()) }>View logs</a>
 			if job.VideoID.Valid {
 				<a class="ghost-btn-sm" href={ templ.SafeURL("/videos/" + job.VideoID.String()) }>Open video</a>
 			}
-			if job.Status == "failed" || job.Status == "succeeded" {
+			{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
+			if kickMediaRecovery(job) && !liveProduct {
+				@kickRecordingRecovery(job)
+			} else if job.Status == "failed" && job.Kind != "assets" && !db.IsAssetJobParent(job) {
 				<button type="button" class="btn-secondary btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click={ fmt.Sprintf("@post('/api/jobs/%s/retry?render=1')", job.ID.String()) }>Retry</button>
 			}
-			if job.Status == "processing" {
-				<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click={ fmt.Sprintf("if (confirm('Cancel this download?')) @post('/api/jobs/%s/cancel?render=1')", job.ID.String()) }>Cancel</button>
+			if !kickMediaRecovery(job) && job.Status == "succeeded" && job.Kind != "assets" && !db.IsAssetJobParent(job) {
+				<button type="button" class="btn-secondary btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click={ fmt.Sprintf("if (confirm('Re-run this succeeded download?')) @post('/api/jobs/%s/retry?render=1&force=true')", job.ID.String()) }>Re-run</button>
 			}
-			<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" title="Hide this job from history; keep video files" data-on:click={ fmt.Sprintf("@post('/api/jobs/%s/archive?render=1')", job.ID.String()) }>Archive</button>
+			if showStopAndKeep(job) {
+				<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click={ fmt.Sprintf("if (confirm('Stop this download and archive what has already been saved? The rest of the stream will not be recorded.')) @post('/api/jobs/%s/finish?render=1')", job.ID.String()) }>Stop and keep</button>
+			}
+			if job.Status == "processing" && !job.FinishPartial {
+				<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click={ fmt.Sprintf("if (confirm('Cancel this download? Media already saved will not be archived.')) @post('/api/jobs/%s/cancel?render=1')", job.ID.String()) }>Cancel</button>
+			}
+			<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" title="Hide this download from history and keep its files" data-on:click={ fmt.Sprintf("@post('/api/jobs/%s/archive?render=1')", job.ID.String()) }>Hide</button>
 		</div>
 		if job.LastError != nil && *job.LastError != "" {
-			<details id={ "job-error-" + job.ID.String() } data-preserve-attr="open" class="lg:col-span-3 mt-3 border-l-2 border-red-400/60 pl-3 text-xs">
-				<summary class="cursor-pointer text-red-300">Download error · show details</summary>
-				<pre class="whitespace-pre-wrap break-all text-white/60 mt-2">{ *job.LastError }</pre>
+			<details id={ "job-error-" + job.ID.String() } data-preserve-attr="open" class="lg:col-span-3 mt-3 proc-error-details">
+				<summary>{ downloadErrorSummary(*job.LastError) }</summary>
+				<pre>{ *job.LastError }</pre>
 			</details>
 		}
 	</article>
 }
 
-// MLJobsList renders processing jobs with stable disclosures for live patches.
-templ MLJobsList(jobs []*db.ListRecentMLJobsRow, health []*db.MlRuntimeHealth, counts []*db.CountMLJobsRow, notice string) {
-	<div id="ml-jobs-list">
-		<div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4" role="group" aria-label="Filter processing by kind">
-			<button type="button" class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40" data-class="{'border-white/60': $mlKind === 'all'}" data-on:click="$mlKind = 'all'">
-				<span class="block text-xs font-mono uppercase tracking-wide text-white/60">All</span>
-				<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByKind(counts, "all")) }</span>
-			</button>
-			<button type="button" class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40" data-class="{'border-white/60': $mlKind === 'transcribe'}" data-on:click="$mlKind = 'transcribe'">
-				<span class="block text-xs font-mono uppercase tracking-wide text-white/60">Captions</span>
-				<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByKind(counts, "transcribe")) }</span>
-			</button>
-			<button type="button" class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40" data-class="{'border-white/60': $mlKind === 'context_windows'}" data-on:click="$mlKind = 'context_windows'">
-				<span class="block text-xs font-mono uppercase tracking-wide text-white/60">Context</span>
-				<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByKind(counts, "context_windows")) }</span>
-			</button>
-			<button type="button" class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40" data-class="{'border-white/60': $mlKind === 'visual_index'}" data-on:click="$mlKind = 'visual_index'">
-				<span class="block text-xs font-mono uppercase tracking-wide text-white/60">Visual</span>
-				<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByKind(counts, "visual_index")) }</span>
-			</button>
-			<button type="button" class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40" data-class="{'border-white/60': $mlKind === 'comment_classify'}" data-on:click="$mlKind = 'comment_classify'">
-				<span class="block text-xs font-mono uppercase tracking-wide text-white/60">Comment tone</span>
-				<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByKind(counts, "comment_classify")) }</span>
-			</button>
-			<button type="button" class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40" data-class="{'border-white/60': $mlKind === 'speech_tone'}" data-on:click="$mlKind = 'speech_tone'">
-				<span class="block text-xs font-mono uppercase tracking-wide text-white/60">Speech tone</span>
-				<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByKind(counts, "speech_tone")) }</span>
-			</button>
+// MLJobsList renders Open jobs and, when sweep is on, Sweep jobs.
+templ MLJobsList(jobs []*db.ListRecentMLJobsRow, health []*db.MlRuntimeHealth, notice string, sweepOn bool, parkedCounts map[string]int64) {
+	{{ gpuMB, gpuOK := mlGPUUsedMB(ctx) }}
+	{{ openJobs := mlJobsForList(jobs, false) }}
+	{{ sweepJobs := mlJobsForList(jobs, true) }}
+	<div id="ml-jobs-list" data-signals__ifmissing="{mlSearch: '', _mlModelsOpen: false, _mlManageOpen: false}">
+		@RuntimeHealthBanner(health, parkedCounts)
+		<div id="ml-models" class="proc-models-grid" aria-label="Models" style="display:none" data-show="$_mlModelsOpen">
+			for _, line := range mlModelLinesForContext(ctx, health, gpuMB, gpuOK) {
+				<div class="proc-model-chip" data-model-state={ mlModelLineState(line) } title={ line }>
+					<span class="proc-model-dot" aria-hidden="true"></span>
+					<span class="proc-model-text">{ line }</span>
+				</div>
+			}
 		</div>
-		<div class="grid grid-cols-2 md:grid-cols-5 gap-2 mb-4" role="group" aria-label="Filter processing by status">
-			for _, status := range []string{"all", "processing", "queued", "succeeded", "failed"} {
+		<div class="proc-toolbar" role="toolbar" aria-label="Queue controls">
+			<div class="proc-toolbar-group">
+				<button type="button" id="ml-pause-control" class="btn-secondary btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-attr:aria-pressed="$mlPaused" data-on:click="$mlPaused = !$mlPaused; @post('/api/ml/jobs/pause?render=1')" data-text="$mlPaused ? 'Resume processing' : 'Pause processing'">Pause processing</button>
+				<span role="status" class="proc-paused-badge" data-show="$mlPaused">Processing is paused. Running work is stopping.</span>
+				<button type="button" class="ghost-btn-sm" aria-controls="ml-models" data-attr:aria-expanded="$_mlModelsOpen" data-on:click="$_mlModelsOpen = !$_mlModelsOpen">Model status</button>
+				<button type="button" class="ghost-btn-sm" aria-controls="ml-management" data-attr:aria-expanded="$_mlManageOpen" data-on:click="$_mlManageOpen = !$_mlManageOpen">Manage queue</button>
+			</div>
+		</div>
+		<div id="ml-management" data-show="$_mlManageOpen" style="display:none" class="mb-4 border border-white/15 p-3">
+			<p class="text-xs text-muted mb-2">Sweep processes older videos in the background. Release parked work to run it sooner.</p>
+			<div class="proc-toolbar-group">
+				<button type="button" id="ml-sweep-control" role="switch" class="ghost-btn-sm disabled:opacity-50" aria-checked={ fmt.Sprint(sweepOn) } data-attr:disabled="$jobsBusy" data-on:click="@post('/api/ml/jobs/sweep?render=1')">
+					if sweepOn {
+						Sweep: On
+					} else {
+						Sweep: Off
+					}
+				</button>
+				<button type="button" id="ml-release-control" data-show="$mlKind !== 'all'" class="ghost-btn-sm disabled:opacity-50" title="Move parked sweep jobs for the selected kind into the active queue without turning archive catchup on." data-attr:disabled="$jobsBusy" data-on:click="@post('/api/ml/jobs/release?render=1')">Release parked workflow</button>
+				<button type="button" id="ml-release-parked" class="ghost-btn-sm disabled:opacity-50" title="Move claimable sweep jobs at priority 200 or higher to 160. Archive catchup stays off." data-attr:disabled="$jobsBusy" data-on:click={ mlReleaseParkedPost() }>Release all parked</button>
+				<button type="button" id="ml-clear-control" class="ghost-btn-sm proc-btn-danger disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click="if (confirm('Cancel all queued and running video processing? Saved videos and completed results are kept.')) @post('/api/ml/jobs/clear?render=1')">Cancel all jobs</button>
+			</div>
+		</div>
+		<div class="proc-filters" aria-label="Filter processing jobs">
+			<div class="proc-filter-top">
+				<div class="proc-search-wrap">
+					<input
+						type="search"
+						id="ml-jobs-search"
+						class="proc-search-input"
+						aria-label="Filter processing jobs by video title or stage"
+						placeholder="Filter by video title or stage…"
+						data-bind="mlSearch"
+					/>
+				</div>
+				<select id="ml-workflow" class="max-w-full border border-white/20 bg-black px-3 py-2 text-sm" aria-label="Filter by workflow" data-bind="mlKind">
+					for _, opt := range mlKindFilterOptions() {
+						<option value={ opt.Value }>{ opt.Label } ({ fmt.Sprint(mlVisibleCountByKind(openJobs, sweepJobs, sweepOn, opt.Value)) })</option>
+					}
+				</select>
 				<button
 					type="button"
-					class="text-left p-4 border border-white/10 bg-white/5 hover:border-white/40"
-					data-class={ fmt.Sprintf("{'border-white/60': $mlStatus === '%s'}", status) }
-					data-on:click={ fmt.Sprintf("$mlStatus = '%s'", status) }
+					class="ghost-btn-sm"
+					data-show="$mlKind !== 'all' || $mlStatus !== 'all' || $mlSearch.trim() !== ''"
+					data-on:click="$mlKind = 'all'; $mlStatus = 'all'; $mlSearch = ''"
 				>
-					<span class="block text-xs font-mono uppercase tracking-wide text-white/60">{ status }</span>
-					<span class="block text-2xl font-mono mt-2">{ fmt.Sprint(mlCountByStatus(counts, status)) }</span>
+					Clear filters
 				</button>
-			}
-		</div>
-		<div class="flex flex-wrap items-center justify-between gap-3 p-4 border border-white/10 bg-white/5 mb-4">
-			<div>
-				<p class="text-sm font-mono">{ mlQueueSummary(counts) }</p>
-				<p class="text-xs text-white/50 mt-1">Kind cards are live work only. Status cards include history. List is the latest 100.</p>
 			</div>
-			<button type="button" class="ghost-btn-sm disabled:opacity-50" data-indicator:clearing-ml data-attr:disabled="$clearingMl" data-on:click="if (confirm('Cancel all queued and in-flight video processing?')) @post('/api/ml/jobs/clear?render=1')">Cancel queue</button>
+			<div class="proc-chip-row" role="group" aria-label="Filter by status">
+				for _, opt := range mlStatusFilterOptions() {
+					<button
+						type="button"
+						class="proc-chip"
+						data-class={ fmt.Sprintf("{'is-active': $mlStatus === %s}", jobJSON(opt.Value)) }
+						data-attr:aria-pressed={ fmt.Sprintf("$mlStatus === %s", jobJSON(opt.Value)) }
+						data-on:click={ fmt.Sprintf("$mlStatus = %s", jobJSON(opt.Value)) }
+					>
+						{ opt.Label } ({ fmt.Sprint(mlVisibleCountByStatus(openJobs, sweepJobs, sweepOn, opt.Value)) })
+					</button>
+				}
+			</div>
 		</div>
 		if notice != "" {
-			<p role="status" class="text-sm mb-3">{ notice }</p>
+			<p role="status" class="proc-notice mb-4">{ notice }</p>
 		}
-		if len(health) > 0 {
-			<details id="ml-runtime-health" data-preserve-attr="open" class="border border-white/10 p-4 mb-4">
-				<summary class="text-sm cursor-pointer">Worker health</summary>
-				<ul class="text-xs font-mono text-white/60 mt-3 space-y-2">
-					for _, h := range health {
-						if healthHasError(h) {
-							<li>{ fmt.Sprintf("%s · failures %d · %s", mlRuntimeHeadline(h.Kind), h.Failures, mlErrorCopy(h.LastError).Headline) }</li>
-						} else {
-							<li>{ fmt.Sprintf("%s · failures %d", mlRuntimeHeadline(h.Kind), h.Failures) }</li>
-						}
-					}
-				</ul>
-			</details>
-		}
-		<div class="border border-white/10 divide-y divide-white/10">
-			if len(jobs) == 0 {
-				<p class="p-8 text-sm text-white/50">No processing jobs. Requested work will appear automatically.</p>
+		<section aria-label="Open" data-computed:ml-open-visible={ mlVisibleCountExpr(openJobs) }>
+			<div class="proc-section-head">
+				<h3 class="proc-section-title">Open ({ fmt.Sprint(len(openJobs)) })</h3>
+				if len(openJobs) > 0 {
+					<span class="proc-section-meta" data-show={ fmt.Sprintf("$mlOpenVisible !== undefined && $mlOpenVisible < %d", len(openJobs)) } data-text={ fmt.Sprintf("$mlOpenVisible + ' of %d shown'", len(openJobs)) }></span>
+				}
+			</div>
+			if len(openJobs) == 0 {
+				<div class="proc-empty">
+					<p>No active or recent processing jobs.</p>
+				</div>
+			} else {
+				<div data-show="$mlOpenVisible === undefined || $mlOpenVisible > 0">
+					@mlJobRows(openJobs)
+				</div>
+				<div class="proc-empty" style="display:none" data-show="$mlOpenVisible === 0">
+					<p>No matching jobs in Open.</p>
+					<button type="button" class="ghost-btn-sm" data-on:click="$mlKind = 'all'; $mlStatus = 'all'; $mlSearch = ''">Clear filters</button>
+				</div>
 			}
-			for _, j := range jobs {
-				{{ detail := mlJobNotice(j.Kind, j.Status, j.Attempts, j.LastError) }}
-				<article id={ "ml-job-" + j.ID.String() } class="p-4 flex flex-wrap items-start justify-between gap-3" data-show={ mlJobMatches(j.Kind, j.Status) }>
-					<div class="flex-1 min-w-0">
-						<p class="font-mono text-xs text-white/60 mb-2">{ mlJobHeadline(j.Kind, j.Status, j.Attempts, j.LastError) }</p>
-						<a href={ templ.SafeURL("/videos/" + j.VideoID.String()) } class="text-sm font-semibold break-words hover:underline">{ j.VideoTitle }</a>
-						if p := mlJobProgress(j.Checkpoint); p != "" {
-							<p class="text-xs font-mono text-white/70 mt-2">{ p }</p>
+		</section>
+		if sweepOn {
+			<section aria-label="Sweep" class="mt-5" data-computed:ml-sweep-visible={ mlVisibleCountExpr(sweepJobs) }>
+				<div class="proc-section-head">
+					<h3 class="proc-section-title">Sweep ({ fmt.Sprint(len(sweepJobs)) })</h3>
+					if len(sweepJobs) > 0 {
+						<span class="proc-section-meta" data-show={ fmt.Sprintf("$mlSweepVisible !== undefined && $mlSweepVisible < %d", len(sweepJobs)) } data-text={ fmt.Sprintf("$mlSweepVisible + ' of %d shown'", len(sweepJobs)) }></span>
+					}
+				</div>
+				if len(sweepJobs) == 0 {
+					<div class="proc-empty">
+						<p>No background sweep jobs.</p>
+					</div>
+				} else {
+					<div data-show="$mlSweepVisible === undefined || $mlSweepVisible > 0">
+						@mlJobRows(sweepJobs)
+					</div>
+					<div class="proc-empty" style="display:none" data-show="$mlSweepVisible === 0">
+						<p>No matching jobs in Sweep.</p>
+						<button type="button" class="ghost-btn-sm" data-on:click="$mlKind = 'all'; $mlStatus = 'all'; $mlSearch = ''">Clear filters</button>
+					</div>
+				}
+			</section>
+		}
+	</div>
+}
+
+templ mlJobRows(jobs []*db.ListRecentMLJobsRow) {
+	<div class="proc-list">
+		for _, j := range jobs {
+			@MLJobPageCard(j)
+		}
+	</div>
+}
+
+// MLJobPageCard is one video-processing row. Retry and priority morph this element.
+templ MLJobPageCard(j *db.ListRecentMLJobsRow) {
+	if j != nil {
+		{{ name, _ := mlJobHumanName(j.Kind) }}
+		{{ state, _ := mlJobStateWord(j.Status) }}
+		{{ detail := mlJobListLine(j, time.Now()) }}
+		{{ pct, hasPct := mlJobCardPercent(j) }}
+		<article id={ "ml-job-" + j.ID.String() } class="proc-job-row" data-job-state={ state } data-show={ mlJobRowFilterWithText(j.Kind, j.Status, j.VideoTitle, name) }>
+			<div class="proc-job-main">
+				<div class="proc-job-topline">
+					<a href={ templ.SafeURL("/videos/" + j.VideoID.String() + "?section=processing") } class="proc-job-title">{ j.VideoTitle }</a>
+					<span class="proc-kind-tag">{ name }</span>
+					<span class="proc-pill" data-tone={ state }>
+						<span class="proc-pill-dot" aria-hidden="true"></span>
+						if j.Status=="queued" {
+							Queued
+						} else if j.Status=="retry_wait" {
+							Retry scheduled
+						} else {
+							{ state }
 						}
-						if detail.Headline != "" {
-							<p class="text-xs mt-2">{ detail.Headline }</p>
+					</span>
+				</div>
+				if hasPct && j.Status == "processing" {
+					<div class="proc-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={ fmt.Sprint(pct) } aria-label={ name + " progress" }>
+						<span class="proc-progress-track">
+							<span class="proc-progress-fill" style={ fmt.Sprintf("width:%d%%", pct) }></span>
+						</span>
+						<span class="proc-progress-pct">{ fmt.Sprintf("%d%%", pct) }</span>
+					</div>
+				}
+				if wait := mlJobWaitLabel(j.Kind, j.WaitReason, j.ParkedByRuntime); wait != "" {
+					<p class="proc-wait-note">{ wait }</p>
+				}
+				if j.Kind == "transcribe" || detail != "" {
+					<div class="proc-job-meta">
+						if j.Kind == "transcribe" {
+							if progress := mlTranscribeProgress(j.Checkpoint, j.FailureCount); progress != "" {
+								<span>{ progress }</span>
+							}
 						}
-						if detail.Detail != "" {
-							<details id={ "ml-error-" + j.ID.String() } data-preserve-attr="open" class="text-xs text-white/50 mt-2">
-								<summary class="cursor-pointer">Details</summary>
-								<p class="break-all font-mono mt-2">{ detail.Detail }</p>
-							</details>
+						if detail != "" {
+							<span>{ detail }</span>
 						}
 					</div>
-					if mlJobRetryable(j.Status) || j.Status == "superseded" {
-						<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled="$jobsBusy" data-on:click={ fmt.Sprintf("@post('/api/ml-jobs/%s/retry?render=jobs')", j.ID.String()) }>Retry</button>
-					}
-				</article>
+				}
+				<p class="proc-job-telemetry">{ mlJobBudgetLine(j, runtimecfg.Int(ctx, "ml.max_attempts")) }</p>
+				{{ errCopy := mlErrorCopy(j.LastError) }}
+				if (j.Status == "failed" || j.Status == "waiting_model" || j.Status == "waiting_assets" || j.Status == "retry_wait") && errCopy.Headline != "" {
+					<details class="proc-error-details">
+						<summary>{ errCopy.Headline }</summary>
+						if errCopy.Detail != "" {
+							<pre>{ errCopy.Detail }</pre>
+						}
+					</details>
+				}
+			</div>
+			@mlRowActions(j.ID.String(), j.VideoTitle, j.Priority, j.AllowedActions, false)
+		</article>
+	}
+}
+
+type mlGPUUsedMBKey struct{}
+
+// WithMLGPUUsedMB attaches one nvidia-smi memory.used reading, in MB.
+func WithMLGPUUsedMB(ctx context.Context, mb int) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, mlGPUUsedMBKey{}, mb)
+}
+
+func mlGPUUsedMB(ctx context.Context) (int, bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	mb, ok := ctx.Value(mlGPUUsedMBKey{}).(int)
+	return mb, ok
+}
+
+func mlJobsForList(jobs []*db.ListRecentMLJobsRow, sweep bool) []*db.ListRecentMLJobsRow {
+	openVideos := map[string]bool{}
+	for _, j := range jobs {
+		if j == nil || !j.VideoID.Valid || j.Priority >= plugin.PriorityBackground {
+			continue
+		}
+		switch j.Status {
+		case "processing", "queued", "waiting_model", "waiting_assets", "retry_wait", "paused":
+			openVideos[j.VideoID.String()] = true
+		}
+	}
+	out := make([]*db.ListRecentMLJobsRow, 0)
+	for _, j := range jobs {
+		if !mlJobRowVisible(j) {
+			continue
+		}
+		inOpen := j.Priority < plugin.PriorityBackground
+		if j.VideoID.Valid && openVideos[j.VideoID.String()] {
+			inOpen = true
+		}
+		if inOpen == sweep {
+			continue
+		}
+		out = append(out, j)
+	}
+	return out
+}
+
+func mlJobRowVisible(j *db.ListRecentMLJobsRow) bool {
+	if j == nil {
+		return false
+	}
+	if _, ok := mlJobHumanName(j.Kind); !ok {
+		return false
+	}
+	_, ok := mlJobStateWord(j.Status)
+	return ok
+}
+
+func mlJobHumanName(kind string) (string, bool) {
+	workflow, ok := plugin.LookupMLWorkflow(kind)
+	if !ok || workflow.Hidden {
+		return "", false
+	}
+	return workflow.Label, true
+}
+
+templ mlRowActions(id, title string, priority int32, actions []string, video bool) {
+	{{ render, busy := "1", "$jobsBusy" }}
+	if video {
+		{{ render, busy = "video", "false" }}
+	}
+	if len(actions) > 0 {
+		<div class="proc-row-actions">
+			if slices.Contains(actions, "resume") {
+				<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled={ busy } data-on:click={ fmt.Sprintf("@post('/api/ml-jobs/%s/resume?render=%s')", id, render) }>Resume</button>
+			}
+			if slices.Contains(actions, "pause") {
+				<button type="button" class="ghost-btn-sm disabled:opacity-50" data-attr:disabled={ busy } data-on:click={ fmt.Sprintf("@post('/api/ml-jobs/%s/pause?render=%s')", id, render) }>Pause</button>
+			}
+			if slices.Contains(actions, "priority") {
+				<label class="proc-priority-label" title="Lower runs first">
+					Priority
+					<input id={ "ml-job-priority-" + id } type="number" min="1" max="1000" step="1" inputmode="numeric" class="proc-priority-input disabled:opacity-50" value={ fmt.Sprint(priority) } aria-label={ "Priority for " + title + ". Lower runs first." } data-attr:disabled={ busy } data-on:change={ mlJobPriorityPost(id, video) }/>
+				</label>
+			}
+			if slices.Contains(actions, "retry") {
+				<button type="button" id={ "ml-job-retry-" + id } class="btn-secondary btn-sm disabled:opacity-50" data-attr:disabled={ busy } data-on:click={ mlJobRetryPost(id, video) }>Retry</button>
+			}
+			if slices.Contains(actions, "cancel") {
+				<button type="button" class="ghost-btn-sm proc-btn-danger disabled:opacity-50" data-attr:disabled={ busy } data-on:click={ fmt.Sprintf("@post('/api/ml-jobs/%s/cancel?render=%s')", id, render) }>Cancel</button>
 			}
 		</div>
-	</div>
+	}
+}
+
+func mlJobRetryPost(id string, video bool) string {
+	if video {
+		return fmt.Sprintf("@post('/api/ml-jobs/%s/retry?render=video')", id)
+	}
+	return fmt.Sprintf("@post('/api/jobs/ml/%s/retry', {filterSignals: {include: /^$/}})", id)
+}
+
+func mlJobPriorityPost(id string, video bool) string {
+	if video {
+		return fmt.Sprintf("@post('/api/ml-jobs/%s/priority?render=video', {payload: {priority: Number(el.value)}})", id)
+	}
+	return fmt.Sprintf("@post('/api/jobs/ml/%s/priority', {filterSignals: {include: /^$/}, payload: {priority: Number(el.value)}})", id)
+}
+
+func mlReleaseParkedPost() string {
+	return "@post('/api/jobs/ml/release-parked', {filterSignals: {include: /^$/}})"
+}
+
+type mlFilterOption struct {
+	Value string
+	Label string
+}
+
+func mlStatusFilterOptions() []mlFilterOption {
+	return []mlFilterOption{
+		{Value: "all", Label: "All"},
+		{Value: "processing", Label: "Running"},
+		{Value: "queued", Label: "Queued"},
+		{Value: "waiting", Label: "Waiting"},
+		{Value: "cooldown", Label: "Retry scheduled"},
+		{Value: "paused", Label: "Paused"},
+		{Value: "failed", Label: "Failed"},
+		{Value: "succeeded", Label: "Done"},
+	}
+}
+
+func mlKindFilterOptions() []mlFilterOption {
+	options := []mlFilterOption{{Value: "all", Label: "All workflows"}}
+	for _, workflow := range plugin.MLWorkflows {
+		if !workflow.Hidden {
+			options = append(options, mlFilterOption{Value: workflow.Kind, Label: workflow.Label})
+		}
+	}
+	return options
+}
+
+func mlJobStatusBucket(status string) string {
+	switch status {
+	case "retry_wait":
+		return "cooldown"
+	case "waiting_model", "waiting_assets":
+		return "waiting"
+	default:
+		return status
+	}
+}
+
+func mlJobRowFilter(kind, status string) string {
+	return fmt.Sprintf("($mlKind === 'all' || $mlKind === %s) && ($mlStatus === 'all' || $mlStatus === %s)", jobJSON(kind), jobJSON(mlJobStatusBucket(status)))
+}
+
+func mlJobRowFilterWithText(kind, status, title, humanName string) string {
+	haystack := strings.ToLower(strings.TrimSpace(title + " " + humanName + " " + kind))
+	return fmt.Sprintf("(%s) && (!$mlSearch || %s.includes($mlSearch.trim().toLowerCase()))", mlJobRowFilter(kind, status), jobJSON(haystack))
+}
+
+func mlVisibleCountExpr(jobs []*db.ListRecentMLJobsRow) string {
+	if len(jobs) == 0 {
+		return "0"
+	}
+	parts := make([]string, 0, len(jobs))
+	for _, j := range jobs {
+		if j == nil {
+			continue
+		}
+		name, _ := mlJobHumanName(j.Kind)
+		parts = append(parts, fmt.Sprintf("((%s) ? 1 : 0)", mlJobRowFilterWithText(j.Kind, j.Status, j.VideoTitle, name)))
+	}
+	if len(parts) == 0 {
+		return "0"
+	}
+	return strings.Join(parts, " + ")
+}
+
+func mlModelLineState(line string) string {
+	low := strings.ToLower(strings.TrimSpace(line))
+	switch {
+	case strings.HasPrefix(low, "gpu card"):
+		return "gpu"
+	case strings.HasSuffix(low, "· ready"):
+		return "ok"
+	case strings.HasSuffix(low, "· —"):
+		return "idle"
+	case strings.Contains(low, "not installed"):
+		return "warn"
+	default:
+		return "err"
+	}
+}
+
+func mlJobCardPercent(j *db.ListRecentMLJobsRow) (int, bool) {
+	if pct, ok := mlListJobPercent(j); ok {
+		return pct, true
+	}
+	if j == nil || len(j.Checkpoint) == 0 {
+		return 0, false
+	}
+	var body struct {
+		Percent *float64 `json:"percent"`
+		Chunk   int      `json:"chunk"`
+		Chunks  int      `json:"chunks"`
+	}
+	if json.Unmarshal(j.Checkpoint, &body) != nil {
+		return 0, false
+	}
+	if body.Percent != nil {
+		pct := int(math.Round(*body.Percent))
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		return pct, true
+	}
+	if body.Chunks > 0 && body.Chunk >= 0 {
+		pct := int(math.Round(100 * float64(body.Chunk) / float64(body.Chunks)))
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		return pct, true
+	}
+	return 0, false
+}
+
+func mlVisibleCountByStatus(openJobs, sweepJobs []*db.ListRecentMLJobsRow, sweepOn bool, status string) int {
+	n := 0
+	count := func(rows []*db.ListRecentMLJobsRow) {
+		for _, j := range rows {
+			if j == nil {
+				continue
+			}
+			if status == "all" || mlJobStatusBucket(j.Status) == status {
+				n++
+			}
+		}
+	}
+	count(openJobs)
+	if sweepOn {
+		count(sweepJobs)
+	}
+	return n
+}
+
+func mlVisibleCountByKind(openJobs, sweepJobs []*db.ListRecentMLJobsRow, sweepOn bool, kind string) int {
+	n := 0
+	count := func(rows []*db.ListRecentMLJobsRow) {
+		for _, j := range rows {
+			if j == nil {
+				continue
+			}
+			if kind == "all" || j.Kind == kind {
+				n++
+			}
+		}
+	}
+	count(openJobs)
+	if sweepOn {
+		count(sweepJobs)
+	}
+	return n
+}
+
+func mlJobStateWord(status string) (string, bool) {
+	switch status {
+	case "processing":
+		return "running", true
+	case "queued", "waiting_model", "waiting_assets", "retry_wait":
+		return "waiting", true
+	case "paused":
+		return "paused", true
+	case "failed":
+		return "failed", true
+	case "succeeded":
+		return "done", true
+	default:
+		return "", false
+	}
+}
+
+func mlJobSpan(j *db.ListRecentMLJobsRow) string {
+	if j == nil {
+		return ""
+	}
+	if msg := mlCheckpointMessage(j.Checkpoint); msg != "" {
+		return msg
+	}
+	name, _ := mlJobHumanName(j.Kind)
+	return name
+}
+
+func mlCheckpointFields(raw []byte) (message string, sliceEnd *float64) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var body struct {
+		Message  string   `json:"message"`
+		SliceEnd *float64 `json:"slice_end"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(body.Message), body.SliceEnd
+}
+
+func mlCheckpointMessage(raw []byte) string {
+	message, _ := mlCheckpointFields(raw)
+	return message
+}
+
+func mlJobPercent(sliceEnd float64, duration int32) int {
+	pct := int(math.Round(100 * sliceEnd / float64(duration)))
+	if pct < 0 {
+		return 0
+	}
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+func mlListJobPercent(j *db.ListRecentMLJobsRow) (int, bool) {
+	if j == nil || j.DurationSeconds == nil || *j.DurationSeconds <= 0 {
+		return 0, false
+	}
+	_, sliceEnd := mlCheckpointFields(j.Checkpoint)
+	if sliceEnd == nil {
+		return 0, false
+	}
+	return mlJobPercent(*sliceEnd, *j.DurationSeconds), true
+}
+
+func mlJobAgeLabel(created, now time.Time) string {
+	if created.IsZero() || now.IsZero() {
+		return ""
+	}
+	secs := int(now.Sub(created).Seconds())
+	if secs < 0 {
+		secs = 0
+	}
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	return fmt.Sprintf("%dm", secs/60)
+}
+
+func mlJobUpdatedLabel(updated time.Time) string {
+	if updated.IsZero() {
+		return ""
+	}
+	return archiveTimeLabel(updated)
+}
+
+func mlJobListLine(j *db.ListRecentMLJobsRow, now time.Time) string {
+	if j == nil {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	if pct, ok := mlListJobPercent(j); ok {
+		parts = append(parts, fmt.Sprintf("%d%%", pct))
+	}
+	if j.CreatedAt.Valid {
+		if age := mlJobAgeLabel(j.CreatedAt.Time, now); age != "" {
+			parts = append(parts, age)
+		}
+	}
+	if j.UpdatedAt.Valid {
+		if updated := mlJobUpdatedLabel(j.UpdatedAt.Time); updated != "" {
+			parts = append(parts, updated)
+		}
+	}
+	if msg := mlCheckpointMessage(j.Checkpoint); msg != "" {
+		parts = append(parts, msg)
+	} else if j.Kind == "align_words" && j.Status != "succeeded" {
+		var progress struct {
+			Next      int `json:"next_cue"`
+			Total     int `json:"cue_count"`
+			Remaining int `json:"unresolved_cues"`
+		}
+		if json.Unmarshal(j.Checkpoint, &progress) == nil {
+			if progress.Next > 0 && progress.Next < progress.Total {
+				parts = append(parts, fmt.Sprintf("Next cue %d of %d", progress.Next+1, progress.Total))
+			}
+			if progress.Remaining == 1 {
+				parts = append(parts, "1 unresolved cue")
+			} else if progress.Remaining > 1 {
+				parts = append(parts, fmt.Sprintf("%d unresolved cues", progress.Remaining))
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func mlJobWaitLabel(kind, reason, runtime string) string {
+	var label string
+	if name, ok := mlJobWaitKind(reason, "dependency:"); ok {
+		label = "Waiting for " + strings.ToLower(name)
+	}
+	if name, ok := mlJobWaitKind(reason, "cancelled:"); ok {
+		label = "Waiting because " + strings.ToLower(name) + " were cancelled"
+	}
+	if name, ok := mlJobWaitKind(reason, "missing_file:"); ok {
+		label = "The video file is missing, so " + strings.ToLower(name) + " cannot run"
+	}
+	if _, ok := mlJobWaitKind(reason, "coverage_low:"); ok {
+		label = "Captions cover too little of the file, so this stays waiting"
+	}
+	if recovery := mlJobWaitRecovery(kind, reason); recovery != "" && label != "" {
+		label += ". " + recovery
+	}
+	switch reason {
+	case "assets":
+		label = "Waiting for assets"
+	case "vram":
+		label = "Waiting for GPU memory"
+	case "capacity":
+		label = "Waiting for worker capacity"
+	case "yield":
+		label = "Yielded to higher-priority GPU work"
+	case "backoff":
+		label = "Retry backoff"
+	case "runtime_down":
+		label = "Runtime down"
+	}
+	if runtime != "" {
+		if label != "" {
+			label += " · "
+		}
+		label += "parked by " + runtime
+	}
+	return label
+}
+
+func mlJobWaitRecovery(kind, reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "cancelled:"):
+		return "Queue that step again on purpose to continue. A cancelled job stays cancelled"
+	case strings.HasPrefix(reason, "missing_file:"):
+		return "Restore the file to continue. A deleted video stays deleted"
+	case strings.HasPrefix(reason, "coverage_low:"):
+		return "Store a fuller transcript to continue"
+	case reason == "dependency:transcribe":
+		return "A caption gap-fill is queued only when the file is present and no full-file caption job is already active"
+	case reason == "dependency:diarize":
+		return "A speaker job that failed on one unusable cue is queued again. A cancelled speaker job stays cancelled"
+	case reason == "dependency:audio_events":
+		return "A sound-event job that failed on one unusable cue is queued again. A cancelled sound-event job stays cancelled"
+	case reason == "dependency:voice_match" && kind == "context_windows":
+		return "Voice match is not stored yet. Context does not wait on voice match. This wait belongs to a later step"
+	default:
+		return ""
+	}
+}
+
+func mlJobWaitKind(reason, prefix string) (string, bool) {
+	if !strings.HasPrefix(reason, prefix) {
+		return "", false
+	}
+	return mlJobHumanName(strings.TrimPrefix(reason, prefix))
+}
+
+func mlJobBudgetLine(j *db.ListRecentMLJobsRow, maxAttempts int) string {
+	if j == nil {
+		return ""
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 50
+	}
+	parts := make([]string, 0, 5)
+	if j.Kind == "transcribe" {
+		parts = append(parts, "attempt cap exempt")
+	} else {
+		parts = append(parts, fmt.Sprintf("claims %d/%d", j.AttemptCapCount, maxAttempts))
+	}
+	parts = append(parts, fmt.Sprintf("%d lifetime attempts", j.Attempts), fmt.Sprintf("%d failures", j.FailureCount))
+	if j.TransportFailures > 0 {
+		parts = append(parts, fmt.Sprintf("%d consecutive transport drops", j.TransportFailures))
+	}
+	if j.RetryAt.Valid {
+		if !j.RetryAt.Time.After(time.Now()) {
+			parts = append(parts, "retry due")
+		} else {
+			parts = append(parts, "next retry "+archiveTimeLabel(j.RetryAt.Time))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func mlModelLines(health []*db.MlRuntimeHealth, gpuMB int, gpuOK bool) []string {
+	return mlModelLinesForContext(context.Background(), health, gpuMB, gpuOK)
+}
+
+func mlModelLinesForContext(ctx context.Context, health []*db.MlRuntimeHealth, gpuMB int, gpuOK bool) []string {
+	byKind := map[string]*db.MlRuntimeHealth{}
+	for _, h := range health {
+		if h != nil && h.Kind != "" {
+			byKind[h.Kind] = h
+		}
+	}
+	contextLabel := strings.TrimSpace(runtimecfg.String(ctx, "ml.context_model"))
+	if contextLabel == "" {
+		contextLabel = "Context model"
+	}
+	type modelLine struct {
+		label string
+		kind  string
+		gpu   bool
+	}
+	specs := []modelLine{
+		{label: "Whisper", kind: "transcribe", gpu: true},
+		{label: "Nemotron", kind: "diarize", gpu: true},
+		{label: contextLabel, kind: "context_windows", gpu: true},
+		{label: "Vision / Faces", kind: "vision", gpu: true},
+		{label: "Resemblyzer", kind: "voice_match", gpu: false},
+		{label: "YAMNet", kind: "audio_events", gpu: false},
+		{label: "Sentiment", kind: "speech_tone", gpu: false},
+		{label: "Toxicity", kind: "speech_tone", gpu: false},
+	}
+	lines := make([]string, 0, len(specs)+1)
+	if gpuOK {
+		lines = append(lines, fmt.Sprintf("GPU card · total %d MB", gpuMB))
+	} else {
+		lines = append(lines, "GPU card · total —")
+	}
+	for _, spec := range specs {
+		healthRow := byKind[spec.kind]
+		if (spec.label == "Sentiment" || spec.label == "Toxicity") && byKind["textcls"] != nil {
+			healthRow = byKind["textcls"]
+		}
+		if spec.kind == "vision" && healthRow == nil {
+			healthRow = byKind["face_index"]
+		}
+		lines = append(lines, mlModelLine(spec.label, healthRow, spec.gpu))
+	}
+	return lines
+}
+
+func mlModelLine(label string, h *db.MlRuntimeHealth, _ bool) string {
+	if h == nil {
+		return label + " · —"
+	}
+	errText := strings.TrimSpace(h.LastError)
+	if errText == "" {
+		return label + " · ready"
+	}
+	if mlMissingWeight(errText) {
+		return label + " · Not installed"
+	}
+	if strings.Contains(strings.ToLower(errText), "runtime is down") || strings.Contains(strings.ToLower(errText), "health not reported") {
+		return label + " · down · " + errText
+	}
+	return label + " · " + errText
+}
+
+func mlMissingWeight(errText string) bool {
+	low := strings.ToLower(errText)
+	return strings.Contains(low, "not installed") || strings.Contains(low, "no such file") || strings.Contains(low, "missing weight")
 }
 
 func jobSource(job *db.DownloadJob) string {
@@ -281,44 +994,86 @@ func jobMatches(job *db.DownloadJob) string {
 	return fmt.Sprintf("($jobsStatus === 'all' || $jobsStatus === %s) && %s.includes($jobsSearch.trim().toLowerCase())", jobJSON(string(job.Status)), jobJSON(strings.ToLower(job.URL+" "+jobSource(job)+" "+job.ID.String())))
 }
 
-func visibleJobIDs(jobs []*db.DownloadJob) string {
+func visibleJobIDs(jobs []*db.ListRecentDownloadJobsRow) string {
 	parts := make([]string, 0, len(jobs))
-	for _, job := range jobs {
+	for _, row := range jobs {
+		job := downloadJobPtr(row)
+		if job == nil {
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("((%s) ? %s : null)", jobMatches(job), jobJSON(job.ID.String())))
 	}
 	return "[" + strings.Join(parts, ",") + "].filter(Boolean)"
 }
 
-func mlJobMatches(kind, status string) string {
+func mlJobMatches(kind, status string, duration *int32) string {
 	kindExpr := fmt.Sprintf("($mlKind === 'all' || $mlKind === %s)", jobJSON(kind))
+	laneExpr := fmt.Sprintf("(!$mlLane || $mlLane === 'all' || $mlLane === %s)", jobJSON(mlDurationLane(duration)))
 	statusGroup := status
 	switch status {
-	case "queued", "retry_wait":
+	case "queued":
 		statusGroup = "queued"
-	case "processing", "waiting_model", "waiting_assets":
-		statusGroup = "processing"
+	case "retry_wait":
+		statusGroup = "cooldown"
+	case "waiting_model", "waiting_assets":
+		statusGroup = "waiting"
 	}
-	return fmt.Sprintf("%s && ($mlStatus === 'all' || $mlStatus === %s)", kindExpr, jobJSON(statusGroup))
+	return fmt.Sprintf("%s && %s && ($mlStatus === 'all' || $mlStatus === %s)", kindExpr, laneExpr, jobJSON(statusGroup))
 }
 
-func jobCount(jobs []*db.DownloadJob, status string) int {
+func jobCount(jobs []*db.ListRecentDownloadJobsRow, status string) int {
+	rows := collapseJobRows(jobs)
 	if status == "all" {
-		return len(jobs)
+		return len(rows)
 	}
 	n := 0
-	for _, job := range jobs {
-		if string(job.Status) == status {
+	for _, job := range rows {
+		if job != nil && string(job.Status) == status {
 			n++
 		}
 	}
 	return n
 }
 
+func showStopAndKeep(job *db.DownloadJob) bool {
+	if job == nil || job.FinishPartial || job.Kind != "video" || job.Refresh {
+		return false
+	}
+	return job.Status == "processing"
+}
+
+func showArchivePartial(job *db.DownloadJob) bool {
+	if job == nil || job.Kind != "video" || job.Refresh || job.VideoID.Valid {
+		return false
+	}
+	return job.Status == "failed"
+}
+
+func downloadStopping(job *db.DownloadJob) bool {
+	return job != nil && job.FinishPartial && job.Status == "processing"
+}
+
 func jobStage(job *db.DownloadJob) string {
+	if job.Kind == "comments" || job.Kind == "live-chat" {
+		switch job.Status {
+		case "queued":
+			return "Waiting for a manual comment/chat fetch worker"
+		case "processing":
+			return "Fetching requested comments/chat · open logs for output"
+		case "succeeded":
+			return "Requested comments/chat fetch complete"
+		case "failed":
+			return "Requested comments/chat fetch failed · review the error below"
+		}
+	}
+
 	switch job.Status {
 	case "queued":
 		return "Waiting for a download worker"
 	case "processing":
+		if job.FinishPartial {
+			return "Stopping · archiving what has already downloaded"
+		}
 		return "Downloading · open logs for live output"
 	case "succeeded":
 		return "Download complete"

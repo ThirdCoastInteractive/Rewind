@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -16,10 +17,13 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/modelruntime"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/pkg/censor"
+	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
 // Register installs session-authenticated settings and model endpoints.
 func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection) {
+	live := plugin.LiveIngest() != nil
 	guard := func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			id, _, err := common.RequireSessionUser(c, sm)
@@ -67,8 +71,15 @@ func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection)
 	}, guard)
 	e.PUT("/api/settings/live", func(c echo.Context) error {
 		var in runtimecfg.Snapshot
-		if err := json.NewDecoder(http.MaxBytesReader(c.Response(), c.Request().Body, 64<<10)).Decode(&in); err != nil {
+		decoder := json.NewDecoder(http.MaxBytesReader(c.Response(), c.Request().Body, 64<<10))
+		decoder.UseNumber()
+		if err := decoder.Decode(&in); err != nil {
 			return echo.NewHTTPError(400, "invalid settings object")
+		}
+		for key := range in {
+			if !live && modelruntime.WorkspaceSetting(key) {
+				return echo.NewHTTPError(http.StatusConflict, "Use Models to change processing settings and tested defaults.")
+			}
 		}
 		id, _, _ := common.RequireSessionUser(c, sm)
 		if err := runtimecfg.Save(c.Request().Context(), dbc, id, in); err != nil {
@@ -76,8 +87,35 @@ func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		}
 		return c.JSON(200, map[string]string{"status": "saved"})
 	}, guard)
+	e.POST("/api/settings/censor-lexicon", func(c echo.Context) error {
+		ctx := c.Request().Context()
+		values, err := runtimecfg.Read(ctx, dbc)
+		if err != nil {
+			return err
+		}
+		extra, allow, err := censor.EditLexicon(snapshotString(values["censor.extra"]), snapshotString(values["censor.allow"]), c.QueryParam("action"), c.QueryParam("word"))
+		if err != nil {
+			return render(c, err.Error())
+		}
+		id, _, _ := common.RequireSessionUser(c, sm)
+		if err = runtimecfg.Save(ctx, dbc, id, runtimecfg.Snapshot{"censor.extra": extra, "censor.allow": allow}); err != nil {
+			return render(c, err.Error())
+		}
+		word := strings.TrimSpace(c.QueryParam("word"))
+		message := "Added " + word + ". Later exports use the updated list."
+		switch c.QueryParam("action") {
+		case "remove":
+			message = "Removed " + word + ". Later exports use the updated list."
+		case "restore":
+			message = "Put " + word + " back. Later exports use the updated list."
+		}
+		return render(c, message)
+	}, guard)
 	e.PUT("/api/settings/live/:key", func(c echo.Context) error {
 		key := c.Param("key")
+		if !live && modelruntime.WorkspaceSetting(key) {
+			return echo.NewHTTPError(http.StatusConflict, "Use Models to change processing settings and tested defaults.")
+		}
 		raw := c.QueryParam("value")
 		var value any = raw
 		for _, d := range runtimecfg.Registry {
@@ -90,6 +128,16 @@ func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection)
 					}
 					value = v
 				case "number":
+					if !d.Fractional() {
+						if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+							value = n
+							break
+						}
+					}
+					if key == runtimecfg.LibraryMaxBytes {
+						value = json.Number(raw)
+						break
+					}
 					v, err := strconv.ParseFloat(raw, 64)
 					if err != nil {
 						return render(c, "Invalid number")
@@ -104,6 +152,9 @@ func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		}
 		return render(c, "Saved. Services apply changes at their next job or checkpoint.")
 	}, guard)
+	if !live {
+		return
+	}
 	e.GET("/api/models", func(c echo.Context) error {
 		result, err := modelruntime.Request(c.Request().Context(), "/v1/models", nil)
 		if err != nil {
@@ -141,7 +192,7 @@ func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		ctx := c.Request().Context()
 		id, _, _ := common.RequireSessionUser(c, sm)
 		key, model := c.QueryParam("key"), c.QueryParam("model")
-		if key != "agent.model" && key != "ml.context_model" && key != "whisper.model" {
+		if !modelruntime.IsModelAssignment(key) {
 			return echo.NewHTTPError(400, "Unsupported assignment")
 		}
 		inventory, err := modelruntime.Request(ctx, "/v1/models", nil)
@@ -211,36 +262,19 @@ func Register(e *echo.Echo, sm *auth.SessionManager, dbc *db.DatabaseConnection)
 	}, guard)
 }
 
+func snapshotString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
 func validateAssignment(raw []byte, key, model string) error {
-	var in struct {
-		Ollama  struct{ Models []struct{ Name string } }
-		Details map[string]struct{ Capabilities []string }
-		Whisper []struct {
-			Name      string
-			Installed bool
+	for _, row := range modelruntime.InventoryRows(raw) {
+		if row.Name != model {
+			continue
 		}
-	}
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return fmt.Errorf("could not read model inventory")
-	}
-	if key == "whisper.model" {
-		for _, m := range in.Whisper {
-			if m.Name == model && m.Installed {
+		for _, assignment := range row.Assignments {
+			if assignment.Key == key {
 				return nil
-			}
-		}
-	} else {
-		required := "completion"
-		if key == "agent.model" {
-			required = "tools"
-		}
-		for _, m := range in.Ollama.Models {
-			if m.Name == model {
-				for _, cap := range in.Details[model].Capabilities {
-					if cap == required {
-						return nil
-					}
-				}
 			}
 		}
 	}

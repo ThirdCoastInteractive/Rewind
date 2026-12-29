@@ -11,13 +11,25 @@ import (
 
 // Command represents an ffmpeg command being built.
 type Command struct {
-	input        string
-	output       string
-	preInput     []string // args before -i (like -ss for input seeking)
-	postInput    []string // args after -i
-	filters      []string // collected -vf filters
-	audioFilters []string // collected -af filters
-	rawArgs      []string // when set, Build() returns this verbatim (for multi-input commands)
+	input                                   string
+	output                                  string
+	preInput                                []string // args before -i (like -ss for input seeking)
+	postInput                               []string // args after -i
+	filters                                 []string // collected -vf filters
+	audioFilters                            []string // collected -af filters
+	extraInputs                             []string // additional -i paths after the primary input
+	filterComplex                           string   // when set, Build emits this instead of -vf/-af
+	filterMaps                              []string
+	censorBed                               string // optional prebuilt replacement bed for multicam
+	censorEnable                            string
+	exportThreads                           int      // one export encode; 0 leaves thread flags off
+	scaleFlags                              string   // empty keeps the lanczos export scaler
+	rawArgs                                 []string // when set, Build() returns this verbatim (for multi-input commands)
+	mixLanes                                []MixLane
+	effects                                 []TimedEffect
+	effectTrimStartUS, effectTrimDurationUS int64
+	exportLoudnorm                          string
+	skipMasterLoudnorm                      bool // intermediate batches and programs with only synthetic silence
 }
 
 // VideoFilterStrings returns the compiled video filter strings.
@@ -28,9 +40,11 @@ func (c *Command) VideoFilterStrings() []string { return c.filters }
 // Used by stitch builder to extract per-segment filter strings.
 func (c *Command) AudioFilterStrings() []string { return c.audioFilters }
 
-// SetMeasuredLoudnorm rewrites loudnorm filters to a linear second pass.
-func (c *Command) SetMeasuredLoudnorm(targetI float64, m *LoudnormMeasurement) {
-	c.audioFilters = ReplaceLoudnorm(c.audioFilters, targetI, m)
+// SetFinalExportAudio normalizes the rendered export mix once after its other
+// audio filters and pins that mix at 48 kHz. Filter-complex censor mixes do
+// the same in the graph because ffmpeg ignores -af when a complex graph is mapped.
+func (c *Command) SetFinalExportAudio() {
+	c.audioFilters = FinalExportAudioFilters(c.audioFilters)
 }
 
 // Option modifies a Command. Options are composable and order-independent
@@ -60,7 +74,7 @@ func NewCommand(input, output string, opts ...Option) *Command {
 // Build returns the complete ffmpeg argument list.
 func (c *Command) Build() []string {
 	if c.rawArgs != nil {
-		return c.rawArgs
+		return withDecoderThreads(c.rawArgs, exportDecoderThreads(c.exportThreads, countInputs(c.rawArgs)))
 	}
 	args := []string{"-hide_banner", "-y"}
 
@@ -69,18 +83,32 @@ func (c *Command) Build() []string {
 
 	// Input
 	args = append(args, "-i", c.input)
-
-	// Post-input args
-	args = append(args, c.postInput...)
-
-	// Combine video filters
-	if len(c.filters) > 0 {
-		args = append(args, "-vf", strings.Join(c.filters, ","))
+	for _, in := range c.extraInputs {
+		args = append(args, "-i", in)
 	}
 
-	// Combine audio filters
-	if len(c.audioFilters) > 0 {
-		args = append(args, "-af", strings.Join(c.audioFilters, ","))
+	// A second audio input cannot share -vf/-af with -filter_complex.
+	// The graph already contains any video filters and maps its own outputs.
+	if c.filterComplex != "" {
+		args = appendFilterComplex(args, c.filterComplex, c.exportThreads)
+		for _, m := range c.filterMaps {
+			args = append(args, "-map", m)
+		}
+	}
+
+	// Post-input args. -threads sits with the video codec, not after the graph.
+	args = append(args, withCodecThreads(c.postInput, c.exportThreads)...)
+
+	if c.filterComplex == "" {
+		// Combine video filters
+		if len(c.filters) > 0 {
+			args = append(args, "-vf", strings.Join(c.filters, ","))
+		}
+
+		// Combine audio filters. A bare loudnorm would target ffmpeg's -24 default.
+		if len(c.audioFilters) > 0 {
+			args = append(args, "-af", strings.Join(c.audioFilters, ","))
+		}
 	}
 
 	// Auto-apply faststart for MP4/M4A outputs
@@ -92,7 +120,50 @@ func (c *Command) Build() []string {
 	// Output
 	args = append(args, c.output)
 
-	return args
+	return withDecoderThreads(args, exportDecoderThreads(c.exportThreads, countInputs(args)))
+}
+
+func exportDecoderThreads(exportThreads, inputCount int) int {
+	if exportThreads < 1 || inputCount < 1 {
+		return 0
+	}
+	// Share the export's thread budget across decoder pools, with enough
+	// parallelism for a single high-resolution input and a hard per-input cap.
+	threads := exportThreads / inputCount
+	if threads < 1 {
+		threads = 1
+	}
+	if threads > 4 {
+		threads = 4
+	}
+	return threads
+}
+
+func countInputs(args []string) int {
+	n := 0
+	for _, arg := range args {
+		if arg == "-i" {
+			n++
+		}
+	}
+	return n
+}
+
+// UseFilterComplex maps a graph instead of -vf and -af. extra are additional inputs.
+func (c *Command) UseFilterComplex(extra []string, graph string, maps []string) {
+	c.extraInputs = extra
+	c.filterComplex = graph
+	c.filterMaps = maps
+}
+
+// RunArgs runs ffmpeg with the given argument list.
+func RunArgs(ctx context.Context, args []string) error {
+	return run(ctx, args, nil)
+}
+
+// RunArgsCapture runs ffmpeg with an explicit argument list and captures stderr.
+func RunArgsCapture(ctx context.Context, args []string) RunResult {
+	return runCapture(ctx, args)
 }
 
 // Run executes the ffmpeg command.
@@ -195,6 +266,13 @@ func Preset(name string) Option {
 	})
 }
 
+// FastScale selects the fast_bilinear scaler for a preview export.
+func FastScale() Option {
+	return OptionFunc(func(cmd *Command) {
+		cmd.scaleFlags = "fast_bilinear"
+	})
+}
+
 // PixelFormat sets the pixel format (-pix_fmt).
 func PixelFormat(fmt string) Option {
 	return OptionFunc(func(cmd *Command) {
@@ -275,6 +353,15 @@ func AudioFilter(f string) Option {
 	})
 }
 
+// WithCensorBed mixes a prebuilt replacement bed during enable.
+// Multicam reads this because its graph is assembled inside the command.
+func WithCensorBed(path, enable string) Option {
+	return OptionFunc(func(cmd *Command) {
+		cmd.censorBed = path
+		cmd.censorEnable = enable
+	})
+}
+
 // --- Output Options ---
 
 // SingleImage tells the image2 muxer to overwrite one file instead of
@@ -338,6 +425,19 @@ func formatDuration(d time.Duration) string {
 	// Format as seconds with millisecond precision for ffmpeg
 	secs := d.Seconds()
 	return strconv.FormatFloat(secs, 'f', 3, 64)
+}
+
+func formatDurationPrecise(d time.Duration) string {
+	// Keep nanosecond precision for segment seeks and trims. Repeated cuts can
+	// otherwise lose sub-millisecond time at every input boundary.
+	value := strconv.FormatFloat(d.Seconds(), 'f', 9, 64)
+	value = strings.TrimRight(value, "0")
+	if strings.HasSuffix(value, ".") {
+		value += "000"
+	} else if dot := strings.IndexByte(value, '.'); dot >= 0 && len(value)-dot-1 < 3 {
+		value += strings.Repeat("0", 3-(len(value)-dot-1))
+	}
+	return value
 }
 
 func itoa(n int) string {

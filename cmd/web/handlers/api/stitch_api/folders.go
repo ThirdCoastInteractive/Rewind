@@ -1,14 +1,19 @@
 package stitch_api
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
+	"github.com/starfederation/datastar-go/datastar"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/stitch"
 )
 
 func stitchReturnURL(c echo.Context) string {
@@ -51,7 +56,7 @@ func HandleCreateFolder(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 		if err != nil {
 			return c.String(http.StatusConflict, "could not create folder")
 		}
-		return c.Redirect(http.StatusFound, stitchReturnURL(c))
+		return stitchFolderRefresh(c, stitchReturnURL(c))
 	}
 }
 
@@ -72,7 +77,7 @@ func HandleDeleteFolder(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 		}); err != nil {
 			return c.String(http.StatusInternalServerError, "could not delete folder")
 		}
-		return c.Redirect(http.StatusFound, "/stitch")
+		return stitchFolderRefresh(c, "/stitch")
 	}
 }
 
@@ -98,13 +103,47 @@ func HandleMoveProject(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo
 				return c.String(http.StatusBadRequest, "invalid folder")
 			}
 		}
-		if err := dbc.Queries(c.Request().Context()).MoveStitchProject(c.Request().Context(), &db.MoveStitchProjectParams{
-			FolderID:  folderID,
-			ID:        id,
-			CreatedBy: userUUID,
-		}); err != nil {
+		ctx := c.Request().Context()
+		q := dbc.Queries(ctx)
+		project, lookupErr := q.GetStitchProject(ctx, id)
+		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
 			return c.String(http.StatusInternalServerError, "could not move project")
 		}
-		return c.Redirect(http.StatusFound, stitchReturnURL(c))
+		if lookupErr == nil && project != nil && project.CreatedBy == userUUID {
+			if err := q.MoveStitchProject(ctx, &db.MoveStitchProjectParams{
+				FolderID:  folderID,
+				ID:        id,
+				CreatedBy: userUUID,
+			}); err != nil {
+				return c.String(http.StatusInternalServerError, "could not move project")
+			}
+			stitch.NoteProjectChange(ctx, dbc, id, false)
+			return stitchFolderRefresh(c, stitchReturnURL(c))
+		}
+		if lookupErr == nil && project != nil {
+			granted, grantErr := q.HasStitchEditorGrant(ctx, &db.HasStitchEditorGrantParams{ProjectID: id, UserID: userUUID})
+			if grantErr != nil {
+				return c.String(http.StatusInternalServerError, "could not move project")
+			}
+			if granted {
+				if err := q.UpsertStitchProjectPlacement(ctx, &db.UpsertStitchProjectPlacementParams{
+					UserID:    userUUID,
+					ProjectID: id,
+					FolderID:  folderID,
+				}); err != nil {
+					return c.String(http.StatusInternalServerError, "could not move project")
+				}
+				return stitchFolderRefresh(c, stitchReturnURL(c))
+			}
+		}
+		return c.String(http.StatusNotFound, "could not move project")
 	}
+}
+
+func stitchFolderRefresh(c echo.Context, destination string) error {
+	if c.Request().Header.Get("X-Rewind-Stitch-Library") == "true" {
+		href, _ := json.Marshal(destination)
+		return datastar.NewSSE(c.Response().Writer, c.Request()).ExecuteScript("window.RewindStitchLibrary?.load(" + string(href) + ", 'replace')")
+	}
+	return c.Redirect(http.StatusFound, destination)
 }

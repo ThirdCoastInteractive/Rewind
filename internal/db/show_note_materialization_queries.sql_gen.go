@@ -12,14 +12,32 @@ import (
 )
 
 const claimNoteMaterialization = `-- name: ClaimNoteMaterialization :one
+WITH exhausted AS (
+ UPDATE show_note_materializations
+ SET status='failed', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END, lease_token=NULL
+ WHERE thread_id IN (
+   SELECT thread_id FROM show_note_materializations WHERE status='pending' AND attempts>=5
+   ORDER BY retry_at,thread_id LIMIT 100 FOR UPDATE SKIP LOCKED
+ )
+ RETURNING thread_id
+)
 UPDATE show_note_materializations SET lease_token=gen_random_uuid(),retry_at=now()+interval '2 minutes',attempts=attempts+1
-WHERE thread_id=(SELECT thread_id FROM show_note_materializations WHERE status='pending' AND retry_at<=now() ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING thread_id, show_note_id, user_id, accepted_revision, base_markdown, proposed_markdown, status, lease_token, retry_at, last_error, attempts
+WHERE thread_id=(SELECT thread_id FROM show_note_materializations WHERE status='pending' AND attempts<5 AND retry_at<=now() ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING thread_id, show_note_id, user_id, accepted_revision, base_markdown, proposed_markdown, status, lease_token, retry_at, last_error, attempts
 `
 
 // ClaimNoteMaterialization
 //
+//	WITH exhausted AS (
+//	 UPDATE show_note_materializations
+//	 SET status='failed', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END, lease_token=NULL
+//	 WHERE thread_id IN (
+//	   SELECT thread_id FROM show_note_materializations WHERE status='pending' AND attempts>=5
+//	   ORDER BY retry_at,thread_id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	 )
+//	 RETURNING thread_id
+//	)
 //	UPDATE show_note_materializations SET lease_token=gen_random_uuid(),retry_at=now()+interval '2 minutes',attempts=attempts+1
-//	WHERE thread_id=(SELECT thread_id FROM show_note_materializations WHERE status='pending' AND retry_at<=now() ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING thread_id, show_note_id, user_id, accepted_revision, base_markdown, proposed_markdown, status, lease_token, retry_at, last_error, attempts
+//	WHERE thread_id=(SELECT thread_id FROM show_note_materializations WHERE status='pending' AND attempts<5 AND retry_at<=now() ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING thread_id, show_note_id, user_id, accepted_revision, base_markdown, proposed_markdown, status, lease_token, retry_at, last_error, attempts
 func (q *Queries) ClaimNoteMaterialization(ctx context.Context) (*ShowNoteMaterialization, error) {
 	row := q.db.QueryRow(ctx, claimNoteMaterialization)
 	var i ShowNoteMaterialization

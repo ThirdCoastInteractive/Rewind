@@ -32,6 +32,6 @@ func HandleDelete(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		if err := dbc.Queries(c.Request().Context()).DeleteMarker(c.Request().Context(), markerUUID); err != nil {
 			return c.String(500, "failed to delete marker")
 		}
-		return c.NoContent(204)
+		return c.String(200, "deleted")
 	}
 }

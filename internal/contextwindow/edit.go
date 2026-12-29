@@ -59,7 +59,7 @@ func Edit(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID, p Pat
 	if e != nil {
 		return nil, e
 	}
-	if e = Validate(a.StartTs, a.EndTs, a.Title, v.DurationSeconds); e != nil {
+	if e = ValidateForVideo(a.StartTs, a.EndTs, a.Title, v); e != nil {
 		return nil, e
 	}
 	row, e := q.UpdateContextWindow(ctx, a)

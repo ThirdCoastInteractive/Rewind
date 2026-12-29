@@ -1,0 +1,137 @@
+package templates
+
+import (
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchCaptionPreview renders the server-driven caption styling and preview controls.
+templ StitchCaptionPreview(projectID string, revision int64, readOnly bool, fonts []string, presets []StitchCaptionPresetOption, width, height int, initialStyle stitch.CaptionStyle, initialCaptionID string) {
+	{{ previewStyle := captionPreviewInitialStyle(width, height, initialStyle) }}
+	<div class="stitch-caption-preview" data-indicator:caption-preview data-attr:aria-busy="$captionPreview" data-signals={ captionPreviewSignals(revision, width, height, initialStyle, initialCaptionID) } data-effect={ "$agentEditorContext && $agentEditorContext.project_id == '" + projectID + "' ? ($revision = Math.max($revision, $agentEditorContext.revision)) : null" } data-on:input__debounce.500ms={ "@post('/api/stitch/projects/" + projectID + "/captions/preview')" }>
+		<header class="stitch-caption-editor-heading"><div><span class="stitch-caption-eyebrow">STITCH / CAPTIONS</span><h3>Caption style</h3></div><button type="button" data-tab="edit" aria-label="Back to editor">Back to editor</button></header>
+		<div class="stitch-caption-editor-layout">
+			<fieldset class="stitch-caption-controls" disabled?={ readOnly || !captionPreviewTeaserCanvas(width, height) }>
+				<legend class="sr-only">Caption style controls</legend>
+				if !captionPreviewTeaserCanvas(width, height) {
+					<p class="stitch-caption-format-note" role="note">Teaser caption styling requires a portrait canvas with height 1.6–1.9 times its width (for example, 1080 × 1920). This project is { strconv.Itoa(width) } × { strconv.Itoa(height) }; resize the canvas to enable these controls.</p>
+				}
+				<h4>Preset</h4>
+				@StitchCaptionPresetChips(projectID, presets, "")
+				<div class="stitch-caption-preset-save">
+					<label>Save current style as <input type="text" maxlength="80" data-bind="caption.preset_name" placeholder="Preset name"/></label>
+					if !readOnly {
+						<button type="button" data-on:click={ "@post('/api/stitch/projects/" + projectID + "/captions/save-preset')" }>Save as preset</button>
+					}
+				</div>
+				<div class="stitch-caption-section-heading"><h4>Font</h4><a href="/settings/fonts">Manage fonts</a></div>
+				<div class="stitch-caption-font-list" aria-label="Available fonts">
+					for _, font := range fonts {
+						<button type="button" class={ templ.KV("is-selected", font == previewStyle.Font) } data-class:is-selected={ captionStyleFontActive(font) } data-on:click={ captionStyleFontAction(projectID, font) }><span style={ "font-family:'" + font + "',sans-serif" }>{ font }</span><small>available</small></button>
+					}
+				</div>
+				<h4>Style</h4>
+				<div class="stitch-caption-style-grid">
+					<label>Size <input type="number" min="8" max="240" data-bind="caption.custom_style.font_size" value={ captionStyleNumber(previewStyle.FontSize) }/></label>
+					<label>Words per caption <select data-bind="caption.chunk_words"><option value="1" selected?={ previewStyle.ChunkWords == 1 }>1</option><option value="2" selected?={ previewStyle.ChunkWords == 2 }>2</option><option value="3" selected?={ previewStyle.ChunkWords == 3 }>3</option></select></label>
+					<label>Max lines <select data-bind="caption.max_lines"><option value="1" selected?={ previewStyle.MaxLines == 1 }>1</option><option value="2" selected?={ previewStyle.MaxLines == 2 }>2</option></select></label>
+					<label>Max characters per line <input type="number" min="1" max="80" data-bind="caption.max_chars_per_line" value={ captionStyleInt(previewStyle.MaxCharsPerLine) }/></label>
+					<label>
+						Animation
+						<select data-bind="caption.animation">
+							<option value="none" selected?={ previewStyle.Animation == "" || previewStyle.Animation == "none" }>None</option>
+							<option value="fade" selected?={ previewStyle.Animation == "fade" }>Fade</option>
+							<option value="pop" selected?={ previewStyle.Animation == "pop" }>Pop</option>
+							<option value="scale" selected?={ previewStyle.Animation == "scale" }>Scale</option>
+							<option value="bounce" selected?={ previewStyle.Animation == "bounce" }>Bounce</option>
+							if !captionAnimationSupported(previewStyle.Animation) {
+								<option value={ previewStyle.Animation } selected>{ previewStyle.Animation } (saved value)</option>
+							}
+						</select>
+					</label>
+					<label>Text color <input type="color" data-bind="caption.custom_style.color" value={ previewStyle.Color }/></label>
+					<label>Active word <input type="color" data-bind="caption.custom_style.highlight_color" value={ previewStyle.HighlightColor }/></label>
+					<label>Outline color <input type="color" data-bind="caption.custom_style.outline_color" value={ previewStyle.OutlineColor }/></label>
+					<label>Outline width <input type="number" min="0" max="20" step="0.5" data-bind="caption.custom_style.outline_width" value={ captionStyleNumber(previewStyle.OutlineWidth) }/></label>
+					<label>Shadow color <input type="color" data-bind="caption.custom_style.shadow.color" value={ previewStyle.Shadow.Color }/></label>
+					<label>Shadow blur <input type="number" min="0" max="40" data-bind="caption.custom_style.shadow.blur" value={ captionStyleNumber(previewStyle.Shadow.Blur) }/></label>
+					<label>Shadow X <input type="number" min="-40" max="40" data-bind="caption.custom_style.shadow.dx" value={ captionStyleNumber(previewStyle.Shadow.DX) }/></label>
+					<label>Shadow Y <input type="number" min="-40" max="40" data-bind="caption.custom_style.shadow.dy" value={ captionStyleNumber(previewStyle.Shadow.DY) }/></label>
+					<label>Letter spacing <input type="number" min="-10" max="40" step="0.5" data-bind="caption.custom_style.letter_spacing" value={ captionStyleNumber(previewStyle.LetterSpacing) }/></label>
+					<label>Line height <input type="number" min="0.5" max="3" step="0.05" data-bind="caption.custom_style.line_height" value={ captionStyleNumber(previewStyle.LineHeight) }/></label>
+					<label>X position <input type="number" min="0" max="16384" step="1" data-bind="caption.custom_style.x" value={ captionStyleNumber(previewStyle.X) }/></label>
+					<label>Y position <input type="number" min="0" max="16384" step="1" data-bind="caption.custom_style.y" value={ captionStyleNumber(previewStyle.Y) }/></label>
+					<label><input type="checkbox" data-bind="caption.custom_style.uppercase" checked?={ previewStyle.Uppercase }/> Uppercase</label>
+					<label><input type="checkbox" data-bind="caption.custom_style.bold" checked?={ previewStyle.Bold }/> Bold</label>
+					<label><input type="checkbox" data-bind="caption.custom_style.word_highlight" checked?={ previewStyle.WordHighlight }/> Highlight active word</label>
+					<label>Highlight mode <select data-bind="caption.custom_style.highlight_mode"><option value="color" selected?={ previewStyle.HighlightMode != "box" }>Color</option><option value="box" selected?={ previewStyle.HighlightMode == "box" }>Box</option></select></label>
+					<label>Highlight box color <input type="color" data-bind="caption.custom_style.highlight_bg" value={ previewStyle.HighlightBG }/></label>
+				</div>
+				<div class="stitch-caption-actions">
+					if !readOnly {
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", PendingSignal: "captionDryRun", PendingLabel: "Checking…"}, templ.Attributes{"data-on:click": "@post('/api/stitch/projects/" + projectID + "/captions/dry-run')"}) {
+							{ "Dry run " }
+						}
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", PendingSignal: "captionApply", PendingLabel: "Applying…"}, templ.Attributes{"data-on:click": "@post('/api/stitch/projects/" + projectID + "/captions/apply')"}) {
+							{ "Apply to captions " }
+						}
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", PendingSignal: "captionPreview", PendingLabel: "Previewing…"}, templ.Attributes{"data-on:click": "@post('/api/stitch/projects/" + projectID + "/captions/preview')"}) {
+						{ "Preview frame " }
+					}
+				</div>
+				<div id="stitch-caption-feedback" role="status" aria-live="polite"></div>
+			</fieldset>
+			<fieldset class="stitch-caption-preview-stage" disabled?={ !captionPreviewTeaserCanvas(width, height) }>
+				<legend class="sr-only">Caption preview controls</legend>
+				<div class="stitch-caption-cue-nav">
+					<button type="button" aria-label="Previous caption cue" data-on:click={ "@post('/api/stitch/projects/" + projectID + "/captions/cue-prev')" }>Previous cue</button>
+					<span class="stitch-caption-frame-time">Live preview <span data-text="$time_seconds">0</span>s</span>
+					<button type="button" aria-label="Next caption cue" data-on:click={ "@post('/api/stitch/projects/" + projectID + "/captions/cue-next')" }>Next cue</button>
+				</div>
+				<p class="stitch-caption-format-note" data-caption-look-note>Captions burn after the picture look. This style sample does not tint the caption with that look. Image overlays stay in color.</p>
+				<div class="stitch-caption-local-sample" data-caption-style-sample>
+					<span data-caption-style-sample-text>Caption</span>
+				</div>
+				<p class="stitch-muted" data-caption-style-sample-note>Local style sample is an approximation. The preview frame is rendered, and it is not requested on every slider tick.</p>
+				<p class="stitch-look-stale" data-caption-preview-stale hidden role="status">Caption preview is behind the saved document.</p>
+				<div id="caption-preview" aria-live="polite" class="stitch-caption-preview-frame" style={ captionPreviewAspect(width, height) }></div>
+				<label>Caption IDs (comma separated; blank selects all) <input type="text" data-bind="caption_ids_text" placeholder="all captions"/></label>
+				<label>Frame time (seconds) <input type="number" min="0" step="0.1" data-bind="time_seconds" value="0"/></label>
+			</fieldset>
+		</div>
+	</div>
+}
+
+templ StitchCaptionPresetChips(projectID string, presets []StitchCaptionPresetOption, selectedID string) {
+	<div id="stitch-caption-presets" class="stitch-caption-preset-chips" aria-label="Caption presets">
+		<button type="button" class={ templ.KV("is-selected", selectedID == "") } data-on:click={ "$caption.preset_id = ''; @post('/api/stitch/projects/" + projectID + "/captions/preview')" }>Custom</button>
+		for _, preset := range presets {
+			<button type="button" class={ templ.KV("is-selected", preset.ID == selectedID) } data-on:click={ "$caption.preset_id = '" + preset.ID + "'; @post('/api/stitch/projects/" + projectID + "/captions/preset')" }>{ preset.Name }</button>
+		}
+	</div>
+}
+
+templ StitchCaptionPreviewFeedback(message string, revision int64, changed []string) {
+	<div id="stitch-caption-feedback" role="status" aria-live="polite">
+		<p>{ message }</p>
+		if revision >= 0 {
+			<span data-caption-revision={ strconv.FormatInt(revision, 10) }>Revision { strconv.FormatInt(revision, 10) }</span>
+		}
+		if len(changed) > 0 {
+			<p>Changed: { strings.Join(changed, ", ") }</p>
+		}
+	</div>
+}
+
+templ StitchCaptionFrame(assetURL string) {
+	<div id="caption-preview" aria-live="polite" class="stitch-caption-preview-frame">
+		if assetURL != "" {
+			<img src={ templ.SafeURL(assetURL) } alt="Caption style frame preview" class="stitch-caption-preview-image"/>
+		} else {
+			<div></div>
+		}
+	</div>
+}

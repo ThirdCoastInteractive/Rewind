@@ -1,3 +1,5 @@
+> Historical design. Not the install or the running stack.
+
 # Agent interfaces and runtimes
 
 Status: proposed; implementation should be coordinated with the local assistant work.

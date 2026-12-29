@@ -2,8 +2,16 @@ package templates
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
+
+func TestNetworkEmptyGraphUsesArrays(t *testing.T) {
+	graph := networkGraphJSON(nil)
+	if !strings.Contains(graph, `"nodes":[]`) || !strings.Contains(graph, `"links":[]`) {
+		t.Fatalf("empty graph must use arrays rather than null: %s", graph)
+	}
+}
 
 func TestAttachCommentersToGraphNodeType(t *testing.T) {
 	graph := networkGraph{

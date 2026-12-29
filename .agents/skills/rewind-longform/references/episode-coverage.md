@@ -1,0 +1,9 @@
+# Audit an episode
+
+1. Resolve the recording and applicable projects with `list_stitch_projects`. If an assignment exists, read `get_clipping_job` too. Identify which cuts are current. For an audit, leave the job and projects unchanged.
+2. Call `get_episode_coverage` with `video_id` and the requested `job_id` or `project_ids`. Inspect eligible duration, unique longform and portrait coverage, combined use, exclusions, repeats and unresolved mappings. Use the returned source intervals. Project runtime can differ because of speed, transitions and simultaneous tracks.
+3. Read the first and last gaps as well as interior omissions. Call `get_coverage_gap_context` once per gap with one `ranges` entry containing `video_id`, `start_us` and `end_us`. Only the first range is read. Split long gaps into windows of at most 300 seconds to cover the transcript. Check `get_context_windows`, viewer flags and frames for missing callbacks or visual jokes. A transcript gap alone says nothing about edited footage. Record unavailable evidence explicitly.
+4. Distinguish intentional teaser or parent reuse, repeated setups, true duplicates and recorded breaks. A relevant tangent or reaction over returning music can merit restoration. A long quiet gap may be intentional. Explain why each important passage belongs or can stay out.
+5. When revising, use `compare_episode_coverage` with `video_id`, current `project_ids` and either `compare_project_ids` for another set of cuts or `revisions` keyed by project ID for earlier edits of the same cuts. Read prior revision numbers from a saved checkpoint if needed. Report additions, removals, repeated footage and uncertainty against the actual saved revisions. Check the exact changed joins with [audio review](../../rewind-clip/references/audio-review.md).
+
+Return the episode link, included projects, key omissions and editorial recommendations. A low percentage alone is no reason to pad a story or reject the assignment.

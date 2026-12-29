@@ -8,6 +8,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/plugin"
+	"thirdcoast.systems/rewind/pkg/plugin/builtin"
 )
 
 func requireClipMutate(c echo.Context, sm *auth.SessionManager, q *db.Queries, clip *db.Clip, user pgtype.UUID) error {
@@ -30,10 +31,14 @@ func requireClipRead(c echo.Context, sm *auth.SessionManager, q *db.Queries, cli
 	if clip == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "clip not found")
 	}
-	if _, err := common.RequireVideo(c, q, clip.VideoID, plugin.ActionVideoRead); err != nil {
+	video, err := common.RequireVideo(c, q, clip.VideoID, plugin.ActionVideoRead)
+	if err != nil {
 		return err
 	}
-	if clip.CreatedBy == user || sm.GetAccessLevel(c.Request()) == auth.AccessAdmin || common.LiveWorkspaceWrite() {
+	if builtin.OSSGuards() && video.TenantID != db.OSSTenant() {
+		return echo.NewHTTPError(http.StatusNotFound, "clip not found")
+	}
+	if clip.CreatedBy == user || sm.GetAccessLevel(c.Request()) == auth.AccessAdmin || common.LiveWorkspaceWrite() || builtin.OSSGuards() {
 		return nil
 	}
 	return echo.NewHTTPError(http.StatusForbidden, "forbidden")

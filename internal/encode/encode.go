@@ -9,23 +9,43 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.opentelemetry.io/otel/attribute"
 
 	"thirdcoast.systems/rewind/internal/config"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/observability"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/internal/scratch"
+	"thirdcoast.systems/rewind/internal/storage"
+	"thirdcoast.systems/rewind/internal/uploadretention"
+	"thirdcoast.systems/rewind/pkg/censor"
 	"thirdcoast.systems/rewind/pkg/ffmpeg"
 	"thirdcoast.systems/rewind/pkg/plugin"
 	"thirdcoast.systems/rewind/pkg/utils/crops"
 )
 
 const idlePoll = 30 * time.Second
+
+// stitchCancelPoll is how often a running stitch encode looks for a cancelled
+// job. The ffmpeg is killed on the next poll, which must stay within 10s.
+const stitchCancelPoll = time.Second
+
+// cropIDFromVariant returns the crop id from "crop:<id>", including when a
+// scale suffix or censor tag is appended. Other variants return empty.
+func cropIDFromVariant(variant string) string {
+	id, _, ok := crops.SplitCropVariant(censor.BaseVariant(variant))
+	if !ok {
+		return ""
+	}
+	return id
+}
 
 var videoExtensions = []string{".webm", ".mp4", ".mkv", ".mov", ".avi"}
 
@@ -62,34 +82,29 @@ func Start(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config)
 	}
 	workerID := fmt.Sprintf("encoder-%s", hostname)
 
-	slog.Info("Recovering stuck exports from previous service instances")
-	if err := dbc.Queries(ctx).ResetStuckExports(ctx); err != nil {
-		slog.Error("failed to recover stuck exports", "error", err)
-	}
-	// This process just started; any processing stitch row is orphaned from a prior instance.
-	if err := dbc.Queries(ctx).RequeueAllProcessingStitchJobs(ctx); err != nil {
-		slog.Error("failed to recover processing stitch jobs", "error", err)
-	}
+	recoverStartupExports(ctx, dbc.Queries(ctx), strings.EqualFold(strings.TrimSpace(os.Getenv("REWIND_ENCODER_SKIP_STARTUP_RECOVERY")), "true"))
 	cleanupMissingExportFiles(ctx, dbc)
+	backfillLegacyStitchSettings(ctx, dbc)
+	go retrySupersededExportCleanupLoop(ctx, dbc, exportsDir)
+	go scratch.RunRenders(ctx, exportsDir)
+	go uploadretention.RunDaily(ctx, dbc.Pool, exportsDir)
 
-	wake := make(chan struct{}, 1)
-	stitchWake := make(chan struct{}, 1)
-	signal := func(ch chan<- struct{}) {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+	wake, wakeClips := workerWakeups(32)
+	stitchWake, wakeExports := workerWakeups(32)
+	frameWake, wakeFrames := workerWakeups(4)
 	go db.RunListenLoop(ctx, dbc, []string{"clip_exports", "stitch_jobs"}, func(n *pgconn.Notification) {
 		switch n.Channel {
 		case "clip_exports":
-			signal(wake)
+			wakeClips()
 		case "stitch_jobs":
-			signal(stitchWake)
+			wakeExports()
+			wakeFrames()
+			signalStitchCancelNotifier(n.Payload)
 		}
 	}, func() {
-		signal(wake)
-		signal(stitchWake)
+		wakeClips()
+		wakeExports()
+		wakeFrames()
 	})
 
 	workers := runtimecfg.Int(ctx, "processing.encoder_workers")
@@ -97,9 +112,20 @@ func Start(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config)
 		workers = 1
 	}
 	slog.Info("Encoder workers started", "workers", workers, "worker_id", workerID)
+	var stitchWorkers sync.WaitGroup
 	for i := 0; i < 32; i++ {
-		go encoderWorker(ctx, dbc, exportsDir, downloadsDir, workerID, wake, i)
-		go stitchWorker(ctx, dbc, exportsDir, downloadsDir, stitchWorkerID(workerID, i), stitchWake, i)
+		go encoderWorker(ctx, dbc, exportsDir, downloadsDir, workerID, wake[i], i)
+		stitchWorkers.Go(func() {
+			stitchWorker(ctx, dbc, exportsDir, downloadsDir, stitchWorkerID(workerID, i), stitchWake[i], i)
+		})
+	}
+	frames := runtimecfg.Int(ctx, "processing.frame_workers")
+	if frames < 1 {
+		frames = 1
+	}
+	slog.Info("Frame workers started", "workers", frames, "worker_id", workerID)
+	for i := 0; i < 4; i++ {
+		go stitchFrameWorker(ctx, dbc, exportsDir, downloadsDir, stitchFrameWorkerID(workerID, i), frameWake[i], i)
 	}
 	go func() {
 		t := time.NewTicker(2 * time.Minute)
@@ -109,7 +135,7 @@ func Start(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config)
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				// Stale-only: live encodes refresh updated_at via UpdateStitchJobProgress.
+				// Stale processing rows only. A cancelled job is not revived.
 				if err := dbc.Queries(ctx).ResetStuckStitchJobs(ctx); err != nil {
 					slog.Error("reset stuck stitch jobs", "error", err)
 				}
@@ -122,6 +148,15 @@ func Start(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config)
 
 	<-ctx.Done()
 	slog.Info("Encoder service stopping")
+	// Allow an interrupted preflight to return its own claim before the DB
+	// pool closes. A wedged subprocess still falls back to heartbeat recovery.
+	stopped := make(chan struct{})
+	go func() { stitchWorkers.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(4 * time.Second):
+		slog.Warn("stitch workers still exiting at shutdown")
+	}
 	return nil
 }
 
@@ -150,16 +185,26 @@ func encoderWorker(ctx context.Context, dbc *db.DatabaseConnection, exportsDir, 
 			if captureErr != nil {
 				message := captureErr.Error()
 				_ = q.FinishClipExportError(ctx, &db.FinishClipExportErrorParams{ID: exportRow.ID, LastError: &message})
+				noteClipExport(ctx, q, exportRow.ID, false, 0, nil, message)
 				continue
 			}
-			if err := processExport(jobCtx, q, exportsDir, downloadsDir, exportRow); err != nil {
+			jobCtx, endJob := observability.Start(jobCtx, "job.export",
+				attribute.String("job.kind", "export"),
+				attribute.String("job.id", exportRow.ID.String()),
+			)
+			err = processExport(jobCtx, q, exportsDir, downloadsDir, exportRow)
+			endJob(err)
+			if err != nil {
 				exportID := uuidString(exportRow.ID)
 				slog.Error("export failed", "export_id", exportID, "error", err)
 				errMsg := err.Error()
-				_ = q.FinishClipExportError(ctx, &db.FinishClipExportErrorParams{
+				if markErr := q.FinishClipExportError(ctx, &db.FinishClipExportErrorParams{
 					ID:        exportRow.ID,
 					LastError: &errMsg,
-				})
+				}); markErr != nil {
+					slog.Error("export failure was not recorded", "export_id", exportID, "error", markErr)
+				}
+				noteClipExport(ctx, q, exportRow.ID, false, 0, nil, errMsg)
 				continue
 			}
 		}
@@ -173,7 +218,29 @@ func encoderWorker(ctx context.Context, dbc *db.DatabaseConnection, exportsDir, 
 	}
 }
 
+func exportSpecQuality(exportID string, spec []byte) (string, error) {
+	if len(spec) == 0 {
+		return "", nil
+	}
+	var specPeek struct {
+		Quality string `json:"quality"`
+	}
+	if err := json.Unmarshal(spec, &specPeek); err != nil {
+		return "", fmt.Errorf("export %s spec: %w", exportID, err)
+	}
+	return specPeek.Quality, nil
+}
+
 func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir string, exportRow *db.FindAndLockPendingClipExportRow) error {
+	return storage.RunMediaWriter(ctx, func(run context.Context) error {
+		return encodeClipExport(run, q, exportsDir, downloadsDir, exportRow)
+	})
+}
+
+func encodeClipExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir string, exportRow *db.FindAndLockPendingClipExportRow) error {
+	if err := checkExportWriteVolumes(ctx, exportsDir); err != nil {
+		return err
+	}
 	exportID := uuidString(exportRow.ID)
 	clipID := uuidString(exportRow.ClipID)
 
@@ -197,10 +264,10 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 	var cleanup func()
 	var srcErr error
 	if clipData.VideoPath != nil && strings.TrimSpace(*clipData.VideoPath) != "" {
-		inputPath, cleanup, srcErr = plugin.MasterSourceAt(ctx, *clipData.VideoPath)
+		inputPath, cleanup, srcErr = recordingSource(ctx, videoID, *clipData.VideoPath)
 	}
-	if srcErr != nil && plugin.LiveIngest() != nil {
-		return fmt.Errorf("resolve workspace master for %s: %w", videoID, srcErr)
+	if srcErr != nil {
+		return fmt.Errorf("resolve recording for %s: %w", videoID, srcErr)
 	}
 	if inputPath == "" {
 		inputPath, cleanup, srcErr = plugin.MasterSource(ctx, videoID)
@@ -223,13 +290,9 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 		return fmt.Errorf("failed to create export dir: %w", err)
 	}
 
-	var specQuality string
-	if len(exportRow.Spec) > 0 {
-		var specPeek struct {
-			Quality string `json:"quality"`
-		}
-		_ = json.Unmarshal(exportRow.Spec, &specPeek)
-		specQuality = specPeek.Quality
+	specQuality, err := exportSpecQuality(exportID, exportRow.Spec)
+	if err != nil {
+		return err
 	}
 	videoPreset, audioPreset, ext := ffmpeg.ExportPresetForFormat(exportRow.Format, specQuality)
 	outputPath := filepath.Join(clipExportDir, exportID+ext)
@@ -238,7 +301,7 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 		ID:       exportRow.ID,
 		FilePath: outputPath,
 	}); err != nil {
-		slog.Warn("failed to update export file path", "error", err)
+		return fmt.Errorf("export %s file path: %w", exportID, err)
 	}
 
 	start := time.Duration(clipData.StartTs * float64(time.Second))
@@ -248,6 +311,7 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 	if audioPreset != nil {
 		opts = append(opts, ffmpeg.Flatten(audioPreset)...)
 	}
+	opts = append(opts, ffmpeg.ExportVideoOptions(exportRow.Format, runtimecfg.String(ctx, "processing.export_encoder"), specQuality)...)
 	opts = append(opts,
 		ffmpeg.Metadata("encoded_by", "Rewind Video Archive"),
 		ffmpeg.Metadata("comment", "Exported with Rewind https://github.com/ThirdCoastInteractive/Rewind"),
@@ -257,12 +321,7 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 		opts = append(opts, ffmpeg.Metadata("title", clipData.ClipTitle))
 	}
 
-	if len(clipData.FilterStack) > 0 && string(clipData.FilterStack) != "[]" && string(clipData.FilterStack) != "null" {
-		opts = append(opts, ffmpeg.Metadata("rewind_filter_stack", string(clipData.FilterStack)))
-	}
-
-	if strings.HasPrefix(exportRow.Variant, "crop:") {
-		cropID := strings.TrimPrefix(exportRow.Variant, "crop:")
+	if cropID := cropIDFromVariant(exportRow.Variant); cropID != "" {
 		for _, cr := range clipData.Crops {
 			if cr.ID == cropID {
 				cropMeta := cr.Name
@@ -276,27 +335,28 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 	}
 
 	var specApplied bool
-	var exportFilters []ffmpeg.FilterSpec
 	if len(exportRow.Spec) > 0 {
 		var spec ffmpeg.ExportSpec
 		if err := json.Unmarshal(exportRow.Spec, &spec); err != nil {
-			slog.Warn("failed to parse export spec, falling back to variant", "error", err)
+			return fmt.Errorf("export spec: %w", err)
 		} else if len(spec.Filters) > 0 {
-			exportFilters = spec.Filters
 			filterOpts, filterErr := ffmpeg.CompileFilters(spec.Filters, clipData.Crops)
 			if filterErr != nil {
-				slog.Warn("failed to compile filter spec, falling back to variant", "error", filterErr)
-			} else {
-				opts = append(opts, filterOpts...)
-				specApplied = true
+				return fmt.Errorf("export filters: %w", filterErr)
 			}
+			// Describe only what this export applied, even if saved filters were skipped.
+			filterJSON, err := json.Marshal(spec.Filters)
+			if err != nil {
+				return fmt.Errorf("export filter metadata: %w", err)
+			}
+			opts = append(opts, ffmpeg.Metadata("rewind_filter_stack", string(filterJSON)))
+			opts = append(opts, filterOpts...)
+			specApplied = true
 		}
 	}
 
 	if !specApplied {
-		variant := exportRow.Variant
-		if strings.HasPrefix(variant, "crop:") {
-			cropID := strings.TrimPrefix(variant, "crop:")
+		if cropID := cropIDFromVariant(exportRow.Variant); cropID != "" {
 			if filter := crops.BuildCropFilterByID(clipData.Crops, cropID); filter != "" {
 				opts = append(opts, ffmpeg.Filter(filter))
 				opts = append(opts, ffmpeg.EvenDimensions())
@@ -304,38 +364,32 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 		}
 	}
 
-	progressChan := make(chan ffmpeg.Progress, 100)
 	allOpts := append([]ffmpeg.Option{ffmpeg.SeekTo(start, end)}, opts...)
+	allOpts = append(allOpts, ffmpeg.ExportThreads(exportThreadBudget(ctx)))
 	cmd := ffmpeg.NewCommand(inputPath, outputPath, allOpts...)
-	if target, ok := clipLoudnormTarget(exportFilters, clipData.FilterStack); ok {
-		m, mErr := ffmpeg.MeasureLoudnorm(ctx, inputPath, start, time.Duration(clipData.Duration*float64(time.Second)), target)
-		if mErr != nil {
-			slog.Warn("clip loudnorm measure failed, single-pass", "error", mErr)
-			cmd.SetMeasuredLoudnorm(target, nil)
-		} else {
-			slog.Info("clip loudnorm measure", "input_i", m.InputI, "target", target)
-			cmd.SetMeasuredLoudnorm(target, m)
-		}
+	censorCleanup, censorErr := applyClipExport(ctx, q, cmd, exportRow.Spec, exportRow.Format, inputPath, videoID, clipData.StartTs, clipData.Duration)
+	if censorErr != nil {
+		return censorErr
 	}
-
-	proc, err := cmd.StartWithProgress(ctx, progressChan)
-	if err != nil {
-		return fmt.Errorf("failed to start ffmpeg: %w", err)
-	}
-
-	pid := int32(proc.PID())
-	if err := q.UpdateClipExportPID(ctx, &db.UpdateClipExportPIDParams{
-		ID:  exportRow.ID,
-		Pid: &pid,
-	}); err != nil {
-		slog.Warn("failed to store ffmpeg PID", "error", err, "pid", pid)
+	defer censorCleanup()
+	if sourceProbe, probeErr := ffmpeg.Probe(ctx, inputPath); probeErr != nil {
+		return fmt.Errorf("export audio probe %s: %w", inputPath, probeErr)
+	} else if sourceProbe.AudioStreams > 0 {
+		cmd.SetFinalExportAudio()
 	}
 
 	lastPct := -1
 	lastUpdate := time.Time{}
-	for progress := range progressChan {
+	runArgs, cpuArgs := ffmpeg.ResolveEncoderArgs(cmd.Build())
+	err = ffmpeg.RunWithEncoderRetry(ctx, runArgs, cpuArgs, func(proc *ffmpeg.Process) error {
+		pid := int32(proc.PID())
+		if err := q.UpdateClipExportPID(ctx, &db.UpdateClipExportPIDParams{ID: exportRow.ID, Pid: &pid}); err != nil {
+			return fmt.Errorf("export %s ffmpeg pid: %w", exportID, err)
+		}
+		return nil
+	}, func(progress ffmpeg.Progress) {
 		if clipData.Duration <= 0 {
-			continue
+			return
 		}
 		pct := int((float64(progress.OutTimeMS()) / (clipData.Duration * 1000)) * 100)
 		if pct < 0 {
@@ -353,9 +407,8 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 				ProgressPct: int32(pct),
 			})
 		}
-	}
-
-	if err := proc.Wait(); err != nil {
+	})
+	if err != nil {
 		_ = os.Remove(outputPath)
 		return fmt.Errorf("ffmpeg failed: %w", err)
 	}
@@ -382,17 +435,60 @@ func processExport(ctx context.Context, q *db.Queries, exportsDir, downloadsDir 
 	}); err != nil {
 		return fmt.Errorf("failed to mark export ready: %w", err)
 	}
+	noteClipExport(ctx, q, exportRow.ID, true, st.Size(), &probe.Duration, "")
 
 	if b := plugin.Blobs(); b != nil {
 		key := plugin.VideoKey(videoID, "exports/"+filepath.Base(outputPath))
 		if _, local := b.LocalPath(key); !local {
 			if err := uploadExportBlob(ctx, b, key, outputPath); err != nil {
-				slog.Warn("failed to upload export blob", "key", key, "error", err)
+				return fmt.Errorf("export %s blob %s: %w", exportID, key, err)
 			}
 		}
 	}
 
 	slog.Info("export complete", "export_id", exportID, "clip_id", clipID, "size_bytes", st.Size())
+	return nil
+}
+
+// Cancel just the renderer so the parent can still remove the partial output
+// and persist the reason for failure. Admission already checks the same limits.
+func watchRenderSpace(ctx context.Context, interval time.Duration, check func() error) (context.Context, func()) {
+	run, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-run.Done():
+				return
+			case <-ticker.C:
+				if err := check(); errors.Is(err, storage.ErrDiskLow) {
+					cancel(err)
+					return
+				}
+			}
+		}
+	}()
+	return run, func() { cancel(nil); <-done }
+}
+
+func checkExportWriteVolumes(ctx context.Context, exportsDir string) error {
+	minBytes := uint64(max(0, runtimecfg.Int(ctx, "storage.exports_min_free_bytes")))
+	minPercent := runtimecfg.Int(ctx, "storage.exports_min_free_percent")
+	roots := []string{exportsDir, os.TempDir()}
+	seen := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		clean := filepath.Clean(root)
+		if clean == "." || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		if _, err := storage.CheckMinimumFree(root, minBytes, minPercent); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -416,35 +512,6 @@ func uploadExportBlob(ctx context.Context, b plugin.Blob, key, path string) erro
 		return closeFileErr
 	}
 	return closeBlobErr
-}
-
-func clipLoudnormTarget(specFilters []ffmpeg.FilterSpec, stack json.RawMessage) (float64, bool) {
-	specs := specFilters
-	if len(specs) == 0 && len(stack) > 0 && string(stack) != "[]" && string(stack) != "null" {
-		_ = json.Unmarshal(stack, &specs)
-	}
-	for _, s := range specs {
-		if s.Type != "normalize" {
-			continue
-		}
-		mode, _ := s.Params["mode"].(string)
-		if mode == "rms" || mode == "peak" {
-			return 0, false
-		}
-		target := ffmpeg.DefaultLoudnessI
-		if s.Params != nil {
-			switch v := s.Params["target"].(type) {
-			case float64:
-				target = v
-			case string:
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					target = f
-				}
-			}
-		}
-		return target, true
-	}
-	return 0, false
 }
 
 func findVideoFile(dir, videoID string) string {

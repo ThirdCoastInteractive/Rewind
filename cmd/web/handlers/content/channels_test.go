@@ -13,6 +13,7 @@ func TestChannelView_CommentEngagement(t *testing.T) {
 	html := renderInvestigate(t, templates.ChannelView(
 		&db.GetChannelOverviewRow{Uploader: "Pat", VideoCount: 3},
 		nil, "tester", nil, nil, false, nil, "",
+		false, 1,
 		osint.ChannelEngagement{
 			HarvestedComments: 100, OrganicComments: 60, CampaignComments: 30, SockComments: 20,
 			UniqueCommenters: 40, UniqueOrganic: 28, SockCommenters: 8,
@@ -20,7 +21,7 @@ func TestChannelView_CommentEngagement(t *testing.T) {
 			HarvestedPer1k: 10, OrganicPer1k: 6, Inflation: 0.4,
 		},
 	))
-	for _, want := range []string{"Comment engagement", "organic comments", "inflation", "Investigate desk", "observations, not proof"} {
+	for _, want := range []string{"Comment engagement", "organic comments", "inflation", `href="/investigate"`, "observations, not proof"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("expected %q", want)
 		}
@@ -34,6 +35,7 @@ func TestChannelView_NoHarvestedComments(t *testing.T) {
 	html := renderInvestigate(t, templates.ChannelView(
 		&db.GetChannelOverviewRow{Uploader: "Pat"},
 		nil, "tester", nil, nil, false, nil, "",
+		false, 0,
 		osint.ChannelEngagement{},
 	))
 	if !strings.Contains(html, "No harvested comments yet") {

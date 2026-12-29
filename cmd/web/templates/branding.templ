@@ -1,0 +1,70 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+templ BrandingLibrary(username string) {
+	@Layout("Branding", username) {
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/creative.css") }/>
+		@Container("wide") {
+			<div id="creative" data-src={ versionedAsset(ctx, "/static/dist/creative.js") } data-branding-library>
+				<header class="br-heading">
+					<div>
+						<h1 class="page-heading">Branding</h1>
+						<p>Find and audition assets across your Creative productions.</p>
+					</div><a class="ui-button ui-button-secondary ui-button-sm" href="/creative">Creative productions ↗</a>
+				</header>
+				@brandingBrowser(false)
+			</div>
+		}
+	}
+}
+
+templ chooseEndCard() {
+	<button type="button" class="stitch-button br-choose" data-choose-card aria-haspopup="dialog">
+		@components.Icon("images", "")
+		Choose end card
+	</button>
+}
+
+templ brandingBrowser(picker bool) {
+	<div class="br-library" data-brand-browser>
+		if picker {
+			<header class="br-heading">
+				<h2 id="br-title">Choose end card</h2>
+				<button type="button" data-br-close aria-label="Close picker">×</button>
+			</header>
+		}
+		<form class="br-filter" data-br-filter>
+			<label class="br-search">
+				@components.Icon("magnifying-glass", "")
+				<input type="search" name="query" placeholder="Name, cue code, tag or show" aria-label="Search branding"/>
+			</label>
+			<select name="brand" aria-label="Brand or channel"><option value="">All brands</option></select>
+			<select name="show" aria-label="Source show"><option value="">All source shows</option></select>
+			<select name="status" aria-label="Approval"><option value="">All statuses</option></select>
+			<button type="button" data-br-expand aria-expanded="false">
+				@components.Icon("sliders", "")
+				Filters
+			</button>
+			<div data-br-more hidden>
+				<label>Min seconds<input type="number" min="0" step="any" name="min"/></label>
+				<label>Max seconds<input type="number" min="0" step="any" name="max"/></label>
+				<select name="aspect" aria-label="Aspect ratio"><option value="">All ratios</option></select>
+				<select name="vocals" aria-label="Vocals"><option value="">All vocals</option></select>
+				<label><input type="checkbox" name="favorite"/> Favorites</label>
+				<button type="reset">Reset filters</button>
+			</div>
+		</form>
+		if !picker {
+			<div data-br-roles role="group" aria-label="Asset type"></div>
+		}
+		<div class="br-body">
+			<div class="br-catalog">
+				<div class="br-caption"><span data-br-count role="status">Loading assets…</span><span>Duration</span></div>
+				<div data-br-results></div>
+			</div>
+			<div class="br-detail" data-br-detail aria-label="Audition"></div>
+		</div>
+		<div class="br-error" data-br-error role="alert"></div>
+	</div>
+}

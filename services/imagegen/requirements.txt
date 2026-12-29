@@ -1,0 +1,7 @@
+# Installed only by the operator venv. The ML process does not pip-install this on boot.
+diffusers
+transformers
+safetensors
+accelerate
+torch
+huggingface_hub

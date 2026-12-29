@@ -47,9 +47,19 @@ templ FilterStack(cfg filters.FilterConfig) {
 					{Type: "lut", Label: "LUT Preset", Icon: "film"},
 					{Type: "grayscale", Label: "Grayscale", Icon: "droplet-slash"},
 					{Type: "sepia", Label: "Sepia", Icon: "image"},
+					{Type: "negative", Label: "Negative", Icon: "circle-half-stroke"},
+					{Type: "hue", Label: "Hue", Icon: "droplet"},
+					{Type: "vibrance", Label: "Vibrance", Icon: "wand-magic"},
 					{Type: "sharpen", Label: "Sharpen", Icon: "diamond"},
-					{Type: "denoise", Label: "Denoise", Icon: "wand-magic-sparkles"},
+					{Type: "blur", Label: "Blur", Icon: "circle"},
+					{Type: "deband", Label: "Deband", Icon: "bars"},
 					{Type: "vignette", Label: "Vignette", Icon: "bullseye"},
+					{Type: "pixelate", Label: "Pixelate", Icon: "border-all"},
+					{Type: "mosaic", Label: "Mosaic", Icon: "border-all"},
+					{Type: "noise", Label: "Film noise", Icon: "braille"},
+				})
+				@FilterCategoryMenu(cfg, "Custom", []FilterMenuItem{
+					{Type: "ffmpeg", Label: "FFmpeg chain", Icon: "code"},
 				})
 				@FilterCategoryMenu(cfg, "Temporal", []FilterMenuItem{
 					{Type: "speed", Label: "Speed", Icon: "gauge-high"},
@@ -65,6 +75,9 @@ templ FilterStack(cfg filters.FilterConfig) {
 					{Type: "treble", Label: "Treble", Icon: "music"},
 					{Type: "compressor", Label: "Compressor", Icon: "compress"},
 					{Type: "noise_gate", Label: "Noise Gate", Icon: "volume-off"},
+					{Type: "denoise", Label: "Denoise", Icon: "wand-magic-sparkles"},
+					{Type: "phone", Label: "Phone", Icon: "phone"},
+					{Type: "deesser", Label: "De-esser", Icon: "microphone"},
 					{Type: "highpass", Label: "High Pass", Icon: "filter"},
 					{Type: "lowpass", Label: "Low Pass", Icon: "filter"},
 					{Type: "audio_fade_in", Label: "Audio Fade In", Icon: "volume-low"},
@@ -198,7 +211,7 @@ templ FilterCardParams(filter filters.FilterStackEntry, index int, cfg filters.F
 		</div>
 	} else {
 		<div class="px-2 pb-1.5">
-			if filter.Type == "grayscale" || filter.Type == "sepia" {
+			if filter.Type == "grayscale" || filter.Type == "sepia" || filter.Type == "negative" {
 				@filterEffectSwatch(filter.Type)
 			} else {
 				<div class="text-xs text-white/20 font-mono italic">No parameters</div>

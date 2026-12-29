@@ -13,7 +13,10 @@ export class AudioPreviewGraph {
   }
 
   ensureContext() {
-    if (this.ctx) return true;
+    if (this.ctx) {
+      this.resume();
+      return true;
+    }
     // createMediaElementSource permanently takes the element off the speakers.
     // A remote master (signed media host, reached by redirect) has no CORS
     // capture, so the call succeeds and then outputs silence. Leave those
@@ -24,10 +27,14 @@ export class AudioPreviewGraph {
     this.source = this.ctx.createMediaElementSource(this.video);
     this.source.connect(this.ctx.destination);
     // Resume context if suspended (browser autoplay policy)
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
-    }
+    this.resume();
     return true;
+  }
+
+  resume() {
+    if (this.ctx && (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) {
+      this.ctx.resume().catch(() => {});
+    }
   }
 
   rebuild(audioNodes, muted) {

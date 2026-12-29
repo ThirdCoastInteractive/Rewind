@@ -1,15 +1,21 @@
+import { mediaPlayback } from './media-playback.js';
 import { isFiniteNumber, formatTimecode } from './utils.js';
+import { syncPlayButton } from './playback-controls.js';
 
 /**
  * TransportMixin - video transport controls (play, pause, seek, frame-step, loop).
  * Mixed into CutPageEditor via Object.assign(editor, TransportMixin).
  */
 export const TransportMixin = {
+  seekMedia(time) {
+    mediaPlayback(this.video).seekTo(time);
+  },
+
   seekRelative(seconds) {
     if (!this.video) return;
     if (!isFiniteNumber(this.duration)) return;
     const nextTime = Math.max(0, Math.min(this.duration, this.video.currentTime + seconds));
-    this.video.currentTime = nextTime;
+    this.seekMedia(nextTime);
     this.workHeadTime = nextTime;
     this.renderPlayheads();
     this.updateTransportTime();
@@ -17,7 +23,7 @@ export const TransportMixin = {
 
   transportGoToStart() {
     if (!this.video) return;
-    this.video.currentTime = 0;
+    this.seekMedia(0);
     this.workHeadTime = 0;
     this.renderPlayheads();
     this.updateTransportTime();
@@ -25,7 +31,7 @@ export const TransportMixin = {
 
   transportGoToEnd() {
     if (!this.video || !isFiniteNumber(this.duration)) return;
-    this.video.currentTime = this.duration;
+    this.seekMedia(this.duration);
     this.workHeadTime = this.duration;
     this.renderPlayheads();
     this.updateTransportTime();
@@ -36,7 +42,7 @@ export const TransportMixin = {
     const fps = isFiniteNumber(this.videoFps) && this.videoFps > 0 ? this.videoFps : 30;
     const frameTime = 1 / fps;
     const newTime = Math.max(0, this.video.currentTime - frameTime);
-    this.video.currentTime = newTime;
+    this.seekMedia(newTime);
     this.workHeadTime = newTime;
     this.renderPlayheads();
     this.updateTransportTime();
@@ -48,7 +54,7 @@ export const TransportMixin = {
     const frameTime = 1 / fps;
     const maxTime = isFiniteNumber(this.duration) ? this.duration : this.video.duration || Infinity;
     const newTime = Math.min(maxTime, this.video.currentTime + frameTime);
-    this.video.currentTime = newTime;
+    this.seekMedia(newTime);
     this.workHeadTime = newTime;
     this.renderPlayheads();
     this.updateTransportTime();
@@ -56,8 +62,8 @@ export const TransportMixin = {
 
   transportStop() {
     if (!this.video) return;
-    this.video.pause();
-    this.video.currentTime = 0;
+    mediaPlayback(this.video).pause();
+    this.seekMedia(0);
     this.workHeadTime = 0;
     this.renderPlayheads();
     this.updateTransportTime();
@@ -66,16 +72,17 @@ export const TransportMixin = {
 
   transportPlay() {
     if (!this.video) return;
-    this.video.play().catch(() => {});
+    this.filterPreview?.audioGraph?.resume();
+    mediaPlayback(this.video).play().catch(() => {});
     this.updateTransportPlayButton();
   },
 
   transportTogglePlay() {
     if (!this.video) return;
     if (this.video.paused) {
-      this.video.play().catch(() => {});
+      this.transportPlay();
     } else {
-      this.video.pause();
+      mediaPlayback(this.video).pause();
     }
     this.updateTransportPlayButton();
   },
@@ -86,17 +93,12 @@ export const TransportMixin = {
   },
 
   updateTransportPlayButton() {
-    if (!this.btnTransportPlay) return;
-    const icon = this.btnTransportPlay.querySelector('i');
-    if (icon) {
-      icon.className = this.video?.paused
-        ? 'fa-sharp fa-solid fa-play'
-        : 'fa-sharp fa-solid fa-pause';
-    }
+    syncPlayButton(this.btnTransportPlay, this.video?.paused ?? true);
   },
 
   updateTransportLoopButton() {
     if (!this.btnTransportLoop) return;
+    this.btnTransportLoop.setAttribute('aria-pressed', String(this.transportLoopEnabled));
     if (this.transportLoopEnabled) {
       this.btnTransportLoop.classList.add('text-primary', 'border-primary');
     } else {
@@ -113,6 +115,7 @@ export const TransportMixin = {
 
   toggleFilmstrip() {
     this.showFilmstrip = !this.showFilmstrip;
+    this.btnToggleFilmstrip?.setAttribute('aria-pressed', String(this.showFilmstrip));
     localStorage.setItem('cut-editor-show-filmstrip', this.showFilmstrip ? 'true' : 'false');
     this.render();
   },
@@ -121,16 +124,16 @@ export const TransportMixin = {
 
   renderLoopButton() {
     if (!this.btnLoop) return;
-    this.btnLoop.textContent = this.loopEnabled ? 'LOOP: ON' : 'LOOP: OFF';
+    this.btnLoop.setAttribute('aria-pressed', String(this.loopEnabled));
   },
 
   renderPlaySelectionButton() {
     if (!this.btnPlaySelection) return;
     if (!this.video) {
-      this.btnPlaySelection.textContent = 'PLAY';
+      this.btnPlaySelection.textContent = 'Play range';
       return;
     }
-    this.btnPlaySelection.textContent = this.video.paused ? 'PLAY' : 'PAUSE';
+    this.btnPlaySelection.textContent = this.video.paused ? 'Play range' : 'Pause';
   },
 
   toggleLoop() {
@@ -146,7 +149,7 @@ export const TransportMixin = {
 
     if (!this.video.paused) {
       this.stopAtOut = false;
-      this.video.pause();
+      mediaPlayback(this.video).pause();
       this.renderPlaySelectionButton();
       return;
     }
@@ -160,9 +163,9 @@ export const TransportMixin = {
     const sel = this.getSelectionRange();
     if (!sel) return;
 
-    this.video.currentTime = sel.start;
+    this.seekMedia(sel.start);
     try {
-      await this.video.play();
+      await mediaPlayback(this.video).play();
     } catch (_) {
       // Autoplay restrictions.
     }
@@ -184,9 +187,9 @@ export const TransportMixin = {
 
     if (this.loopEnabled) {
       if (t >= sel.end - epsilon) {
-        this.video.currentTime = Math.min(sel.start + epsilon, sel.end);
+        this.seekMedia(Math.min(sel.start + epsilon, sel.end));
         if (this.video.paused) {
-          void this.video.play().catch(() => {});
+          void mediaPlayback(this.video).play().catch(() => {});
         }
       }
       return;
@@ -194,8 +197,8 @@ export const TransportMixin = {
 
     if (this.stopAtOut && t >= sel.end - epsilon) {
       this.stopAtOut = false;
-      this.video.pause();
-      this.video.currentTime = sel.end;
+      mediaPlayback(this.video).pause();
+      this.seekMedia(sel.end);
       this.renderPlaySelectionButton();
     }
   },

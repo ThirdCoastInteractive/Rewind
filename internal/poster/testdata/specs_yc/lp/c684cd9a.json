@@ -1,0 +1,176 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/c684cd9a/thumb_916.jpg",
+ "video": "2e5534ff-816e-5b30-a2df-c24300328c87",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#E00000",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#2ECC40"
+ },
+ "layers": [
+  {
+   "type": "frame",
+   "t": 4050.9,
+   "crop": [
+    1110.0,
+    0.0,
+    1920.0,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    1440
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 4050.9,
+   "crop": [
+    422.4,
+    602.1,
+    1497.6,
+    1080.0
+   ],
+   "box": [
+    0,
+    1440,
+    1080,
+    480
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.0,
+   "contrast": 1.0
+  },
+  {
+   "type": "frame",
+   "t": 4003.0,
+   "crop": [
+    0.0,
+    186.4,
+    768.0,
+    495.3
+   ],
+   "box": [
+    40,
+    1080,
+    870,
+    350
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#2ECC40",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "JACE WOULD",
+     "#4CFF3A"
+    ]
+   ],
+   "xy": [
+    485,
+    170
+   ],
+   "size": 159,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "TACKLE HER?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    485,
+    345
+   ],
+   "size": 140,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#2ECC40"
+  }
+ ]
+}

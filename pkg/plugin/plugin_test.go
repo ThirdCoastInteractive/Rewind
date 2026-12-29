@@ -92,6 +92,16 @@ func (f *fakeML) Enqueue(_ context.Context, job plugin.Job) (string, error) {
 	return "jid", nil
 }
 
+type fakeMLWithRequeue struct {
+	fakeML
+	requeued []plugin.Job
+}
+
+func (f *fakeMLWithRequeue) Requeue(_ context.Context, job plugin.Job) (string, error) {
+	f.requeued = append(f.requeued, job)
+	return "jid", nil
+}
+
 func TestEnqueueGoesThroughPlugin(t *testing.T) {
 	f := &fakeML{}
 	plugin.Use(plugin.Set{ML: f})
@@ -100,5 +110,35 @@ func TestEnqueueGoesThroughPlugin(t *testing.T) {
 	}
 	if len(f.jobs) != 1 || f.jobs[0].Kind != plugin.KindTranscribe {
 		t.Fatalf("%+v", f.jobs)
+	}
+}
+
+func TestExplicitRequeueUsesPluginRetryPath(t *testing.T) {
+	f := &fakeMLWithRequeue{}
+	plugin.Use(plugin.Set{ML: f})
+	job := plugin.Job{VideoID: "11111111-1111-1111-1111-111111111111", Kind: plugin.KindContext}
+	if err := plugin.Requeue(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.requeued) != 1 || f.requeued[0].Kind != plugin.KindContext {
+		t.Fatalf("explicit requeue did not use plugin retry path: %+v", f.requeued)
+	}
+}
+
+func TestExplicitEnqueueScopeRetriesWithoutChangingPassiveEnqueue(t *testing.T) {
+	previous := plugin.Current()
+	defer func() { plugin.Reset(); plugin.Use(previous) }()
+	f := &fakeMLWithRequeue{}
+	plugin.Use(plugin.Set{ML: f})
+	ctx := context.Background()
+	job := plugin.Job{VideoID: "11111111-1111-1111-1111-111111111111", Kind: plugin.KindAudioEvents}
+	if err := plugin.Enqueue(plugin.WithExplicitEnqueue(ctx), job); err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.Enqueue(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.requeued) != 1 || len(f.jobs) != 1 {
+		t.Fatalf("explicit/passive dispatch mixed: retries=%d automatic=%d", len(f.requeued), len(f.jobs))
 	}
 }

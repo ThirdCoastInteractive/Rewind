@@ -12,13 +12,15 @@ import (
 
 // Face is one installed family with at least a regular or bold TTF.
 type Face struct {
-	ID       string `json:"id"`
-	Family   string `json:"family"`
-	Source   string `json:"source"` // bundled | google
-	Regular  string `json:"regular,omitempty"`
-	Bold     string `json:"bold,omitempty"`
-	Dir      string `json:"dir,omitempty"`
-	Category string `json:"category,omitempty"`
+	ID       string   `json:"id"`
+	Family   string   `json:"family"`
+	Source   string   `json:"source"` // bundled | google
+	Regular  string   `json:"regular,omitempty"`
+	Bold     string   `json:"bold,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+	Category string   `json:"category,omitempty"`
+	Weights  []int    `json:"weights,omitempty"`
+	Aliases  []string `json:"aliases,omitempty"`
 }
 
 type familyMeta struct {
@@ -52,33 +54,39 @@ func googleDir() string {
 
 // Bundled are the families shipped in the image.
 func Bundled() []Face {
+	paths := bundledPaths()
 	return []Face{
 		{ID: "tomorrow", Family: "Tomorrow", Source: "bundled", Category: "sans-serif"},
 		{ID: "unifraktur-cook", Family: "UnifrakturCook", Source: "bundled", Category: "display"},
+		{ID: "anton", Family: "Anton", Source: "bundled", Regular: paths["Anton"], Bold: paths["Anton"], Category: "display", Weights: []int{400}},
+		{ID: "archivo-black", Family: "Archivo Black", Source: "bundled", Regular: paths["Archivo Black"], Bold: paths["Archivo Black"], Category: "sans-serif", Weights: []int{400}},
+		{ID: "bangers", Family: "Bangers", Source: "bundled", Regular: paths["Bangers"], Bold: paths["Bangers"], Category: "display", Weights: []int{400}},
+		{ID: "bebas-neue", Family: "Bebas Neue", Source: "bundled", Regular: paths["Bebas Neue"], Bold: paths["Bebas Neue"], Category: "display", Weights: []int{400}},
+		{ID: "luckiest-guy", Family: "Luckiest Guy", Source: "bundled", Regular: paths["Luckiest Guy"], Bold: paths["Luckiest Guy"], Category: "display", Weights: []int{400}},
+		{ID: "oswald", Family: "Oswald", Source: "bundled", Regular: paths["Oswald"], Bold: paths["Oswald"], Category: "sans-serif", Weights: []int{200, 300, 400, 500, 600, 700}},
+		{ID: "montserrat", Family: "Montserrat", Source: "bundled", Regular: paths["Montserrat"], Bold: paths["Montserrat ExtraBold"], Category: "sans-serif", Weights: []int{100, 200, 300, 400, 500, 600, 700, 800, 900}},
+		{ID: "montserrat-extra-bold", Family: "Montserrat ExtraBold", Source: "bundled", Regular: paths["Montserrat ExtraBold"], Bold: paths["Montserrat ExtraBold"], Category: "sans-serif", Weights: []int{800}},
 	}
 }
 
-// Installed is bundled plus every downloaded Google family.
+// Installed is bundled plus every downloaded Google family and admin upload.
 func Installed() []Face {
-	out := Bundled()
-	root := googleDir()
-	ents, err := os.ReadDir(root)
-	if err != nil {
-		return out
-	}
-	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
-		f, err := loadFamily(filepath.Join(root, e.Name()))
-		if err != nil {
-			continue
-		}
-		out = append(out, f)
-	}
+	out := appendInstalledDir(Bundled(), googleDir(), "google")
+	out = appendInstalledDir(out, uploadedDir(), "uploaded")
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Source != out[j].Source {
-			return out[i].Source == "bundled"
+			ri, rj := 2, 2
+			if out[i].Source == "bundled" {
+				ri = 0
+			} else if out[i].Source == "google" {
+				ri = 1
+			}
+			if out[j].Source == "bundled" {
+				rj = 0
+			} else if out[j].Source == "google" {
+				rj = 1
+			}
+			return ri < rj
 		}
 		return strings.ToLower(out[i].Family) < strings.ToLower(out[j].Family)
 	})
@@ -133,7 +141,15 @@ func Lookup(family string) (Face, bool) {
 
 func sameFamily(f Face, name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
-	return strings.ToLower(f.Family) == n || f.ID == n || slug(f.Family) == n
+	if strings.ToLower(f.Family) == n || f.ID == n || slug(f.Family) == n {
+		return true
+	}
+	for _, alias := range f.Aliases {
+		if strings.EqualFold(alias, n) || slug(alias) == n {
+			return true
+		}
+	}
+	return false
 }
 
 func slug(s string) string {
@@ -156,6 +172,12 @@ func slug(s string) string {
 }
 
 func loadFamily(dir string) (Face, error) {
+	// Snapshots resolve relative files against Face.Dir. Return absolute
+	// paths even when the host uses the default relative bin/fonts root.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return Face{}, err
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, "family.json"))
 	if err != nil {
 		return Face{}, err
@@ -167,7 +189,7 @@ func loadFamily(dir string) (Face, error) {
 	f := Face{
 		ID:       meta.ID,
 		Family:   meta.Family,
-		Source:   "google",
+		Source:   "uploaded",
 		Dir:      dir,
 		Category: meta.Category,
 	}
@@ -199,6 +221,12 @@ func loadFamily(dir string) (Face, error) {
 	}
 	f.Regular = regular
 	f.Bold = bold
+	for _, file := range meta.Files {
+		if strings.EqualFold(file.Style, "normal") && !containsWeight(f.Weights, file.Weight) {
+			f.Weights = append(f.Weights, file.Weight)
+		}
+	}
+	sort.Ints(f.Weights)
 	if f.Bold == "" {
 		f.Bold = f.Regular
 	}
@@ -206,6 +234,15 @@ func loadFamily(dir string) (Face, error) {
 		return Face{}, os.ErrNotExist
 	}
 	return f, nil
+}
+
+func containsWeight(weights []int, weight int) bool {
+	for _, w := range weights {
+		if w == weight {
+			return true
+		}
+	}
+	return false
 }
 
 func writeFamilyMeta(dir string, meta familyMeta) error {

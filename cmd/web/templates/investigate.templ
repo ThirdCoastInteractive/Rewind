@@ -3,17 +3,35 @@ package templates
 import (
 	"fmt"
 
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
 // InvestigateIndexData is the desk homepage payload.
 type InvestigateIndexData struct {
-	Username  string
-	Notice    string
-	Watchlist []InvestigateWatchItem
-	Flags     []InvestigateFlagItem
-	Campaigns []InvestigateCampaignItem
-	Graph     InvestigateGraph
+	Username   string
+	Notice     string
+	Watchlist  []InvestigateWatchItem
+	Flags      []InvestigateFlagItem
+	Campaigns  []InvestigateCampaignItem
+	Graph      InvestigateGraph
+	Commenters []InvestigateCommenterCard
+	Deferred   bool
+}
+
+// InvestigateCommenterCard is one account in the desk's commenter grid.
+// Counts and the 30-day marks come from stored comments, not a guessed series.
+type InvestigateCommenterCard struct {
+	ID           string
+	DisplayName  string
+	AuthorID     string
+	CommentCount int64
+	VideoCount   int64
+	FirstSeen    string
+	FlagKind     string
+	Watching     bool
+	Activity     []int
+	ActivityMax  int
 }
 
 type InvestigateWatchItem struct {
@@ -23,6 +41,7 @@ type InvestigateWatchItem struct {
 	Source       string
 	Note         string
 	CommentCount int64
+	VideoCount   int64
 	LastSeen     string
 }
 
@@ -68,6 +87,9 @@ type CommenterDossier struct {
 	FirstSeen        string
 	LastSeen         string
 	CommentCount     int64
+	VideoCount       int64
+	Activity         []int
+	ActivityMax      int
 	MeanSentiment    *float64
 	MeanToxicity     *float64
 	Watching         bool
@@ -124,8 +146,122 @@ type CampaignMemberItem struct {
 	TimeLabel   string
 }
 
+func commenterCountWord(n int64, one, many string) string {
+	word := many
+	if n == 1 {
+		word = one
+	}
+	return format.Itoa64(n) + " " + word
+}
+
+func commenterCountPhrase(comments, videos int64) string {
+	phrase := commenterCountWord(comments, "comment", "comments")
+	if videos > 0 {
+		phrase += " on " + commenterCountWord(videos, "video", "videos")
+	}
+	return phrase
+}
+
+func activityBarStyle(n, max int) string {
+	if n <= 0 || max <= 0 {
+		return "flex:0 0 auto;width:6px;height:2px;background:rgba(255,255,255,.15)"
+	}
+	h := 2 + (n * 22 / max)
+	if h > 24 {
+		h = 24
+	}
+	return fmt.Sprintf("flex:0 0 auto;width:6px;height:%dpx;background:rgba(255,255,255,.85)", h)
+}
+
+func safeSignalKey(kind string) bool {
+	if kind == "" || len(kind) > 40 {
+		return false
+	}
+	for _, r := range kind {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func kindFilterExpr(signal, kind string) string {
+	if signal != "flagKind" && signal != "campKind" {
+		return "true"
+	}
+	if !safeSignalKey(kind) {
+		return "$" + signal + " === 'all'"
+	}
+	return "$" + signal + " === 'all' || $" + signal + " === '" + kind + "'"
+}
+
+func flagKindLabel(kind string) string {
+	switch kind {
+	case "raid":
+		return "Raids"
+	case "campaign":
+		return "Campaigns"
+	case "newcomer":
+		return "Newcomers"
+	case "toxicity_burst":
+		return "Toxicity"
+	case "sock_suggest":
+		return "Possible same author"
+	default:
+		return kind
+	}
+}
+
+func countFlagKind(flags []InvestigateFlagItem, kind string) int {
+	n := 0
+	for _, f := range flags {
+		if f.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func flagKindList(flags []InvestigateFlagItem) []string {
+	order := []string{"raid", "campaign", "newcomer", "toxicity_burst", "sock_suggest"}
+	have := map[string]bool{}
+	for _, f := range flags {
+		if safeSignalKey(f.Kind) {
+			have[f.Kind] = true
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, k := range order {
+		if have[k] {
+			out = append(out, k)
+			seen[k] = true
+		}
+	}
+	for _, f := range flags {
+		if have[f.Kind] && !seen[f.Kind] {
+			out = append(out, f.Kind)
+			seen[f.Kind] = true
+		}
+	}
+	return out
+}
+
+func campaignKindList(camps []InvestigateCampaignItem) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range camps {
+		if !safeSignalKey(c.Kind) || seen[c.Kind] {
+			continue
+		}
+		seen[c.Kind] = true
+		out = append(out, c.Kind)
+	}
+	return out
+}
+
 templ investigateCaveat() {
-	<p class="text-xs font-mono text-white/30 mt-6">
+	<p class="text-xs font-sans text-muted mt-6">
 		Harvested scores and style matches are observations, not proof of a real-world identity.
 	</p>
 }
@@ -133,98 +269,138 @@ templ investigateCaveat() {
 templ Investigate(data InvestigateIndexData) {
 	@Layout("Investigate", data.Username) {
 		@Container("wide") {
-			<div class="investigate-desk" data-signals="{investigateQuery: ''}">
+			<div class="investigate-desk" data-signals="{investigateQuery: '', flagKind: 'all', campKind: 'all'}">
 				<header class="mb-4">
 					<h1 class="page-heading text-xl tracking-tight mb-0.5">Investigate</h1>
-					<p class="text-xs font-mono text-white/60">Actors, campaigns, and flags as a graph. Cards are the working set. Observe — do not moderate.</p>
+					<p class="text-xs font-sans text-muted">Find an account and review its comment history, watched accounts, and flagged activity.</p>
 					if data.Notice != "" {
 						<p class="rw-notice mt-2" role="status">{ data.Notice }</p>
 					}
 					<div class="mt-3 flex flex-wrap gap-2 items-end">
-						<form method="POST" action="/investigate/x-replies" class="flex flex-wrap gap-2 items-center min-w-0 flex-1">
-							<label class="rw-field min-w-0 flex-1">
-								<span>Index X replies</span>
-								<input type="url" name="url" required placeholder="https://x.com/user/status/…"/>
-							</label>
-							<button type="submit" class="btn-primary btn-sm">Index</button>
-						</form>
-						<label class="rw-field w-72">
+						<label class="rw-field w-full max-w-xl">
 							<span>Find commenter</span>
-							<input
-								type="search"
-								placeholder="Name, author id, URL"
-								data-bind="investigateQuery"
-								data-on:input__debounce.300ms="@get('/investigate')"
-							/>
+							@components.SearchField("investigate-query", "Find commenter", "Name or author id, 2+ characters", "", templ.Attributes{"data-bind": "investigateQuery", "data-on:input__debounce.300ms": "@get('/investigate')"})
 						</label>
 					</div>
-					<p class="rw-footnote mt-1">Public replies only. Archive the post first. Empty extractor output fails visibly.</p>
 					@InvestigateSearchResults(nil)
 				</header>
-				<section class="investigate-graph-panel mb-6" aria-label="Investigation graph">
-					<div class="flex items-center justify-between gap-2 mb-2">
-						<h2 class="sub-heading mb-0">Nodes and edges</h2>
-						<p class="font-mono text-xs text-white/40">commenter · campaign · style · flag · same-actor</p>
-					</div>
-					<div
-						id="investigate-graph"
-						class="investigate-graph"
-						data-investigate-graph={ investigateGraphJSON(data.Graph) }
-					></div>
-					if len(data.Graph.Nodes) == 0 {
-						<p class="font-mono text-xs text-white/40 mt-2">No actors yet. Watch a commenter or wait for flags to seed the graph.</p>
-					} else {
-						<p class="font-mono text-xs text-white/40 mt-2">Working set of connected actors. Cards below are the full list. Click a node to open it.</p>
-					}
-				</section>
-				<section class="mb-6">
-					<h2 class="sub-heading mb-2">Watchlist</h2>
-					if len(data.Watchlist) == 0 {
-						<div class="entity-card">
-							<p class="font-mono text-sm text-white/50">No watchlist</p>
-							<p class="entity-card-notes">Open a dossier and watch a commenter to pin them here.</p>
-						</div>
-					} else {
-						<div class="entity-card-grid">
-							for _, w := range data.Watchlist {
-								@investigateActorCard(w)
-							}
-						</div>
-					}
-				</section>
-				<section class="mb-6">
-					<h2 class="sub-heading mb-2">Open flags</h2>
-					if len(data.Flags) == 0 {
-						<div class="entity-card">
-							<p class="font-mono text-sm text-white/50">No open flags</p>
-						</div>
-					} else {
-						<div class="entity-card-grid">
-							for _, f := range data.Flags {
-								@investigateFlagCard(f, "/investigate")
-							}
-						</div>
-					}
-				</section>
-				<section class="mb-6">
-					<h2 class="sub-heading mb-2">Campaigns</h2>
-					if len(data.Campaigns) == 0 {
-						<div class="entity-card">
-							<p class="font-mono text-sm text-white/50">No campaigns</p>
-						</div>
-					} else {
-						<div class="entity-card-grid">
-							for _, camp := range data.Campaigns {
-								@investigateCampaignCard(camp)
-							}
-						</div>
-					}
-				</section>
-				@investigateCaveat()
+				if data.Deferred {
+					<button type="button" hidden data-url="/investigate" data-fragment-request="investigate-data" data-fragment-target="investigate-data" data-on:fragment-request="@get(el.dataset.url, {headers:{'X-Rewind-Fragment':'investigate-data'}, filterSignals:{include:/^$/}, retry:'never'})" data-init="window.RewindFragmentForms?.request('investigate-data',el.dataset.url,'replace')"></button>
+					<p role="status" data-fragment-status="investigate-data" class="text-muted"></p>
+					<div id="investigate-core"><p class="font-sans text-sm text-muted">Loading watchlist, flags, and campaigns…</p></div>
+					@components.DeferredRegion(components.DeferredRegionProps{
+						ID:      "investigate-enrichment",
+						Trigger: "toggle",
+						Gate:    "investigateGraphRequested",
+						Action:  investigateEnrichmentAction(),
+						Summary: "Connection graph and flagged accounts",
+						Status:  "Loading connections…",
+						Class:   "research-disclosure",
+					})
+				} else {
+					@InvestigateCore(data)
+					<details class="research-disclosure">
+						<summary>Connection graph and flagged accounts</summary>
+						@InvestigateEnrichment(data)
+					</details>
+				}
+				<details class="research-disclosure">
+					<summary class="cursor-pointer text-sm font-semibold">Index public X replies</summary>
+					<form method="POST" action="/investigate/x-replies" class="flex flex-wrap gap-2 items-center min-w-0 flex-1">
+						<label class="rw-field min-w-0 flex-1">
+							<span>X post URL</span>
+							<input type="url" name="url" required placeholder="https://x.com/user/status/…"/>
+						</label>
+						<button type="submit" class="btn-primary btn-sm">Index</button>
+					</form>
+					<p class="rw-footnote mt-1">Public replies only. Archive the post first.</p>
+				</details>
 			</div>
 			<script src={ versionedAsset(ctx, "/static/dist/investigate-graph.js") }></script>
 		}
 	}
+}
+
+templ InvestigateEnrichment(data InvestigateIndexData) {
+	<div id="investigate-enrichment">
+		<section class="investigate-graph-panel mb-6" aria-label="Investigation graph">
+			<div class="flex items-center justify-between gap-2 mb-2">
+				<h2 class="sub-heading mb-0">Comment activity connections</h2>
+				<p class="font-sans text-xs text-muted"></p>
+			</div>
+			if len(data.Graph.Nodes) == 0 {
+				<p class="font-sans text-sm text-muted py-12">No connections to show yet. Watched accounts and flagged activity appear here when evidence is available.</p>
+			} else {
+				<div
+					id="investigate-graph"
+					class="investigate-graph"
+					data-investigate-graph={ investigateGraphJSON(data.Graph) }
+				></div>
+				<p class="font-sans text-xs text-muted mt-2">Select an account or campaign to open its evidence.</p>
+			}
+		</section>
+		if len(data.Commenters) > 0 {
+			<section class="mb-6" aria-label="Commenters">
+				<h2 class="sub-heading mb-2">Commenters</h2>
+				<p class="font-sans text-xs text-muted mb-2">Flagged accounts on this desk, ranked by stored comment count. The bars are comments per day for the last 30 days.</p>
+				<div class="entity-card-grid">
+					for _, card := range data.Commenters {
+						@investigateCommenterCard(card)
+					}
+				</div>
+			</section>
+		}
+	</div>
+}
+
+templ InvestigateCore(data InvestigateIndexData) {
+	<div id="investigate-core">
+		<section class="mb-6">
+			<h2 class="sub-heading mb-2">Watchlist</h2>
+			if len(data.Watchlist) == 0 {
+				<div class="entity-card">
+					<p class="font-sans text-sm text-muted">No watched accounts</p>
+					<p class="entity-card-notes">Search for a commenter and choose Watch to pin their account here.</p>
+				</div>
+			} else {
+				<div class="entity-card-grid">
+					for _, w := range data.Watchlist {
+						@investigateActorCard(w)
+					}
+				</div>
+			}
+		</section>
+		@InvestigateOpenFlags(data.Flags, "/investigate")
+		<section class="mb-6">
+			<div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
+				<h2 class="sub-heading mb-0">Campaigns</h2>
+				if len(data.Campaigns) > 0 {
+					<div class="flex flex-wrap gap-1" role="toolbar" aria-label="Campaign kinds">
+						<button type="button" class="ghost-btn-sm investigate-filter" data-on:click="$campKind = 'all'" data-attr:aria-pressed="$campKind === 'all'">All</button>
+						for _, kind := range campaignKindList(data.Campaigns) {
+							<button type="button" class="ghost-btn-sm investigate-filter" data-on:click={ "$campKind = '" + kind + "'" } data-attr:aria-pressed={ "$campKind === '" + kind + "'" }>{ flagKindLabel(kind) }</button>
+						}
+					</div>
+				}
+			</div>
+			if len(data.Campaigns) == 0 {
+				<div class="entity-card">
+					<p class="font-sans text-sm text-muted">No campaigns</p>
+				</div>
+			} else {
+				<div class="entity-card-grid">
+					for _, camp := range data.Campaigns {
+						@investigateCampaignCard(camp)
+					}
+				</div>
+			}
+		</section>
+		@investigateCaveat()
+	</div>
+}
+
+func investigateEnrichmentAction() string {
+	return "@get('/investigate', {headers:{'X-Rewind-Fragment':'investigate-enrichment'}, filterSignals:{include:/^$/}, retry:'never'})"
 }
 
 templ InvestigateSearchResults(hits []InvestigateSearchHit) {
@@ -248,6 +424,39 @@ templ InvestigateSearchResults(hits []InvestigateSearchHit) {
 	</div>
 }
 
+templ investigateCommenterCard(card InvestigateCommenterCard) {
+	<article class="entity-card">
+		<div class="flex items-center gap-2 mb-1">
+			<a href={ templ.SafeURL("/investigate/commenters/" + card.ID) } class="entity-card-title hover:underline">
+				if card.DisplayName != "" {
+					{ card.DisplayName }
+				} else {
+					{ card.AuthorID }
+				}
+			</a>
+			if card.FlagKind != "" {
+				<span class="badge">{ flagKindLabel(card.FlagKind) }</span>
+			}
+		</div>
+		<div class="entity-card-meta">{ commenterCountPhrase(card.CommentCount, card.VideoCount) }</div>
+		if card.FirstSeen != "" {
+			<div class="entity-card-notes">first seen { card.FirstSeen }</div>
+		}
+		if len(card.Activity) == 30 {
+			<div class="mt-2 flex items-end gap-px" style="height:24px" aria-hidden="true">
+				for _, n := range card.Activity {
+					<span style={ activityBarStyle(n, card.ActivityMax) } title={ fmt.Sprintf("%d comments", n) }></span>
+				}
+			</div>
+			<p class="font-sans text-xs text-muted mt-1">Last 30 days. Days with no stored comment are the short marks.</p>
+		}
+		<div class="mt-2 flex gap-2">
+			<a class="ghost-btn-sm" href={ templ.SafeURL("/investigate/commenters/" + card.ID) }>Dossier</a>
+			@InvestigateWatchControl(card.ID, card.Watching)
+		</div>
+	</article>
+}
+
 templ investigateActorCard(w InvestigateWatchItem) {
 	<a href={ templ.SafeURL("/investigate/commenters/" + w.CommenterID) } class="entity-card">
 		<div class="entity-card-title">
@@ -265,7 +474,7 @@ templ investigateActorCard(w InvestigateWatchItem) {
 			}
 			· { w.AuthorID }
 		</div>
-		<div class="entity-card-meta">{ format.Itoa64(w.CommentCount) } comments · last { w.LastSeen }</div>
+		<div class="entity-card-meta">{ commenterCountPhrase(w.CommentCount, w.VideoCount) } · last { w.LastSeen }</div>
 		if w.Note != "" {
 			<div class="entity-card-notes">{ w.Note }</div>
 		}
@@ -273,7 +482,7 @@ templ investigateActorCard(w InvestigateWatchItem) {
 }
 
 templ investigateCampaignCard(camp InvestigateCampaignItem) {
-	<a href={ templ.SafeURL("/investigate/campaigns/" + camp.ID) } class="entity-card">
+	<a href={ templ.SafeURL("/investigate/campaigns/" + camp.ID) } class="entity-card" data-show={ kindFilterExpr("campKind", camp.Kind) }>
 		<div class="flex items-center gap-2 mb-1">
 			<span class="badge">{ camp.Kind }</span>
 		</div>
@@ -291,12 +500,12 @@ templ investigateCampaignCard(camp InvestigateCampaignItem) {
 }
 
 templ investigateFlagCard(f InvestigateFlagItem, redirect string) {
-	<div class="entity-card">
+	<div class="entity-card" data-show={ kindFilterExpr("flagKind", f.Kind) }>
 		<div class="flex items-center justify-between gap-2">
-			<span class="badge">{ f.Kind }</span>
-			<form method="POST" action={ templ.SafeURL("/api/investigate/flags/" + f.ID + "/dismiss") }>
+			<span class="badge">{ flagKindLabel(f.Kind) }</span>
+			<form id={ "investigate-dismiss-" + f.ID } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action,{contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Investigate':'flag'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/investigate/flags/" + f.ID + "/dismiss") }>
 				<input type="hidden" name="redirect" value={ redirect }/>
-				<button type="submit" class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white">Dismiss</button>
+				<button type="submit" class="ghost-btn-sm text-muted border-white/20 hover:border-white hover:text-white" title="Hides this flag. It is not raised again for this pair. Accounts are never merged.">Not related</button>@components.ActionError()
 			</form>
 		</div>
 		if f.CommenterID != "" {
@@ -310,11 +519,11 @@ templ investigateFlagCard(f InvestigateFlagItem, redirect string) {
 		}
 		<div class="entity-card-meta">
 			if f.CampaignID != "" {
-				<a href={ templ.SafeURL("/investigate/campaigns/" + f.CampaignID) } class="hover:text-white/80">campaign</a>
+				<a href={ templ.SafeURL("/investigate/campaigns/" + f.CampaignID) } class="hover:text-muted">campaign</a>
 				<span>· </span>
 			}
 			if f.VideoID != "" {
-				<a href={ templ.SafeURL("/videos/" + f.VideoID) } class="hover:text-white/80">video</a>
+				<a href={ templ.SafeURL("/videos/" + f.VideoID) } class="hover:text-muted">video</a>
 				<span>· </span>
 			}
 			score { fmt.Sprintf("%.2f", f.Score) } · { f.CreatedAt }
@@ -328,7 +537,7 @@ templ investigateFlagCard(f InvestigateFlagItem, redirect string) {
 templ InvestigateCommenter(d CommenterDossier, username string) {
 	@Layout(d.DisplayName, username) {
 		@Container("wide") {
-			<p class="text-xs font-mono text-white/40 mb-1"><a href="/investigate" class="hover:text-white/70">Investigate</a></p>
+			<p class="text-xs font-sans text-muted mb-1"><a href="/investigate" class="hover:text-muted">Investigate</a></p>
 			<div class="entity-card mb-4">
 				<div class="flex items-start justify-between gap-3 flex-wrap">
 					<div class="min-w-0">
@@ -342,11 +551,11 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 						<div class="entity-card-notes">
 							{ d.Source } · { d.AuthorID }
 							if d.AuthorURL != "" {
-								· <a href={ templ.SafeURL(d.AuthorURL) } target="_blank" rel="noopener" class="hover:text-white/80">profile</a>
+								· <a href={ templ.SafeURL(d.AuthorURL) } target="_blank" rel="noopener" class="hover:text-muted">profile</a>
 							}
 						</div>
 						<div class="entity-card-meta">
-							first { d.FirstSeen } · last { d.LastSeen } · { format.Itoa64(d.CommentCount) } comments
+							first { d.FirstSeen } · last { d.LastSeen } · { commenterCountPhrase(d.CommentCount, d.VideoCount) }
 							if d.MeanSentiment != nil {
 								· sentiment { fmt.Sprintf("%.2f", *d.MeanSentiment) }
 							}
@@ -354,16 +563,16 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 								· toxicity { fmt.Sprintf("%.2f", *d.MeanToxicity) }
 							}
 						</div>
+						if len(d.Activity) == 30 {
+							<div class="mt-2 flex items-end gap-px" style="height:24px" aria-label="Comments in the last 30 days">
+								for _, n := range d.Activity {
+									<span style={ activityBarStyle(n, d.ActivityMax) } title={ fmt.Sprintf("%d comments", n) }></span>
+								}
+							</div>
+							<p class="font-sans text-xs text-white/40">Comments per day for the last 30 days. Days with no stored comment are the short marks.</p>
+						}
 					</div>
-					if d.Watching {
-						<form method="POST" action={ templ.SafeURL("/api/investigate/commenters/" + d.ID + "/unwatch") }>
-							<button type="submit" class="ghost-btn-sm">Unwatch</button>
-						</form>
-					} else {
-						<form method="POST" action={ templ.SafeURL("/api/investigate/commenters/" + d.ID + "/watch") }>
-							<button type="submit" class="btn-primary btn-sm">Watch</button>
-						</form>
-					}
+					@InvestigateWatchControl(d.ID, d.Watching)
 				</div>
 			</div>
 			<section class="investigate-graph-panel mb-6" aria-label="Neighborhood">
@@ -383,22 +592,11 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 					</div>
 				</section>
 			}
-			<section class="mb-6">
-				<h2 class="sub-heading mb-2">Flags</h2>
-				if len(d.Flags) == 0 {
-					<p class="font-mono text-xs text-white/40">No open flags</p>
-				} else {
-					<div class="entity-card-grid">
-						for _, f := range d.Flags {
-							@investigateFlagCard(f, "/investigate/commenters/"+d.ID)
-						}
-					</div>
-				}
-			</section>
+			@InvestigateOpenFlags(d.Flags, "/investigate/commenters/"+d.ID)
 			<section class="mb-6">
 				<h2 class="sub-heading mb-2">Campaigns</h2>
 				if len(d.Campaigns) == 0 {
-					<p class="font-mono text-xs text-white/40">No campaigns</p>
+					<p class="font-sans text-xs text-muted">No campaigns</p>
 				} else {
 					<div class="entity-card-grid">
 						for _, camp := range d.Campaigns {
@@ -409,9 +607,9 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 			</section>
 			<section class="mb-6">
 				<h2 class="sub-heading mb-2">Style neighbors</h2>
-				<p class="font-mono text-xs text-white/40 mb-2">Style matches are observations. “Same actor” is a user assertion only.</p>
+				<p class="font-sans text-xs text-muted mb-2">Possible same author is a hypothesis. Accounts are never merged automatically. “Same actor” is a user assertion only.</p>
 				if len(d.StyleSuggestions) == 0 {
-					<p class="font-mono text-xs text-white/40">No style suggestions</p>
+					<p class="font-sans text-xs text-muted">No style suggestions</p>
 				} else {
 					<div class="entity-card-grid">
 						for _, s := range d.StyleSuggestions {
@@ -427,9 +625,9 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 								if s.Evidence != "" {
 									<p class="entity-card-notes">{ s.Evidence }</p>
 								}
-								<form method="POST" action={ templ.SafeURL("/api/investigate/commenters/" + d.ID + "/link") } class="mt-2">
+								<form id={ "investigate-link-" + d.ID + "-" + s.OtherID } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action,{contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Investigate':'link'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/investigate/commenters/" + d.ID + "/link") } class="mt-2">
 									<input type="hidden" name="other_id" value={ s.OtherID }/>
-									<button type="submit" class="btn-primary btn-sm">same actor</button>
+									<button type="submit" class="btn-primary btn-sm">same actor</button>@components.ActionError()
 								</form>
 							</div>
 						}
@@ -439,14 +637,14 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 			<section class="mb-6">
 				<h2 class="sub-heading mb-2">Evidence</h2>
 				if len(d.RecentComments) == 0 {
-					<p class="font-mono text-xs text-white/40">No comments linked yet.</p>
+					<p class="font-sans text-xs text-muted">No comments linked yet.</p>
 				} else {
 					<div class="entity-card-grid">
 						for _, c := range d.RecentComments {
 							<a href={ templ.SafeURL("/videos/" + c.VideoID) } class="entity-card">
 								<div class="entity-card-title">
 									if c.VideoTitle != "" {
-										{ c.VideoTitle }
+										{ format.PlainTitle(c.VideoTitle) }
 									} else {
 										{ c.VideoID }
 									}
@@ -467,7 +665,7 @@ templ InvestigateCommenter(d CommenterDossier, username string) {
 templ InvestigateCampaign(d InvestigateCampaignDetail, username string) {
 	@Layout("Campaign", username) {
 		@Container("wide") {
-			<p class="text-xs font-mono text-white/40 mb-1"><a href="/investigate" class="hover:text-white/70">Investigate</a></p>
+			<p class="text-xs font-sans text-muted mb-1"><a href="/investigate" class="hover:text-muted">Investigate</a></p>
 			<div class="entity-card mb-4">
 				<div class="flex items-center gap-2 mb-2"><span class="badge">{ d.Kind }</span></div>
 				<div class="entity-card-title text-lg">
@@ -492,7 +690,7 @@ templ InvestigateCampaign(d InvestigateCampaignDetail, username string) {
 			<section class="mb-6">
 				<h2 class="sub-heading mb-2">Members</h2>
 				if len(d.Members) == 0 {
-					<p class="font-mono text-xs text-white/40">No members</p>
+					<p class="font-sans text-xs text-muted">No members</p>
 				} else {
 					<div class="entity-card-grid">
 						for _, m := range d.Members {
@@ -502,9 +700,9 @@ templ InvestigateCampaign(d InvestigateCampaignDetail, username string) {
 								} else {
 									<div class="entity-card-title">{ m.Author }</div>
 								}
-								<a href={ templ.SafeURL("/videos/" + m.VideoID) } class="entity-card-meta block hover:text-white/80">
+								<a href={ templ.SafeURL("/videos/" + m.VideoID) } class="entity-card-meta block hover:text-muted">
 									if m.VideoTitle != "" {
-										{ m.VideoTitle }
+										{ format.PlainTitle(m.VideoTitle) }
 									} else {
 										{ m.VideoID }
 									}
@@ -520,4 +718,45 @@ templ InvestigateCampaign(d InvestigateCampaignDetail, username string) {
 			<script src={ versionedAsset(ctx, "/static/dist/investigate-graph.js") }></script>
 		}
 	}
+}
+
+templ InvestigateOpenFlags(flags []InvestigateFlagItem, redirect string) {
+	<section id="investigate-open-flags" class="mb-6" data-signals__ifmissing="{flagKind: 'all'}">
+		<div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
+			<h2 class="sub-heading mb-0">Open flags</h2>
+			if len(flags) > 0 {
+				<div class="flex flex-wrap gap-1" role="toolbar" aria-label="Flag kinds">
+					<button type="button" class="ghost-btn-sm investigate-filter" data-on:click="$flagKind = 'all'" data-attr:aria-pressed="$flagKind === 'all' ? 'true' : 'false'">All</button>
+					for _, kind := range flagKindList(flags) {
+						<button type="button" class="ghost-btn-sm investigate-filter" data-on:click={ "$flagKind = '" + kind + "'" } data-attr:aria-pressed={ "$flagKind === '" + kind + "' ? 'true' : 'false'" }>{ flagKindLabel(kind) } { fmt.Sprintf("%d", countFlagKind(flags, kind)) }</button>
+					}
+				</div>
+			}
+		</div>
+		if len(flags) == 0 {
+			<div class="entity-card">
+				<p class="font-sans text-sm text-muted">No open flags</p>
+			</div>
+		} else {
+			<div class="entity-card-grid">
+				for _, f := range flags {
+					@investigateFlagCard(f, redirect)
+				}
+			</div>
+		}
+	</section>
+}
+
+templ InvestigateWatchControl(id string, watching bool) {
+	<div id={ "investigate-watch-control-" + id }>
+		if watching {
+			<form id={ "investigate-unwatch-" + id } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action,{contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Investigate':'watch'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/investigate/commenters/" + id + "/unwatch") }>
+				<button type="submit" class="ghost-btn-sm">Unwatch</button>@components.ActionError()
+			</form>
+		} else {
+			<form id={ "investigate-watch-" + id } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action,{contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Investigate':'watch'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/investigate/commenters/" + id + "/watch") }>
+				<button type="submit" class="btn-primary btn-sm">Watch</button>@components.ActionError()
+			</form>
+		}
+	</div>
 }

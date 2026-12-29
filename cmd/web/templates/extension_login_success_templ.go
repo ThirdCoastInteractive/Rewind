@@ -42,7 +42,7 @@ func ExtensionLoginSuccess() templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\"></head><body class=\"flex items-center justify-center min-h-screen bg-black text-white font-mono\"><div class=\"border-2 border-white/10 p-8 text-center\"><h1 class=\"text-2xl font-bold mb-4\">✓ LOGIN SUCCESSFUL</h1><p class=\"text-white/60\">You can close this tab.</p></div><script>\n\t\t\t\t// Auto-close tab after 2 seconds\n\t\t\t\tsetTimeout(() => window.close(), 2000);\n\t\t\t</script></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\"></head><body class=\"flex items-center justify-center min-h-screen bg-black text-white font-sans\"><div class=\"border-2 border-white/10 p-8 text-center\"><h1 class=\"text-2xl font-bold mb-4\">✓ LOGIN SUCCESSFUL</h1><p class=\"text-white/60\">You can close this tab.</p></div><script>\r\n\t\t\t\t// Auto-close tab after 2 seconds\r\n\t\t\t\tsetTimeout(() => window.close(), 2000);\r\n\t\t\t</script></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -84,7 +84,7 @@ func ExtensionLoginSuccessWithToken(token string, extensionID string) templ.Comp
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\"></head><body class=\"flex items-center justify-center min-h-screen bg-black text-white font-mono\" data-token=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\"></head><body class=\"flex items-center justify-center min-h-screen bg-black text-white font-sans\" data-token=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -110,7 +110,7 @@ func ExtensionLoginSuccessWithToken(token string, extensionID string) templ.Comp
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "\"><div class=\"border-2 border-white/10 p-8 text-center\"><h1 class=\"text-2xl font-bold mb-4\">✓ LOGIN SUCCESSFUL</h1><p class=\"text-white/60\">Redirecting to the extension…</p></div><script>\n\t\t\t\tconst token = document.body.dataset.token;\n\t\t\t\tconst extensionId = document.body.dataset.extensionId;\n\t\t\t\tif (token && extensionId) {\n\t\t\t\t\tconst url = \"chrome-extension://\" + extensionId + \"/auth.html#token=\" + encodeURIComponent(token);\n\t\t\t\t\twindow.location.replace(url);\n\t\t\t\t}\n\t\t\t</script></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "\"><div class=\"border-2 border-white/10 p-8 text-center\"><h1 class=\"text-2xl font-bold mb-4\">✓ LOGIN SUCCESSFUL</h1><p class=\"text-white/60\">Redirecting to the extension…</p></div><script>\r\n\t\t\t\tconst token = document.body.dataset.token;\r\n\t\t\t\tconst extensionId = document.body.dataset.extensionId;\r\n\t\t\t\tif (token && extensionId) {\r\n\t\t\t\t\tconst url = \"chrome-extension://\" + extensionId + \"/auth.html#token=\" + encodeURIComponent(token);\r\n\t\t\t\t\twindow.location.replace(url);\r\n\t\t\t\t}\r\n\t\t\t</script></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

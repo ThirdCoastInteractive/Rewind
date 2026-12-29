@@ -11,6 +11,8 @@ import { clamp, isFiniteNumber } from './utils.js';
 
 export const ClipEditingMixin = {
 
+  selectedClipReadOnly() { return window.__dsAPI?.getPath?.('_selectedClipReadOnly') === true; },
+
   selectClipById(clipId) {
     if (!clipId || !this.clips) return;
     const clip = this.clips.find(c => c.id === clipId);
@@ -37,7 +39,7 @@ export const ClipEditingMixin = {
     }
 
     this.selectedClipId = id;
-    this.editMode = true; // selection is now attached to clip timing
+    this.editMode = !this.selectedClipReadOnly(); // shared selections remain available for playback/reuse
     this.pendingClipStart = startTs;
     this.pendingClipEnd = endTs;
     this.pendingClipDirty = false;
@@ -47,7 +49,7 @@ export const ClipEditingMixin = {
 
     if (this.video && isFiniteNumber(seekTime)) {
       this.workHeadTime = clamp(seekTime, 0, this.duration || seekTime);
-      this.video.currentTime = clamp(seekTime, 0, this.duration || seekTime);
+      this.seekMedia(clamp(seekTime, 0, this.duration || seekTime));
     }
 
     this.render();
@@ -55,6 +57,7 @@ export const ClipEditingMixin = {
   },
 
   queueInspectorFocus() {
+    window.RewindSections?.select(document.querySelector('[data-section-workspace="cut"]'), 'edit');
     this._inspectorFocusToken = (this._inspectorFocusToken || 0) + 1;
     const token = this._inspectorFocusToken;
 
@@ -110,6 +113,7 @@ export const ClipEditingMixin = {
     if (api) {
       api.mergePatch({
         _selectedClipId: '',
+        _selectedClipReadOnly: false,
         _filterStack: [],
       });
     }
@@ -121,6 +125,7 @@ export const ClipEditingMixin = {
   },
 
   enterEditMode() {
+    if (this.selectedClipReadOnly()) return;
     if (!this.selectedClipId) return;
     this.editMode = true;
     this.render();
@@ -164,6 +169,7 @@ export const ClipEditingMixin = {
   },
 
   async splitClipAtPlayhead() {
+    if (this.selectedClipReadOnly()) return;
     if (!this.selectedClipId || !this.editMode) return;
     const playhead = this.video?.currentTime;
     if (!isFiniteNumber(playhead)) return;
@@ -224,6 +230,7 @@ export const ClipEditingMixin = {
   // DataStar actions in the template (confirm + @delete / @post for exports).
 
   markPendingClipTiming(startTs, endTs) {
+    if (this.selectedClipReadOnly()) return;
     this.pendingClipStart = startTs;
     this.pendingClipEnd = endTs;
     this.pendingClipDirty = true;
@@ -245,9 +252,11 @@ export const ClipEditingMixin = {
     clearTimeout(this._autoSaveTimer);
     const api = window.__dsAPI;
     if (!api) return;
+    if (this.selectedClipReadOnly()) return;
     if (!api.getPath('_localAutoSave')) return;
 
     this._autoSaveTimer = pageTimeout(() => {
+      if (this.selectedClipReadOnly()) return;
       const trigger = document.querySelector('[data-cut-autosave-trigger]');
       if (trigger) trigger.click();
     }, 600);

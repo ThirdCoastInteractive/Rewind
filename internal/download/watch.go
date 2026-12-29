@@ -13,8 +13,13 @@ import (
 	"thirdcoast.systems/rewind/internal/cronspec"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/videoid"
+	"thirdcoast.systems/rewind/pkg/utils/format"
 	"thirdcoast.systems/rewind/pkg/ytdlp"
 )
+
+func sqlcQueries(q any) *db.Queries { return db.Adapt(q) }
+
+func sqlcAssign(dest any, src any) error { return db.Assign(dest, src) }
 
 // errWatchDeleted marks a scan aborted because its watch row disappeared
 // mid-scan; the scan job completes empty instead of failing.
@@ -107,7 +112,8 @@ func scheduleDueWatches(ctx context.Context, dbc *db.DatabaseConnection) error {
 // fans out into child video jobs, but dedup goes through the watch's
 // seen-ledger so pending/failed downloads are never re-enqueued by later
 // scans, and non-backfill watches only archive videos observed after the
-// watch was created. Scan outcome is recorded on the watch either way.
+// watch was created. Catalog follows enqueue metadata jobs instead of media
+// downloads. Scan outcome is recorded on the watch either way.
 func processWatchScanJob(ctx context.Context, dbc *db.DatabaseConnection, q *db.Queries, client *ytdlp.Client, job *db.DownloadJob) error {
 	watch, err := q.GetWatchedChannel(ctx, job.WatchID)
 	if err != nil {
@@ -202,6 +208,13 @@ func runWatchScan(ctx context.Context, dbc *db.DatabaseConnection, q *db.Queries
 	}
 
 	enqueue := !(firstScan && !watch.Backfill)
+	var outside []playlistCandidate
+	if enqueue && firstScan && watch.Backfill {
+		limits := backfillLimitsFromWatch(watch)
+		if limits.Any() {
+			fresh, outside = selectBackfill(fresh, limits)
+		}
+	}
 	found := int32(0)
 	if enqueue {
 		found = int32(len(fresh))
@@ -219,8 +232,18 @@ func runWatchScan(ctx context.Context, dbc *db.DatabaseConnection, q *db.Queries
 		}
 		return fmt.Errorf("re-check watch: %w", err)
 	}
+	capture, err := watchCapture(ctx, tx, watch.ID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("watch vanished before write: %w", errWatchDeleted)
+		}
+		return fmt.Errorf("read watch capture: %w", err)
+	}
 
 	if err := recordWatchSeen(ctx, qtx, watch.ID, fresh, enqueue); err != nil {
+		return err
+	}
+	if err := recordWatchSeen(ctx, qtx, watch.ID, outside, false); err != nil {
 		return err
 	}
 	if err := recordWatchSeen(ctx, qtx, watch.ID, alreadyArchived, false); err != nil {
@@ -232,15 +255,21 @@ func runWatchScan(ctx context.Context, dbc *db.DatabaseConnection, q *db.Queries
 		for _, c := range fresh {
 			urls = append(urls, c.URL)
 		}
-		if _, err := qtx.EnqueueChildDownloadJobs(ctx, &db.EnqueueChildDownloadJobsParams{
-			ArchivedBy:  job.ArchivedBy,
-			ParentJobID: job.ID,
-			Urls:        urls,
+		if shouldEnqueueMedia(capture) {
+			if _, err := qtx.EnqueueChildDownloadJobs(ctx, &db.EnqueueChildDownloadJobsParams{
+				ArchivedBy:  job.ArchivedBy,
+				ParentJobID: job.ID,
+				Urls:        urls,
+			}); err != nil {
+				return fmt.Errorf("enqueue child jobs: %w", err)
+			}
+		} else if _, err := qtx.EnqueueCatalogMetadataJobs(ctx, &db.EnqueueCatalogMetadataJobsParams{
+			ArchivedBy: job.ArchivedBy,
+			Urls:       urls,
 		}); err != nil {
-			return fmt.Errorf("enqueue child jobs: %w", err)
+			return fmt.Errorf("enqueue catalog metadata: %w", err)
 		}
 	}
-
 	label := "Watch: " + watchDisplayName(watch)
 	if err := qtx.CompletePlaylistJob(ctx, &db.CompletePlaylistJobParams{
 		ID:         job.ID,
@@ -275,8 +304,37 @@ func runWatchScan(ctx context.Context, dbc *db.DatabaseConnection, q *db.Queries
 		"new_enqueued", found,
 		"seeded_only", !enqueue,
 		"already_archived", len(alreadyArchived),
+		"capture", capture,
 	)
+	observeChannelLive(ctx, q, watch, listing.Entries)
 	return nil
+}
+
+// watchCapture reads watched_channels.capture directly. sqlc's WatchedChannel
+// omits the column until generate runs.
+func watchCapture(ctx context.Context, tx pgx.Tx, id pgtype.UUID) (string, error) {
+	var capture string
+	err := func() error {
+		v, err := sqlcQueries(tx).WatchWatchCaptureArgs(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&capture, v); err != nil {
+			return err
+		}
+		return nil
+	}()
+	return capture, err
+}
+
+// shouldEnqueueMedia is false only for catalog follows, which skip media downloads.
+func shouldEnqueueMedia(capture string) bool {
+	return capture != "catalog"
+}
+
+// isStreamURL reports a livestream page URL (/live or /streams).
+func isStreamURL(u string) bool {
+	return strings.Contains(u, "/live") || strings.Contains(u, "/streams")
 }
 
 // filterWatchFresh splits candidates into fresh (never seen by this watch,
@@ -334,7 +392,7 @@ func recordWatchSeen(ctx context.Context, q *db.Queries, watchID pgtype.UUID, ca
 			VideoID:  c.UUID,
 			EntryID:  strings.TrimSpace(c.Entry.ID),
 			URL:      c.URL,
-			Title:    c.Entry.Title,
+			Title:    format.PlainTitle(c.Entry.Title),
 			Enqueued: enqueued,
 		})
 	}
@@ -359,7 +417,7 @@ func recordWatchSeen(ctx context.Context, q *db.Queries, watchID pgtype.UUID, ca
 // listing title: single-tab channels short-circuit to the tab playlist, whose
 // title carries the suffix, but the label should be the channel name.
 func channelTitleFromListing(title string) string {
-	title = strings.TrimSpace(title)
+	title = format.PlainTitle(title)
 	for _, suf := range []string{" - Videos", " - Shorts", " - Live"} {
 		if strings.HasSuffix(title, suf) {
 			return strings.TrimSuffix(title, suf)

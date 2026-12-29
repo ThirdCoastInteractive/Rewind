@@ -1,6 +1,6 @@
 // Package comments ingests yt-dlp comment data (from an info.json blob) into the
-// normalized video_comments table. Shared by the ingest service (initial
-// download) and the downloader's comment catch-up loop (backfill).
+// normalized video_comments table for explicit manual fetch/import actions.
+// Ordinary download, metadata refresh, and asset catchup do not call it.
 package comments
 
 import (
@@ -55,12 +55,15 @@ func IngestFromInfoJSON(ctx context.Context, q Store, videoID pgtype.UUID, sourc
 	return nil
 }
 
-// IngestLiveChatJSON converts a yt-dlp live_chat.json blob into comments with
-// source youtube.com/live_chat and the same identity path as video comments.
+// IngestLiveChatJSON converts a yt-dlp live_chat.json blob into comments.
+// YouTube, Kick, and Twitch each keep their own commenter source.
 func IngestLiveChatJSON(ctx context.Context, q Store, videoID pgtype.UUID, raw []byte) error {
-	rows := LiveChatToComments(raw)
+	source, rows := ParseLiveChat(raw)
 	if len(rows) == 0 {
 		return nil
+	}
+	if source == "" {
+		source = LiveChatSource
 	}
 	arr := make([]json.RawMessage, 0, len(rows))
 	for _, row := range rows {
@@ -70,7 +73,7 @@ func IngestLiveChatJSON(ctx context.Context, q Store, videoID pgtype.UUID, raw [
 		}
 		arr = append(arr, b)
 	}
-	return ingestCommentJSONArray(ctx, q, videoID, LiveChatSource, arr)
+	return ingestCommentJSONArray(ctx, q, videoID, source, arr)
 }
 
 func ingestCommentJSONArray(ctx context.Context, q Store, videoID pgtype.UUID, source string, arr []json.RawMessage) error {
@@ -98,6 +101,13 @@ func ingestCommentJSONArray(ctx context.Context, q Store, videoID pgtype.UUID, s
 	}
 	if err := q.RefreshVideoCommentCount(ctx, videoID); err != nil {
 		return fmt.Errorf("refresh cached comment count: %w", err)
+	}
+	if refresher, ok := q.(interface {
+		RefreshChannelEngagementForVideo(context.Context, pgtype.UUID) error
+	}); ok {
+		if err := refresher.RefreshChannelEngagementForVideo(ctx, videoID); err != nil {
+			slog.Warn("channel engagement refresh failed", "video_id", videoID, "error", err)
+		}
 	}
 	if err := LinkIdentitiesForVideo(ctx, q, videoID); err != nil {
 		return fmt.Errorf("link commenter identities: %w", err)

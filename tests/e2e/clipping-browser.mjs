@@ -1,0 +1,124 @@
+// Invoked by TestEditorialHTTPPostgres/Browser using an isolated recording.
+// Do not point this at a running Rewind installation.
+import {chromium,expect} from '@playwright/test';
+
+const [baseURL,recording]=process.argv.slice(2);
+if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)||!recording)throw Error('Use the disposable Go test server.');
+const browser=await chromium.launch();
+const page=await browser.newPage({baseURL});
+page.setDefaultTimeout(8000);
+const errors=[];
+page.on('pageerror',e=>errors.push(e.message));
+page.on('response',r=>{if(r.url().includes('/api/v1/')&&r.status()>=400)errors.push(r.url()+' '+r.status());});
+const root=page.locator('#clipping-workspace');
+const ready=async path=>{
+  await page.goto(path);
+  await expect(root.locator('[data-cw-page]')).toHaveAttribute('aria-busy','false');
+  await expect(root.locator('[data-cw-message]')).toBeEmpty();
+};
+const click=name=>root.getByRole('button',{name,exact:true}).click();
+async function checkConnections(){
+  await page.goto('/settings?section=connections#connect-agent');
+  const panel=page.locator('#connect-agent');
+  const name='Browser fixture reader';
+  await expect(panel.getByLabel('MCP server address')).toHaveValue(baseURL+'/mcp');
+  await expect(panel.locator('select[name=permission] option')).toHaveCount(3);
+  await panel.locator('select[name=permission]').selectOption('read');
+  await panel.locator('#token_name').fill(name);
+  await panel.getByRole('button',{name:/create token/i}).click();
+  await expect(panel.getByText('Copy Codex settings')).toBeVisible();
+  const key=await panel.locator('[data-mcp-token]').inputValue();
+  if(!key)throw Error('Token was not issued.');
+  await ready('/clipping?view=agents');
+  const state=root.locator('.cw-panel').filter({has:page.getByText(name,{exact:true})}).last();
+  await expect(state.getByText('Waiting for first request')).toBeVisible();
+  const headers={Authorization:'Bearer '+key,Accept:'application/json, text/event-stream'};
+  const rpc=async(data,expected)=>{
+    const response=await page.request.post('/mcp',{headers,data:{jsonrpc:'2.0',...data}});
+    expect(response.status()).toEqual(expected);
+    if(response.headers()['mcp-session-id'])headers['Mcp-Session-Id']=response.headers()['mcp-session-id'];
+    const body=await response.text();
+    if(body.includes(key))throw Error('MCP response exposed a credential.');
+    return body;
+  };
+  await rpc({id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'fixture-client',version:'1'}}},200);
+  await rpc({method:'notifications/initialized'},202);
+  const test={id:2,method:'tools/call',params:{name:'test_agent_connection',arguments:{}}};
+  const reply=await rpc(test,200);
+  expect(reply).toContain('authenticated');
+  await ready('/clipping?view=agents');
+  await expect(state.getByText('Authenticated')).toBeVisible();
+  await page.goto('/settings?section=connections#connect-agent');
+  page.once('dialog',dialog=>dialog.accept());
+  await panel.getByText(name,{exact:true}).locator('../../..').getByRole('button',{name:'Revoke'}).click();
+  await page.waitForLoadState('domcontentloaded');
+  await expect(panel.getByText(name,{exact:true})).toHaveClass(/line-through/);
+  await rpc({...test,id:3},401);
+}
+try {
+  await ready('/clipping');
+  await expect(root.getByText('December 10 commentary')).toBeVisible();
+  await ready('/clipping?view=new');
+  await root.getByPlaceholder('Title, uploader, creator, show or date').fill(recording);
+  await click('Search');
+  await root.getByRole('button',{name:new RegExp('Commentary '+recording)}).click();
+  await expect(root.getByText('Assignment preferences')).toBeVisible();
+  await root.getByLabel('Assignment name').fill('A complete reaction');
+  await root.getByLabel('Who will edit?').selectOption('external');
+  await click('Start assignment');
+  await expect(root.getByRole('heading',{name:'Source coverage'})).toBeVisible();
+  await click('Ask built-in assistant');
+  await expect(root.getByText(/Assistant request sent/)).toBeVisible();
+  const job=new URL(page.url()).searchParams.get('job');
+  expect(job).toBeTruthy();
+  await click('Mark a moment here');
+  await click('Make a candidate');
+  await root.getByLabel('Working title').fill('A surprising detail');
+  await root.getByRole('combobox',{name:'Format'}).selectOption('shortform');
+  await root.getByLabel('End · seconds').fill('120');
+  await click('Select for editing');
+  await expect(root.getByText('Candidate saved.')).toBeVisible();
+  await ready('/clipping?view=candidates&job='+job);
+  await expect(root.getByText('A surprising detail')).toBeVisible();
+  await expect(root.getByRole('button',{name:'Create project'})).toBeVisible();
+  await root.getByRole('combobox',{name:'Portrait framing'}).selectOption('preserve_scene');
+  await click('Create project');
+  await expect(root.getByText('Project created')).toBeVisible({timeout:20000});
+  await ready('/clipping?view=projects&job='+job);
+  await click('Contact sheet');
+  await expect(root.getByText('Contact sheet · Queued')).toBeVisible();
+  await ready('/clipping?view=projects&job='+job);
+  await click('Cancel preview');
+  await expect(root.getByText('Contact sheet · Cancelled')).toBeVisible();
+  await root.getByText('Record an observation').click();
+  await root.getByLabel('End · seconds').fill('2');
+  await root.getByLabel('What did you see or hear?').fill('Check the opening frame against the complete recording.');
+  await root.getByRole('combobox',{name:'Finding'}).selectOption('concern');
+  await click('Save observation');
+  await expect(root.getByText(/Observation saved on revision/)).toBeVisible();
+  for(const view of ['packaging','review'])await ready('/clipping?view='+view+'&job='+job);
+  await ready('/clipping?view=preferences');
+  await root.getByText('Named presets').click();
+  await root.getByLabel('Preset name').fill('Browser '+recording);
+  await click('Open or create preset');
+  await expect(root.getByRole('heading',{name:'Browser '+recording})).toBeVisible();
+  await root.getByLabel('Minimum seconds per Short').fill('100');
+  await click('Preview changes');
+  await expect(root.getByRole('button',{name:'Apply these changes'})).toBeVisible();
+  await ready('/clipping?view=agents');
+  await expect(root.getByText('Revoked',{exact:true})).toBeVisible();
+  await ready('/clipping?view=setup');
+  await expect(root.getByText('Set up your studio')).toBeVisible();
+  await expect(root.getByRole('link',{name:'Install and test models'})).toHaveAttribute('href','/models');
+  await checkConnections();
+  await page.setViewportSize({width:375,height:812});
+  await ready('/clipping?view=episode&job='+job);
+  await expect(root.getByText('Assistant runs')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  expect(errors).toEqual([]);
+} catch(err) {
+  console.error(errors,await root.innerText({timeout:1000}).catch(()=>'<no workspace>'));
+  throw new Error(err.message.replace(/rw_[0-9a-f]+/gi,'[hidden]').slice(0,490));
+} finally {
+  await browser.close();
+}

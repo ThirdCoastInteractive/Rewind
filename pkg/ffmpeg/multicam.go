@@ -35,11 +35,23 @@ func MultiCropCommand(
 	latest := shots[n-1].End
 	totalSourceDur := latest - earliest
 
+	scratch := &Command{}
+	for _, opt := range opts {
+		opt.Apply(scratch)
+	}
+	postScale := "lanczos"
+	if scratch.scaleFlags != "" {
+		postScale = scratch.scaleFlags
+	}
+
 	args = append(args,
 		"-ss", formatDuration(time.Duration(earliest*float64(time.Second))),
 		"-t", formatDuration(time.Duration(totalSourceDur*float64(time.Second))),
 		"-i", input,
 	)
+	if scratch.censorBed != "" {
+		args = append(args, "-i", scratch.censorBed)
+	}
 
 	// All shot timestamps are now relative to the -ss seek point
 	var chains []string
@@ -47,8 +59,9 @@ func MultiCropCommand(
 	// Normalization applied after crop: scale UP to fill output, pad any rounding remainder, fps, format.
 	// Uses force_original_aspect_ratio=increase so the cropped region fills the frame (upscale).
 	// lanczos gives sharper upscaling than the default bilinear.
-	postCropNorm := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d,fps=%d,format=yuv420p,setsar=1",
-		outputWidth, outputHeight, outputWidth, outputHeight, int(outputFPS))
+	fpsExpr := fmt.Sprintf("%g", outputFPS)
+	postCropNorm := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase:flags=%s,crop=%d:%d,fps=%s,format=yuv420p,setsar=1,settb=expr=1/%s,setpts=PTS-STARTPTS",
+		outputWidth, outputHeight, postScale, outputWidth, outputHeight, fpsExpr, fpsExpr)
 
 	// Pre-compute quantized durations for xfade offset accuracy
 	qDurs := make([]float64, n)
@@ -102,9 +115,21 @@ func MultiCropCommand(
 	}
 
 	audioNorm := "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-	chains = append(chains,
-		fmt.Sprintf("[0:a]atrim=0:%.6f,asetpts=PTS-STARTPTS,%s[audio]", totalOutputDur, audioNorm),
-	)
+	audioTail := ""
+	if filteredAudio := RemoveLoudnormFilters(scratch.audioFilters); len(filteredAudio) > 0 {
+		audioTail = "," + strings.Join(filteredAudio, ",")
+	}
+	if scratch.censorBed != "" && scratch.censorEnable != "" {
+		chains = append(chains,
+			fmt.Sprintf("[0:a]atrim=0:%.6f,asetpts=PTS-STARTPTS,%s%s,%s[ducked]", totalOutputDur, audioNorm, audioTail, censorDuck(scratch.censorEnable)),
+			fmt.Sprintf("[1:a]atrim=0:%.6f,asetpts=PTS-STARTPTS,%s[censorbed]", totalOutputDur, audioNorm),
+			"[ducked][censorbed]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[mixed];[mixed]"+ExportAudioTail()+"[audio]",
+		)
+	} else {
+		chains = append(chains,
+			fmt.Sprintf("[0:a]atrim=0:%.6f,asetpts=PTS-STARTPTS,%s%s[audio]", totalOutputDur, audioNorm, ","+strings.Join(FinalExportAudioFilters(scratch.audioFilters), ",")),
+		)
+	}
 
 	// Pairwise xfade chain (video only — audio is continuous)
 	prevV := "v0"
@@ -124,12 +149,21 @@ func MultiCropCommand(
 			trType = "fade"
 			trDurSec = 2.0 / outputFPS
 		}
+		if trType == "fade_black" {
+			trType = "fadeblack"
+		}
 
 		offset := accDur - trDurSec
+		normalizedPrev := fmt.Sprintf("mxn%d", i)
+		normalizedNext := fmt.Sprintf("myn%d", i)
+		normForXfade := fmt.Sprintf("scale=%d:%d:flags=%s:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,fps=%s,format=yuv420p,setsar=1,settb=expr=1/%s,setpts=PTS-STARTPTS",
+			outputWidth, outputHeight, postScale, outputWidth, outputHeight, fpsExpr, fpsExpr)
 
 		chains = append(chains,
+			fmt.Sprintf("[%s]%s[%s]", prevV, normForXfade, normalizedPrev),
+			fmt.Sprintf("[%s]%s[%s]", nextV, normForXfade, normalizedNext),
 			fmt.Sprintf("[%s][%s]xfade=transition=%s:duration=%.6f:offset=%.6f[%s]",
-				prevV, nextV, trType, trDurSec, offset, outV),
+				normalizedPrev, normalizedNext, trType, trDurSec, offset, outV),
 		)
 
 		accDur = accDur + qDurs[i] - trDurSec
@@ -137,17 +171,13 @@ func MultiCropCommand(
 	}
 
 	filterComplex := strings.Join(chains, ";\n    ")
-	args = append(args, "-filter_complex", filterComplex)
+	args = appendFilterComplex(args, filterComplex, scratch.exportThreads)
 
 	// Map final video and audio streams
 	args = append(args, "-map", "["+prevV+"]", "-map", "[audio]")
 
-	// Apply codec/quality options
-	scratch := &Command{}
-	for _, opt := range opts {
-		opt.Apply(scratch)
-	}
-	args = append(args, scratch.postInput...)
+	// Codec options. -threads sits beside libx264 / libvpx-vp9.
+	args = append(args, withCodecThreads(scratch.postInput, scratch.exportThreads)...)
 
 	if strings.HasSuffix(strings.ToLower(output), ".mp4") ||
 		strings.HasSuffix(strings.ToLower(output), ".mov") {
@@ -155,7 +185,7 @@ func MultiCropCommand(
 	}
 
 	args = append(args, output)
-	return &Command{rawArgs: args}
+	return &Command{rawArgs: args, exportThreads: scratch.exportThreads}
 }
 
 // InferMulticamDimensions picks output dimensions based on the crop aspect

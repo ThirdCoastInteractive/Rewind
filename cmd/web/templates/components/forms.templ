@@ -8,60 +8,76 @@ import "strconv"
 
 // Input renders a text input with label
 templ Input(label, name, inputType string, required bool, placeholder string) {
-	<div class="space-y-2">
-		if label != "" {
-			<label for={ name } class="form-label">
-				{ label }
-				if required {
-					<span class="text-white/40 ml-1">*</span>
-				}
-			</label>
-		}
-		<input
-			type={ inputType }
-			id={ name }
-			name={ name }
-			required?={ required }
-			placeholder={ placeholder }
-			class="form-input"
-		/>
-	</div>
+	@FieldInput(FieldOptions{ID: name, Label: label, Required: required}, name, inputType, placeholder, nil)
+}
+
+// FieldInput renders an accessible single-line control with field metadata and caller attributes.
+templ FieldInput(opts FieldOptions, name, inputType, placeholder string, attrs templ.Attributes) {
+	@Field(withFieldID(opts, name, attrs)) {
+		<input type={ inputType } placeholder={ placeholder } { fieldInputAttrs(opts, name, attrs)... }/>
+	}
 }
 
 // Textarea renders a multi-line text input
 templ Textarea(label, name string, rows int, required bool, placeholder string) {
-	<div class="space-y-2">
-		if label != "" {
-			<label for={ name } class="form-label">
-				{ label }
-				if required {
-					<span class="text-white/40 ml-1">*</span>
-				}
-			</label>
-		}
-		<textarea
-			id={ name }
-			name={ name }
-			rows={ strconv.Itoa(rows) }
-			required?={ required }
-			placeholder={ placeholder }
-			class="form-textarea"
-		></textarea>
+	@FieldTextarea(FieldOptions{ID: name, Label: label, Required: required}, name, rows, placeholder, nil)
+}
+
+// FieldTextarea renders an accessible multiline control with field metadata and caller attributes.
+templ FieldTextarea(opts FieldOptions, name string, rows int, placeholder string, attrs templ.Attributes) {
+	@Field(withFieldID(opts, name, attrs)) {
+		<textarea rows={ strconv.Itoa(rows) } placeholder={ placeholder } { opts.ControlAttrs(name, "ui-control form-textarea", attrs)... }>{ opts.Value }</textarea>
+	}
+}
+
+// FieldSelect renders a select with the same label and error relationships as text fields.
+templ FieldSelect(opts FieldOptions, name string, attrs templ.Attributes) {
+	@Field(withFieldID(opts, name, attrs)) {
+		<select { opts.ControlAttrs(name, "ui-control", attrs)... }>
+			{ children... }
+		</select>
+	}
+}
+
+// OptionSelect renders typed options and keeps a selected value when it is not in the supplied list.
+templ OptionSelect(opts FieldOptions, name string, options []SelectOption, selected, defaultLabel string, attrs templ.Attributes) {
+	@Field(withFieldID(opts, name, attrs)) {
+		<select { opts.ControlAttrs(name, "ui-control", attrs)... }>
+			if defaultLabel != "" {
+				<option value="" selected?={ selected == "" }>{ defaultLabel }</option>
+			}
+			if selected != "" && !selectOptionContains(options, selected) {
+				<option value={ selected } selected>{ selected } (saved value)</option>
+			}
+			for _, option := range options {
+				<option value={ option.Value } selected?={ selected == option.Value }>{ option.Label }</option>
+			}
+		</select>
+	}
+}
+
+// FontSelect renders installed fonts and preserves a selected project value no longer installed.
+templ FontSelect(opts FieldOptions, name string, fonts []string, selected, defaultLabel string, attrs templ.Attributes) {
+	@OptionSelect(opts, name, fontSelectOptions(fonts), selected, defaultLabel, attrs)
+}
+
+// CheckboxField pairs a labeled checkbox with its supporting or validation text.
+templ CheckboxField(opts FieldOptions, name string, checked bool, attrs templ.Attributes) {
+	{{ field := withFieldID(opts, name, attrs) }}
+	<div class="ui-checkbox-field">
+		<input type="checkbox" checked?={ checked } { field.ControlAttrs(name, "ui-checkbox", attrs)... }/>
+		<div class="ui-checkbox-copy">
+			<label for={ field.controlID(name) }>{ field.Label }</label>
+			if field.Error != "" {
+				<p id={ field.controlID(name) + "-error" } class="ui-field-error" role="alert">{ field.Error }</p>
+			} else if field.Help != "" {
+				<p id={ field.controlID(name) + "-help" } class="ui-field-help">{ field.Help }</p>
+			}
+		</div>
 	</div>
 }
 
 // Checkbox renders a checkbox with label
 templ Checkbox(label, name string, checked bool) {
-	<div class="flex items-center gap-3">
-		<input
-			type="checkbox"
-			id={ name }
-			name={ name }
-			checked?={ checked }
-			class="form-checkbox"
-		/>
-		<label for={ name } class="font-mono text-sm text-white/90 cursor-pointer">
-			{ label }
-		</label>
-	</div>
+	@CheckboxField(FieldOptions{ID: name, Label: label}, name, checked, nil)
 }

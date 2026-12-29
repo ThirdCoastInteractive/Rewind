@@ -3,6 +3,7 @@ package templates
 import (
 	"encoding/json"
 	"fmt"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/modelruntime"
 )
@@ -11,7 +12,9 @@ templ AgentPanel() {
 	<aside id="rewind-agent" aria-label="Rewind assistant" class="agent-drawer" data-signals="{agentConversation:'',agentPrompt:'',agentPage:window.location.pathname,agentStatus:'',_agentLoaded:false,_agentHistory:false}" data-attr:aria-hidden="$agentOpen ? 'false' : 'true'" aria-hidden="true" inert data-attr:inert="!$agentOpen" data-effect="if ($agentOpen && !$_agentLoaded) { $_agentLoaded = true; @get('/api/agent/current') }">
 		<header class="agent-drawer-header">
 			<div><h2>Rewind assistant</h2><p>Work with your archive</p></div>
-			<button type="button" class="agent-close" aria-label="Close assistant" data-on:click="$agentOpen = false">×</button>
+			<button type="button" class="agent-close" aria-label="Close assistant" data-on:click="$agentOpen = false">
+				@components.Icon("xmark", "")
+			</button>
 		</header>
 		<div class="agent-drawer-body">
 			<p class="agent-page-context">Page context: <span data-text="$agentPage"></span></p>
@@ -22,18 +25,17 @@ templ AgentPanel() {
 			<div class="agent-content-scroll">
 				<div data-show="$_agentHistory" style="display:none"><div id="agent-conversations"></div></div>
 				<div data-show="!$_agentHistory">
-					<div id="agent-run-watch"><p class="text-sm text-white/60">Ask Rewind to find evidence, select clips, or assemble a stitch project.</p></div>
+					<div id="agent-run-watch"><p class="text-sm text-white/60">Ask Rewind to find evidence, select clips, or assemble a project.</p></div>
 				</div>
 			</div>
 			<p role="status" class="text-xs" data-text="$agentStatus"></p>
 			<nav aria-label="Assistant workspace" class="flex gap-4 text-xs">
-				<a href="/compilations" class="underline">Plans</a>
-				<a href="/stitch" class="underline">Stitch projects</a>
-				<a href="/jobs" class="underline">Jobs</a>
+				<a href="/stitch" class="underline">{ projectsLabel }</a>
+				<a href="/jobs" class="underline">Downloads</a>
 			</nav>
 			<label class="text-sm">Message<textarea data-bind:agent-prompt maxlength="16000" rows="3" class="block w-full bg-black border border-white/30 p-2"></textarea></label>
 			<button class="border border-white p-2" data-on:click="@post('/api/agent/message')" data-indicator:agent-sending data-attr:disabled="$agentSending">Send</button>
-			<p class="text-xs text-white/60">Runs continue while closed. Manage submitted jobs in Jobs.</p>
+			<p class="text-xs text-white/60">You can close the assistant while it works. Track requested videos in Downloads.</p>
 		</div>
 	</aside>
 }

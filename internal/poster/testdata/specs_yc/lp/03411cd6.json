@@ -1,0 +1,171 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/03411cd6/thumb_916.jpg",
+ "video": "9855bf71-0d01-564f-977e-9377a727b734",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#E00000",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#FFC400"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#16130A"
+  },
+  {
+   "type": "frame",
+   "t": 2585.6,
+   "crop": [
+    467.3,
+    86.4,
+    1395.1,
+    842.4
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 2563.6,
+   "crop": [
+    1411.1,
+    291.6,
+    1911.1,
+    581.6
+   ],
+   "box": [
+    40,
+    1300,
+    1000,
+    580
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#FFC400",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "$5M POKER",
+     "#FFE600"
+    ]
+   ],
+   "xy": [
+    540,
+    870
+   ],
+   "size": 207,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "6 PLAYERS?!",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    540,
+    1081
+   ],
+   "size": 192,
+   "anchor": "center",
+   "effect": {}
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FFC400"
+  }
+ ]
+}

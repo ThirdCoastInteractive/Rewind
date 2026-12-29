@@ -11,6 +11,7 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	rewindmcp "thirdcoast.systems/rewind/internal/mcp"
 	"thirdcoast.systems/rewind/pkg/encryption"
+	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
 // HandleCreateToken mints a user API token for MCP and renders it once.
@@ -21,6 +22,24 @@ func HandleCreateToken(sm *auth.SessionManager, dbc *db.DatabaseConnection, encM
 			return c.Redirect(302, "/login")
 		}
 		name := c.FormValue("name")
+		scopes := []string{"mcp:read", "mcp:write"}
+		if plugin.LiveIngest() == nil {
+			switch c.FormValue("permission") {
+			case "read":
+				scopes = []string{"mcp:read"}
+			case "profiles":
+				u, err := dbc.Queries(c.Request().Context()).SelectUserByID(c.Request().Context(), userUUID)
+				if err != nil || !u.Enabled || u.Role != "admin" {
+					return echo.NewHTTPError(403, "administrator permission required")
+				}
+				scopes = append(scopes, "clipping:editor", "clipping:profiles:write")
+			case "edit":
+				scopes = append(scopes, "clipping:editor")
+			case "":
+			default:
+				return echo.NewHTTPError(400, "unknown permission")
+			}
+		}
 		plain, err := newTokenSecret()
 		if err != nil {
 			return echo.NewHTTPError(500, "could not generate token")
@@ -29,7 +48,7 @@ func HandleCreateToken(sm *auth.SessionManager, dbc *db.DatabaseConnection, encM
 			UserID:    userUUID,
 			Name:      name,
 			TokenHash: rewindmcp.HashToken(plain),
-			Scopes:    []string{"mcp:read", "mcp:write"},
+			Scopes:    scopes,
 		})
 		if err != nil {
 			slog.Error("create api token", "error", err)
@@ -38,7 +57,8 @@ func HandleCreateToken(sm *auth.SessionManager, dbc *db.DatabaseConnection, encM
 
 		cookies, _ := dbc.Queries(c.Request().Context()).GetUserCookies(c.Request().Context(), userUUID)
 		cookiesValue := generateCookiesFile(encMgr, cookies)
-		return renderSettingsPage(c, sm, dbc, encMgr, sc, userUUID, username, cookiesValue, "Token created", plain)
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return renderSettingsPage(c, sm, dbc, encMgr, sc, userUUID, username, cookiesValue, "Token created", plain, "")
 	}
 }
 
@@ -62,7 +82,7 @@ func HandleRevokeToken(sm *auth.SessionManager, dbc *db.DatabaseConnection, encM
 		}
 		cookies, _ := dbc.Queries(c.Request().Context()).GetUserCookies(c.Request().Context(), userUUID)
 		cookiesValue := generateCookiesFile(encMgr, cookies)
-		return renderSettingsPage(c, sm, dbc, encMgr, sc, userUUID, username, cookiesValue, "Token revoked", "")
+		return renderSettingsPage(c, sm, dbc, encMgr, sc, userUUID, username, cookiesValue, "Token revoked", "", "")
 	}
 }
 

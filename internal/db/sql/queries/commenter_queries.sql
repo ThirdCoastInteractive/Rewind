@@ -39,43 +39,81 @@ DO UPDATE SET
     updated_at = NOW();
 
 -- AttachCommentersForVideo sets video_comments.commenter_id from matching commenters.
+-- Counts and name tallies move with the rows just attached. A later pass attaches
+-- nothing and adds nothing, so the identity backfill does not rescan every comment
+-- those people have ever left.
 -- name: AttachCommentersForVideo :execrows
-UPDATE video_comments vc
-SET commenter_id = c.id,
-    updated_at = NOW()
-FROM commenters c
-WHERE vc.video_id = sqlc.arg(video_id)
-  AND vc.commenter_id IS NULL
-  AND c.source = vc.source
-  AND c.author_id = comment_author_id(vc.author_id, vc.author_url);
-
--- RefreshCommenterStatsForVideo recounts comment_count/first_seen/last_seen for
--- commenters that appear on this video (across all their comments).
--- name: RefreshCommenterStatsForVideo :exec
+WITH attached AS (
+    UPDATE video_comments vc
+    SET commenter_id = c.id,
+        updated_at = NOW()
+    FROM commenters c
+    WHERE vc.video_id = sqlc.arg(video_id)
+      AND vc.commenter_id IS NULL
+      AND c.source = vc.source
+      AND c.author_id = comment_author_id(vc.author_id, vc.author_url)
+    RETURNING vc.commenter_id, vc.author, vc.published_at, vc.created_at
+),
+named AS (
+    INSERT INTO commenter_names (commenter_id, display_name, first_seen, last_seen, n)
+    SELECT
+        commenter_id,
+        btrim(author) AS display_name,
+        MIN(COALESCE(published_at, created_at)) AS first_seen,
+        MAX(COALESCE(published_at, created_at)) AS last_seen,
+        COUNT(*)::bigint AS n
+    FROM attached
+    WHERE commenter_id IS NOT NULL
+      AND author IS NOT NULL
+      AND btrim(author) <> ''
+    GROUP BY commenter_id, btrim(author)
+    ON CONFLICT (commenter_id, display_name) DO UPDATE SET
+        first_seen = LEAST(commenter_names.first_seen, EXCLUDED.first_seen),
+        last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen),
+        n = commenter_names.n + EXCLUDED.n
+    RETURNING commenter_id
+)
 UPDATE commenters c
-SET comment_count = s.comment_count,
-    first_seen = s.first_seen,
-    last_seen = s.last_seen,
+SET comment_count = c.comment_count + s.n,
+    first_seen = LEAST(c.first_seen, s.first_seen),
+    last_seen = GREATEST(c.last_seen, s.last_seen),
     updated_at = NOW()
 FROM (
     SELECT
+        commenter_id,
+        COUNT(*)::bigint AS n,
+        MIN(COALESCE(published_at, created_at)) AS first_seen,
+        MAX(COALESCE(published_at, created_at)) AS last_seen
+    FROM attached
+    WHERE commenter_id IS NOT NULL
+    GROUP BY commenter_id
+) s
+WHERE c.id = s.commenter_id
+  AND (SELECT COUNT(*) FROM named) >= 0;
+
+-- RefreshCommenterStatsForVideo stretches first/last seen from this video only.
+-- comment_count is incremented in AttachCommentersForVideo. Recounting every
+-- comment by every commenter on the video was a full-archive scan.
+-- name: RefreshCommenterStatsForVideo :exec
+UPDATE commenters c
+SET first_seen = LEAST(c.first_seen, s.first_seen),
+    last_seen = GREATEST(c.last_seen, s.last_seen)
+FROM (
+    SELECT
         vc.commenter_id,
-        COUNT(*)::bigint AS comment_count,
         MIN(COALESCE(vc.published_at, vc.created_at)) AS first_seen,
         MAX(COALESCE(vc.published_at, vc.created_at)) AS last_seen
     FROM video_comments vc
-    WHERE vc.commenter_id IN (
-        SELECT DISTINCT vc2.commenter_id
-        FROM video_comments vc2
-        WHERE vc2.video_id = sqlc.arg(video_id)
-          AND vc2.commenter_id IS NOT NULL
-    )
+    WHERE vc.video_id = sqlc.arg(video_id)
+      AND vc.commenter_id IS NOT NULL
     GROUP BY vc.commenter_id
 ) s
 WHERE c.id = s.commenter_id;
 
--- UpsertCommenterNamesForVideo upserts name history for commenters on this video.
--- n is the full grouped count across all of each commenter's comments.
+-- UpsertCommenterNamesForVideo records names seen on this video.
+-- n is added only for a name this video has not recorded yet. Attach already
+-- added n for the rows it just linked, and a conflict here must not replace
+-- the running total with this video's count.
 -- name: UpsertCommenterNamesForVideo :exec
 INSERT INTO commenter_names (commenter_id, display_name, first_seen, last_seen, n)
 SELECT
@@ -85,20 +123,15 @@ SELECT
     MAX(COALESCE(vc.published_at, vc.created_at)) AS last_seen,
     COUNT(*)::bigint AS n
 FROM video_comments vc
-WHERE vc.commenter_id IN (
-    SELECT DISTINCT vc2.commenter_id
-    FROM video_comments vc2
-    WHERE vc2.video_id = sqlc.arg(video_id)
-      AND vc2.commenter_id IS NOT NULL
-)
+WHERE vc.video_id = sqlc.arg(video_id)
+  AND vc.commenter_id IS NOT NULL
   AND vc.author IS NOT NULL
   AND btrim(vc.author) <> ''
 GROUP BY vc.commenter_id, btrim(vc.author)
 ON CONFLICT (commenter_id, display_name)
 DO UPDATE SET
     first_seen = LEAST(commenter_names.first_seen, EXCLUDED.first_seen),
-    last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen),
-    n = EXCLUDED.n;
+    last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen);
 
 -- LinkCommentersToChannelsForVideo sets commenters.channel_id when an archived
 -- channel matches author_id or canonical_url (www/trailing slash ignored).
@@ -139,6 +172,18 @@ SELECT * FROM commenters WHERE id = sqlc.arg(id);
 SELECT * FROM commenters
 WHERE source = sqlc.arg(source)
   AND author_id = sqlc.arg(author_id);
+
+-- LookupCommenters is the investigate box. Display name uses the trigram
+-- index. Author id is equality or a prefix. A pasted profile URL matches
+-- author_url exactly. Empty arguments skip that arm.
+-- name: LookupCommenters :many
+SELECT id, display_name, author_id, author_url, comment_count
+FROM commenters
+WHERE (sqlc.arg(name_like)::text <> '' AND display_name ILIKE '%' || sqlc.arg(name_like) || '%' ESCAPE '\')
+   OR (sqlc.arg(id_prefix)::text <> '' AND (author_id = sqlc.arg(id_prefix) OR author_id LIKE sqlc.arg(id_prefix) || '%' ESCAPE '\'))
+   OR (sqlc.arg(url_exact)::text <> '' AND author_url = sqlc.arg(url_exact))
+ORDER BY comment_count DESC, display_name
+LIMIT 40;
 
 -- SearchCommenters matches display_name / author_id / author_url via ILIKE + trgm.
 -- name: SearchCommenters :many
@@ -351,9 +396,15 @@ WHERE c.video_id = sqlc.arg(video_id)
 ORDER BY c.published_at DESC NULLS LAST, c.id
 LIMIT sqlc.arg(page_limit)::int;
 
--- CommentClassifyInputHash fingerprints unscored-input churn for a video.
+-- CommentClassifyInputHash fingerprints the comment set, not our own row touches.
+-- Linking a commenter sets updated_at, and using that minted a new classify job
+-- on every identity-backfill pass.
 -- name: CommentClassifyInputHash :one
-SELECT (COALESCE(MAX(c.updated_at), 'epoch'::timestamptz)::text || COUNT(*)::text)::text AS input_hash
+SELECT (
+    COALESCE(MAX(c.published_at), 'epoch'::timestamptz)::text
+    || '|' || COUNT(*)::text
+    || '|' || COALESCE(MAX(c.comment_id), '')
+)::text AS input_hash
 FROM video_comments c
 WHERE c.video_id = sqlc.arg(video_id);
 

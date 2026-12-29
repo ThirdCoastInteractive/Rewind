@@ -92,11 +92,11 @@ func HandleMarkersRender(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 				dur = *m.Duration
 			}
 			items[i] = components.MarkerItem{
-				ID:             m.ID.String(),
-				Timestamp:      m.Timestamp,
-				Duration:       dur,
-				Title:          m.Title,
-				Description:    m.Description,
+				ID:          m.ID.String(),
+				Timestamp:   m.Timestamp,
+				Duration:    dur,
+				Title:       m.Title,
+				Description: m.Description,
 			}
 			if id, ok := segments[m]; ok {
 				items[i].ID = id

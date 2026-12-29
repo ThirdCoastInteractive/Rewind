@@ -1,0 +1,146 @@
+package templates
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+	"thirdcoast.systems/rewind/pkg/audiobeds"
+	"thirdcoast.systems/rewind/pkg/censor"
+)
+
+func stitchOutputOptions(choices stitch.OutputChoices) []components.SelectOption {
+	options := make([]components.SelectOption, len(choices))
+	for i, choice := range choices {
+		options[i] = components.SelectOption(choice)
+	}
+	return options
+}
+
+templ StitchEditorExportForm(projectID string, snapshot stitch.Snapshot, beds []audiobeds.Bed, censorConfig string, readOnly bool, operationKey string) {
+	if readOnly {
+		<p class="stitch-muted">Copy this project to export it.</p>
+	} else {
+		<form id="stitch-export-form" class="stitch-export-form" data-export-form data-indicator:export-pending data-attr:aria-busy="$exportPending" data-on:submit__prevent={ editorPostAction("/api/stitch/projects/"+projectID+"/exports/html", "stitch-export-form") }>
+			<input type="hidden" name="action" value="queue_export"/><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(snapshot.Revision) }/>@StitchExportOperationToken(operationKey, snapshot.Revision)
+			<fieldset data-attr:disabled="$exportPending">
+				<legend>Output</legend>
+				@components.OptionSelect(components.FieldOptions{ID: "stitch-export-format", Label: "Video format"}, "format", stitchOutputOptions(stitch.ExportFormats), snapshot.Document.Settings.Format, "", nil)
+				@components.OptionSelect(components.FieldOptions{ID: "stitch-export-quality", Label: "Quality"}, "quality", stitchOutputOptions(stitch.ExportQualities), snapshot.Document.Settings.Quality, "", nil)
+				<p class="stitch-muted">Preview renders the sequence at 480p for checking timing, effects, and censoring. It is built to finish much faster than playback.</p>
+				@components.OptionSelect(components.FieldOptions{ID: "stitch-export-caption-mode", Label: "Captions"}, "caption_mode", stitchOutputOptions(stitch.CaptionModes), snapshot.Document.Settings.CaptionMode, "Use project setting", nil)
+				<p class="stitch-muted">Caption font: { stitchCaptionFontSummary(snapshot) }. Change it in project settings.</p>
+				<p class="stitch-muted">“Use project setting” follows the saved caption output, or defaults to Burn into video when the project has no explicit mode.</p>
+			</fieldset>
+			<fieldset data-attr:disabled="$exportPending">
+				<legend>Export range</legend>
+				<label>Include<select name="scope"><option value="all">Entire project</option><option value="range">Time range</option></select></label>
+				<label>Start (seconds)<input type="number" min="0" step="0.001" name="start_seconds" value="0"/></label>
+				<label>End (seconds)<input type="number" min="0" step="0.001" name="end_seconds" value={ fmt.Sprintf("%.3f", float64(stitchDocumentDuration(snapshot.Document))/1e6) }/></label>
+				<p class="stitch-muted">Range values are seconds from the start of the project.</p>
+			</fieldset>
+			<details>
+				<summary>Advanced caption options</summary>
+				<label>Word highlight<select name="word_highlight"><option value="" selected>Use caption styles</option><option value="false">Off</option><option value="true">On</option></select></label>
+			</details>
+			@StitchEditorCensorSummary(snapshot, censorConfig)
+			<p data-request-status role="status" aria-live="polite"></p>
+			@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", Class: "stitch-button stitch-button-primary", PendingSignal: "exportPending", PendingLabel: "Queueing export…"}, nil) {
+				Queue export
+			}
+		</form>
+	}
+	<p id="stitch-export-status" class="stitch-muted" role="status"></p>
+	@StitchEditorExportJobs(projectID, nil, nil)
+}
+
+templ StitchExportOperationToken(key string, revision int64) {
+	<span id="stitch-export-operation-token" hidden><input type="hidden" name="operation_key" data-export-operation-key value={ key }/><input type="hidden" name="operation_revision" data-export-operation-revision value={ fmt.Sprint(revision) }/></span>
+}
+
+templ StitchEditorCensorSummary(snapshot stitch.Snapshot, censorConfig string) {
+	<p id="stitch-export-censor-summary" class="stitch-muted">Censor: { censorSummary(snapshot, censorConfig) }. Change it in <a href="#settings" data-on:click="$active_tab = 'settings'; $tools_open = true; document.querySelector('#stitch-settings-panel')?.setAttribute('open', '')">project settings</a>.</p>
+}
+
+templ StitchEditorExportJobs(projectID string, jobs []stitch.RenderJob, uploads map[string]YouTubeUploadView) {
+	<div id="stitch-export-list" class="stitch-list" data-init={ fmt.Sprintf("@get('/api/stitch/projects/%s/render-jobs/html', {filterSignals:{include:/^$/}})", projectID) }>
+		if len(jobs) == 0 {
+			<p class="stitch-muted">No exports yet.</p>
+		}
+		for _, job := range jobs {
+			{{ upload := uploads[job.ID.String()] }}
+			<article id={ "stitch-export-" + job.ID.String() } class="stitch-list-item">
+				<strong>{ job.Status }</strong><small>{ fmt.Sprintf("%d%% · revision %d", job.Progress, job.Revision) }</small>
+				if job.Error != "" {
+					<p role="alert">{ job.Error }</p>
+				}
+				@YouTubeUploadBadge(upload)
+				@components.FileAvailability(job.AssetURL != "" && upload.FileDeletedAt == nil, exportFileUnavailableLabel(upload.FileDeletedAt != nil), templ.Attributes{"aria-label": "Export file availability"})
+				if job.AssetURL != "" && upload.FileDeletedAt == nil {
+					if strings.HasPrefix(job.MIME, "video/") {
+						<a href={ "/api/stitch/" + job.ID.String() + "/stream" } data-watch-export>Play export</a>
+					}
+					<a href={ "/api/stitch/" + job.ID.String() + "/download" }>Download export</a>
+				} else if upload.FileDeletedAt != nil {
+					<p class="stitch-muted">Export file deleted after confirmed upload</p>
+				}
+				if exportDeletable(job.Status) {
+					<button class="stitch-button" type="button" data-on:click={ exportDeleteClick(job.ID.String()) }>Delete export</button>
+				}
+				for kind, href := range job.SidecarURLs {
+					<a href={ href }>{ kind }</a>
+				}
+			</article>
+		}
+	</div>
+}
+
+templ StitchEditorExportStatus(message string) {
+	<p id="stitch-export-status" class="stitch-muted" role="status">{ message }</p>
+}
+
+func censorSummary(snapshot stitch.Snapshot, censorConfig string) string {
+	options := snapshot.Document.Settings.Censor
+	if options == nil || !options.Enabled {
+		options = nil
+		if snapshot.Document.Settings.Censor != nil {
+			return "Off"
+		}
+		var effective *censor.Options
+		if json.Unmarshal([]byte(censorConfig), &effective) != nil {
+			return "server default unavailable"
+		}
+		options = effective
+		if options == nil || !options.Enabled {
+			return "Off (server default)"
+		}
+	}
+	switch options.Mode {
+	case "silence":
+		return "Silence"
+	case "tone":
+		return "Tone"
+	case "clip":
+		return "Uploaded sound"
+	default:
+		return "On"
+	}
+}
+
+func stitchDocumentDuration(document stitch.Document) int64 {
+	var end int64
+	for _, segment := range document.Segments {
+		if value := segment.StartUS + segment.DurationUS; value > end {
+			end = value
+		}
+	}
+	return end
+}
+
+func stitchCaptionFontSummary(snapshot stitch.Snapshot) string {
+	if snapshot.Document.Settings.CaptionFont == "" {
+		return "Caption styles (Tomorrow fallback)"
+	}
+	return snapshot.Document.Settings.CaptionFont
+}

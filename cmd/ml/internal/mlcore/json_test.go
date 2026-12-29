@@ -62,13 +62,33 @@ func TestParseWindowsJSONNestedShorts(t *testing.T) {
 
 func TestSystemPromptDurableTopics(t *testing.T) {
 	p := SystemPrompt()
-	for _, need := range []string{"durable subjects", "known-topics", "procedural", "entities are people"} {
+	for _, need := range []string{"durable subjects", "known-topics", "procedural", "entities are people", "kind=change", "Do not assume 2024"} {
 		if !strings.Contains(p, need) {
 			t.Fatalf("system prompt missing %q", need)
 		}
 	}
-	if PromptVersion != "context-v5-topics" {
+	if PromptVersion != "context-v6-timeline" {
 		t.Fatalf("PromptVersion %q", PromptVersion)
+	}
+}
+
+func TestWindowsFromModelCueTimesBeatModelTimestamps(t *testing.T) {
+	cues := []Cue{
+		{ID: 7, Start: 100, End: 110, Text: "one"},
+		{ID: 8, Start: 130, End: 140, Text: "two"},
+	}
+	startTs, endTs := 70.0, 90.0
+	got := WindowsFromModel([]ModelWindow{{
+		Title: "scene", CueStart: 7, CueEnd: 8, StartTs: &startTs, EndTs: &endTs,
+	}}, cues)
+	if len(got) != 1 || got[0].Start != 100 {
+		t.Fatalf("Start: %+v", got)
+	}
+	if got[0].End != 140 {
+		t.Fatalf("End = %v, want cue end 140", got[0].End)
+	}
+	if !got[0].HasGeneratedSpan || got[0].GeneratedStart != 70 || got[0].GeneratedEnd != 90 {
+		t.Fatalf("generated span: %+v", got[0])
 	}
 }
 

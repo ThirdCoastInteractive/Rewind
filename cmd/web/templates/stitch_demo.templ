@@ -1,0 +1,309 @@
+package templates
+
+import "context"
+import "sort"
+import "strconv"
+import "thirdcoast.systems/rewind/internal/stitch"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+type stitchDemoContextKey struct{}
+
+// StitchDemoContext limits demo-only changes to the isolated editor.
+func StitchDemoContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stitchDemoContextKey{}, true)
+}
+
+func isStitchDemo(ctx context.Context) bool {
+	return ctx.Value(stitchDemoContextKey{}) == true
+}
+
+func stitchDemoUnavailable(ctx context.Context) string {
+	if isStitchDemo(ctx) {
+		return "Not connected in the local demo"
+	}
+	return ""
+}
+
+func stitchRenderTitle(ctx context.Context, title string) string {
+	if isStitchDemo(ctx) {
+		return "Rendering is not connected in the local demo"
+	}
+	return title
+}
+
+func stitchSourceInit(ctx context.Context, projectID string) string {
+	if isStitchDemo(ctx) {
+		return "true"
+	}
+	return "if (location.hash === '#sources') { " + editorSourceAction(projectID) + " }"
+}
+
+func stitchDemoSourceSegments(doc stitch.Document) []stitch.Segment {
+	seen := map[string]bool{}
+	var result []stitch.Segment
+	for _, segment := range doc.Segments {
+		if segment.VideoID != "" && !seen[segment.VideoID] {
+			seen[segment.VideoID] = true
+			result = append(result, segment)
+		}
+	}
+	return result
+}
+
+func stitchDemoSortedCaptions(doc stitch.Document) []stitch.Caption {
+	result := append([]stitch.Caption(nil), doc.Captions...)
+	sort.SliceStable(result, func(i, j int) bool { return result[i].StartUS < result[j].StartUS })
+	return result
+}
+
+templ StitchDemoHistory(events []string) {
+	<div id="stitch-history-list" class="stitch-list" data-history-list>
+		if len(events) == 0 {
+			<p class="stitch-muted">No edits yet.</p>
+		}
+		for _, event := range events {
+			<div class="stitch-list-item">{ event }</div>
+		}
+	</div>
+}
+
+templ StitchDemoSafeZone(report stitch.SafeReport, checked bool) {
+	<div id="stitch-safe-zone-report" aria-live="polite">
+		if !checked {
+			<p class="stitch-muted">Run the check after editing.</p>
+		} else if report.OK {
+			<p>No elements overlap the checked areas.</p>
+			<p class="stitch-muted">Faces were not checked.</p>
+		} else {
+			<p>Some elements may be covered by platform controls.</p>
+			<ul>
+				for _, shot := range report.Shots {
+					if !shot.OK {
+						<li>{ stitchClockLabel(int(shot.Start)) }–{ stitchClockLabel(int(shot.End)) }</li>
+					}
+				}
+			</ul>
+			<p class="stitch-muted">Faces were not checked.</p>
+		}
+	</div>
+}
+
+templ StitchDemoLook(snapshot stitch.Snapshot) {
+	{{ selected := "none" }}
+	if snapshot.Document.Settings.Picture != nil && snapshot.Document.Settings.Picture.Preset != "" {
+		{{ selected = snapshot.Document.Settings.Picture.Preset }}
+	}
+	<div id="stitch-settings-content">
+		@templ.Raw(lookDocumentScript(snapshot))
+		<div class="stitch-section-heading">Picture look</div>
+		<div class="demo-picture-choices">
+			for _, look := range []struct{ ID, Label string }{{"none", "Original"}, {"grayscale", "Black & white"}, {"warm", "Warm"}, {"cool", "Cool"}} {
+				<form id={ "demo-look-" + look.ID } data-on:submit__prevent={ editorFormAction("demo", "demo-look-"+look.ID) }><input type="hidden" name="action" value="demo_set_look"/><input type="hidden" name="look" value={ look.ID }/><button type="submit" class="stitch-button" aria-pressed={ strconv.FormatBool(look.ID == selected) }>{ look.Label }</button></form>
+			}
+		</div>
+	</div>
+}
+
+templ StitchDemoSources(document stitch.Document) {
+	<div class="stitch-section-heading">Sources</div>
+	<p class="stitch-muted">Add a sample source to the end of the sequence.</p>
+	<div class="stitch-list stitch-source-results" data-demo-sources>
+		for index, segment := range stitchDemoSourceSegments(document) {
+			<article class="stitch-list-item stitch-source-card">
+				<span class="stitch-source-thumb demo-source-filmstrip" data-demo-source-video={ segment.VideoID } data-demo-source-start={ strconv.FormatFloat(float64(segment.SourceInUS)/1e6, 'f', 3, 64) } data-demo-source-duration={ strconv.FormatFloat(float64(segment.DurationUS)/1e6, 'f', 3, 64) } aria-hidden="true"></span>
+				<div class="stitch-source-copy">
+					if index == 0 {
+						<strong class="stitch-source-title">Source excerpt</strong>
+					} else {
+						<strong class="stitch-source-title">End card</strong>
+					}
+					<small class="stitch-source-meta">{ stitchClockFromUS(segment.DurationUS) } · video</small>
+				</div>
+				<form id={ "demo-source-" + segment.ID } data-on:submit__prevent={ editorFormAction("demo", "demo-source-"+segment.ID) }>
+					<input type="hidden" name="action" value="demo_add_source"/><input type="hidden" name="target_id" value={ segment.ID }/>
+					<button class="stitch-button" type="submit" aria-label="Add source to sequence" title="Add source to sequence">
+						@components.Icon("plus", "")
+					</button>
+				</form>
+			</article>
+		}
+	</div>
+}
+
+templ StitchDemoCaptions(document stitch.Document) {
+	<div id="demo-captions">
+		<div class="stitch-section-heading">Captions</div>
+		<p class="stitch-muted">Drag a visible caption on the picture to move it.</p>
+		<form id="demo-caption-position" data-on:submit__prevent={ editorFormAction("demo", "demo-caption-position") }><input type="hidden" name="action" value="demo_caption_position"/><input type="hidden" name="target_id"/><input type="hidden" name="position_x"/><input type="hidden" name="position_y"/></form>
+		<form id="demo-add-caption" data-on:submit__prevent={ editorFormAction("demo", "demo-add-caption") }>
+			<input type="hidden" name="action" value="demo_add_caption"/><input type="hidden" name="target_id"/><input type="hidden" name="start_seconds"/><input type="hidden" name="end_seconds"/>
+			<button type="button" class="stitch-button" data-demo-caption-add>
+				@components.Icon("plus", "")
+				Add caption at playhead
+			</button>
+		</form>
+		<form id="demo-caption-form" class="demo-caption-editor" data-on:submit__prevent={ editorFormAction("demo", "demo-caption-form") }>
+			<input type="hidden" name="action" value="demo_caption_text"/><input type="hidden" name="target_id" data-demo-caption-target/>
+			<label for="demo-caption-text">Selected caption</label><textarea id="demo-caption-text" name="text" rows="3" data-demo-caption-text placeholder="Choose a caption below or on the timeline"></textarea>
+			<button type="submit" class="stitch-button" data-demo-caption-save disabled>Save caption</button>
+		</form>
+		<div class="demo-caption-tools" aria-label="Caption appearance">
+			for _, tool := range []struct{ ID, Label, Icon string }{{"smaller", "Smaller caption", "minus"}, {"larger", "Larger caption", "plus"}, {"bold", "Toggle bold", "bold"}} {
+				<form id={ "demo-caption-tool-" + tool.ID } data-on:submit__prevent={ editorFormAction("demo", "demo-caption-tool-"+tool.ID) }>
+					<input type="hidden" name="action" value="demo_caption_style"/><input type="hidden" name="target_id" data-demo-caption-target/><input type="hidden" name="style_choice" value={ tool.ID }/>
+					<button type="submit" class="stitch-button" aria-label={ tool.Label } title={ tool.Label } disabled data-demo-caption-tool>
+						@components.Icon(tool.Icon, "")
+					</button>
+				</form>
+			}
+			<form id="demo-caption-tool-color" data-on:input__debounce.300ms={ editorFormAction("demo", "demo-caption-tool-color") }><input type="hidden" name="action" value="demo_caption_style"/><input type="hidden" name="target_id" data-demo-caption-target/><input type="hidden" name="style_choice" value="color"/><label>Color<input type="color" name="color" data-demo-caption-color disabled value="#ffffff"/></label></form>
+			<form id="demo-caption-remove" data-on:submit__prevent={ editorFormAction("demo", "demo-caption-remove") }>
+				<input type="hidden" name="action" value="delete_caption"/><input type="hidden" name="target_id" data-demo-caption-target/>
+				<button type="submit" class="stitch-button" aria-label="Remove caption" title="Remove caption" disabled data-demo-caption-tool>
+					@components.Icon("trash-can", "")
+				</button>
+			</form>
+		</div>
+		<div class="demo-caption-list">
+			for _, caption := range stitchDemoSortedCaptions(document) {
+				<button type="button" class="demo-caption" id={ "demo-caption-" + caption.ID } data-demo-caption-select={ caption.ID } data-demo-caption-value={ caption.Text } data-demo-caption-color-value={ overlayColor(caption.Style.Color, "#ffffff") } aria-pressed="false"><small>{ stitchClockFromUS(caption.StartUS) }–{ stitchClockFromUS(caption.EndUS) }</small><span>{ caption.Text }</span></button>
+				<form id={ "stitch-caption-style-" + caption.ID } data-on:submit__prevent={ editorFormAction("demo", "stitch-caption-style-"+caption.ID) }>
+					<input type="hidden" name="action" value="demo_caption_timing"/><input type="hidden" name="target_id" value={ caption.ID }/><input type="hidden" name="caption_start_seconds" value={ strconv.FormatFloat(float64(caption.StartUS)/1e6, 'f', 6, 64) }/><input type="hidden" name="caption_end_seconds" value={ strconv.FormatFloat(float64(caption.EndUS)/1e6, 'f', 6, 64) }/>
+				</form>
+			}
+		</div>
+	</div>
+}
+
+templ StitchDemoLayers(document stitch.Document) {
+	<div id="stitch-overlay-editor" data-canvas-width={ strconv.Itoa(document.Width) } data-canvas-height={ strconv.Itoa(document.Height) }>
+		<div class="stitch-section-heading">Layers</div>
+		<p class="stitch-muted">Select a layer, then drag it or its corners on the picture.</p>
+		<form id="demo-add-layer" data-on:submit__prevent={ editorFormAction("demo", "demo-add-layer") }>
+			<input type="hidden" name="action" value="demo_add_layer"/>
+			<button type="submit" class="stitch-button">
+				@components.Icon("plus", "")
+				Add text
+			</button>
+		</form>
+		for index, overlay := range document.Overlays {
+			<article class="demo-layer" id={ "stitch-layer-" + overlay.ID }>
+				<button type="button" class="stitch-button demo-layer-select" data-layer-id={ overlay.ID } data-layer-kind={ overlay.Kind } data-layer-text={ overlay.Text } data-layer-visible={ strconv.FormatBool(overlay.Visible) } data-layer-z={ strconv.Itoa(overlay.Z) } data-start-us={ strconv.FormatInt(overlay.StartUS, 10) } data-end-us={ strconv.FormatInt(overlay.EndUS, 10) } aria-pressed={ strconv.FormatBool(index == 0) }>{ overlay.Text }</button>
+				<form id={ "stitch-overlay-" + overlay.ID } data-overlay-form data-on:input__debounce.500ms={ editorFormAction("demo", "stitch-overlay-"+overlay.ID) } data-on:submit__prevent={ editorFormAction("demo", "stitch-overlay-"+overlay.ID) }>
+					<input type="hidden" name="action" value="demo_update_layer"/><input type="hidden" name="target_id" value={ overlay.ID }/>
+					<input type="hidden" name="start_seconds" value={ strconv.FormatFloat(float64(overlay.StartUS)/1e6, 'f', 6, 64) }/><input type="hidden" name="end_seconds" value={ strconv.FormatFloat(float64(overlay.EndUS)/1e6, 'f', 6, 64) }/>
+					<input type="hidden" name="kind" value={ overlay.Kind }/><input type="hidden" name="font" value={ overlay.Font }/><input type="hidden" name="font_size" value={ strconv.FormatFloat(overlay.FontSize, 'f', -1, 64) }/><input type="hidden" name="rotation" value={ strconv.FormatFloat(overlay.Rotation, 'f', -1, 64) }/><input type="hidden" name="visible" value={ strconv.FormatBool(overlay.Visible) }/>
+					<input type="hidden" name="x_percent" value={ OverlayAxisPercent(overlay.X, document.Width) }/><input type="hidden" name="y_percent" value={ OverlayAxisPercent(overlay.Y, document.Height) }/><input type="hidden" name="width_percent" value={ OverlayAxisPercent(overlay.Width, document.Width) }/><input type="hidden" name="height_percent" value={ OverlayAxisPercent(overlay.Height, document.Height) }/>
+					<label>Text<input name="text" value={ overlay.Text }/></label>
+					<label>Color<input name="color" type="color" value={ overlayColor(overlay.Color, "#ffffff") }/></label>
+					<label>Opacity<input name="opacity_percent" type="range" min="0" max="100" value={ strconv.FormatFloat(overlay.Opacity*100, 'f', 0, 64) }/></label>
+				</form>
+				<form id={ "demo-delete-layer-" + overlay.ID } data-on:submit__prevent={ editorFormAction("demo", "demo-delete-layer-"+overlay.ID) }>
+					<input type="hidden" name="action" value="delete_overlay"/><input type="hidden" name="target_id" value={ overlay.ID }/>
+					<button type="submit" class="stitch-button" title="Remove layer" aria-label="Remove layer">
+						@components.Icon("trash-can", "")
+					</button>
+				</form>
+			</article>
+		}
+	</div>
+}
+
+templ StitchDemoThumbnail(videoID string, sourceStart float64) {
+	@LayoutFullscreen("Thumbnail", "Demo") {
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/stitch-workspace.css") }/>
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/thumb-editor.css") }/>
+		<style>
+			.demo-thumb { --thumb-bg:var(--rw-canvas); --thumb-card:var(--rw-surface); --thumb-raised:var(--rw-raised); --thumb-line:var(--rw-line); --thumb-line-strong:var(--rw-line); --thumb-ink:var(--rw-ink); --thumb-muted:var(--rw-muted); --thumb-blue:var(--rw-accent); --thumb-amber:var(--rw-accent); color:var(--rw-ink); background:var(--rw-canvas); min-height:100vh; }
+			.demo-thumb-layout { display:grid; grid-template-columns:17rem minmax(0,1fr); gap:1rem; padding:1rem; }
+			.demo-thumb-sidebar { background:var(--rw-surface); border:1px solid var(--rw-line); padding:1rem; }
+			.demo-thumb-main { min-width:0; }
+			.demo-thumb-canvas { max-width:960px; aspect-ratio:16/9; }
+			.demo-thumb-video { width:100%; height:100%; object-fit:cover; }
+			.demo-thumb-frame-preview { position:absolute; inset:0; background-repeat:no-repeat; pointer-events:none; }
+			.demo-thumb-strip { position:relative; height:56px; overflow:hidden; cursor:pointer; background:var(--rw-field); margin-top:.6rem; }
+			.demo-thumb-strip > div { position:absolute; top:0; }
+			.demo-thumb-scrub { width:100%; }
+			.demo-thumb-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin:.75rem 0; }
+			@media(max-width:700px){.demo-thumb-layout{grid-template-columns:1fr}.demo-thumb-sidebar{order:2}}
+		</style>
+		<div class="thumb-editor demo-thumb" data-thumb-editor data-readonly="false" data-rev="1" data-thumb-size="landscape" data-demo-source={ videoID } data-demo-start={ strconv.FormatFloat(sourceStart, 'f', 3, 64) }>
+			<header class="stitch-topbar">
+				<a class="stitch-back" href="/#edit" data-native-navigation>
+					@components.Icon("arrow-left", "")
+					STITCH
+				</a><strong>Thumbnail</strong><span class="stitch-muted">LOCAL DEMO</span>
+			</header>
+			<div class="demo-thumb-layout">
+				<aside class="demo-thumb-sidebar">
+					<h2>Thumbnail</h2>
+					<p>Choose a frame, then drag or resize the text on the picture.</p>
+					<div class="demo-thumb-actions">
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "rotate-left"}, templ.Attributes{"data-demo-thumb-undo": "", "aria-label": "Undo thumbnail edit", "title": "Undo thumbnail edit"})
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "rotate-right"}, templ.Attributes{"data-demo-thumb-redo": "", "aria-label": "Redo thumbnail edit", "title": "Redo thumbnail edit"})
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "plus"}, templ.Attributes{"data-demo-thumb-add": ""}) {
+							{ "Text" }
+						}
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "trash-can"}, templ.Attributes{"data-demo-thumb-remove": ""}) {
+							{ "Remove text" }
+						}
+					</div>
+					<label class="thumb-field">Text<input data-demo-thumb-text value="THE SUPER BOWEL"/></label>
+					<label class="thumb-field">Text color<input data-demo-thumb-color type="color" value="#ffffff"/></label>
+					<label class="thumb-field">Zoom picture<input data-demo-thumb-zoom type="range" min="1" max="3" step="0.01" value="1"/></label>
+					<p class="stitch-muted" data-demo-thumb-status role="status">Double-click text on the picture to edit it.</p>
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"data-demo-thumb-download": ""}) {
+						{ "Download image" }
+					}
+				</aside>
+				<main class="demo-thumb-main">
+					<div class="thumb-canvas-wrap">
+						<div class="thumb-canvas demo-thumb-canvas" data-thumb-canvas data-rev="1" data-output-width="1280" data-output-height="720" aria-label="Thumbnail canvas" tabindex="0">
+							<video class="demo-thumb-video" data-demo-thumb-video src={ "/api/videos/" + videoID + "/stream" } preload="metadata" muted playsinline></video>
+							<div class="demo-thumb-frame-preview" data-demo-thumb-frame-preview hidden aria-hidden="true"></div>
+							<div class="thumb-canvas-layer layer-text is-selected" data-thumb-layer data-thumb-index="0" data-thumb-type="text" data-thumb-anchor="left" data-thumb-xy="80,430" data-thumb-box="80,430,1000,180" style="left:6.25%;top:59.72%;width:78.125%;height:25%;--layer-color:#ffffff" aria-label="Text layer" tabindex="0">
+								<span class="thumb-layer-text" data-thumb-text data-thumb-words="THE SUPER BOWEL" data-font-size="120" style="font-size:9.375cqw">THE SUPER BOWEL</span>
+								for _, handle := range []string{"nw", "n", "ne", "e", "se", "s", "sw", "w"} {
+									<i class={ "thumb-handle handle-" + handle } data-thumb-handle={ handle } aria-hidden="true"></i>
+								}
+							</div>
+							<div class="thumb-guides" data-thumb-guides aria-hidden="true"><i data-guide="v"></i><i data-guide="h"></i><span data-snap-label></span></div>
+						</div>
+					</div>
+					<div class="demo-thumb-strip" data-demo-thumb-strip aria-label="Frame thumbnails"></div>
+					<label>Choose frame <input class="demo-thumb-scrub" data-demo-thumb-scrub type="range" min="0" max="38" value="0" step="0.1"/></label><output data-demo-thumb-time>0:00</output>
+				</main>
+			</div>
+		</div>
+		<script src={ versionedAsset(ctx, "/static/dist/thumb-canvas.js") }></script>
+		<script type="module" src="/thumbnail-demo.js?v=2"></script>
+	}
+}
+
+templ StitchDemoInspector(document stitch.Document, selectedID string) {
+	<div id="stitch-inspector-content" class="stitch-inspector-content" data-inspector-content>
+		for _, segment := range document.Segments {
+			if segment.ID == selectedID {
+				<p>{ segmentRowLabel(segment) } · { segmentRowRange(segment) }</p>
+				<p class="stitch-muted">Drag clip edges on the timeline to trim. Use Frame selected clip to adjust the picture.</p>
+			}
+		}
+	</div>
+}
+
+// StitchDemoFraming reuses Cut's video and crop surface in the isolated demo.
+templ StitchDemoFraming(videoID string) {
+	<div class="stitch-demo-framing">
+		<button type="button" class="stitch-button" data-demo-frame>Frame selected clip</button>
+		<dialog class="stitch-demo-dialog" data-demo-dialog>
+			<div class="stitch-panel-heading"><h2>Frame the picture</h2><button type="button" class="stitch-button" data-demo-close>Close</button></div>
+			<p class="stitch-muted">Choose a pane, then drag the frame or its corner on the source picture.</p>
+			<div class="stitch-demo-pane-buttons"><button type="button" class="stitch-button" data-demo-pane="0">First pane</button><button type="button" class="stitch-button" data-demo-pane="1">Second pane</button><button type="button" class="stitch-button" data-demo-pane="2">Third pane</button></div>
+			<div class="stitch-demo-source">
+				@CutVideoPane(VideoDetail{ID: videoID})
+			</div>
+			<form id="demo-crop-form" data-on:submit__prevent="@post('/demo/crop', {contentType:'form',selector:'#demo-crop-form'})"><input type="hidden" name="id"/><input type="hidden" name="crops"/></form>
+			<div class="stitch-demo-actions"><span class="stitch-muted" data-demo-message>Edits apply only to this demo.</span><button type="button" class="stitch-button stitch-button-primary" data-demo-apply>Apply framing</button></div>
+		</dialog>
+	</div>
+}

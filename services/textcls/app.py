@@ -27,10 +27,14 @@ class Runtime:
         self.engine = Engine(device)
         self.lock = threading.Lock()
 
-    def classify_batch(self, items, sentiment_model, toxicity_model):
+    def classify_batch(self, items, sentiment_model, toxicity_model, cancelled=None):
         out = []
         with self.lock:
             for item in items:
+                # A disconnected caller must not retain the model lock for the
+                # rest of a batch. The current ONNX item finishes normally.
+                if cancelled is not None and cancelled.is_set():
+                    break
                 item_id = str(item.get("id", ""))
                 text = item.get("text", "")
                 try:
@@ -49,13 +53,21 @@ executor = ThreadPoolExecutor(max_workers=2)
 
 @asynccontextmanager
 async def lifespan(app):
-    for name in MODELS:
-        try:
-            installed(name, verify=True)
-        except ModelUnavailable as exc:
-            print(str(exc), flush=True)
-    yield
-    executor.shutdown(wait=True)
+    async def verify_models():
+        for name in MODELS:
+            try:
+                await asyncio.to_thread(installed, name, True)
+            except ModelUnavailable as exc:
+                print(str(exc), flush=True)
+
+    # Digest after accept. Hashing ONNX on the bind mount must not delay the socket.
+    task = asyncio.create_task(verify_models())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        executor.shutdown(wait=True)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -73,7 +85,7 @@ async def authenticate(request, call_next):
 
 
 @app.get("/health")
-def health():
+async def health():
     return {"ok": True, "device": runtime.device}
 
 
@@ -164,20 +176,39 @@ async def classify(request: Request):
         raise HTTPException(422, "unsupported model")
     # Fail closed when weights are missing so ml_jobs land in waiting_model.
     try:
-        installed(sentiment_model)
-        installed(toxicity_model)
+        # Manifest checks can touch a slow mount or rehash modified weights.
+        # Keep that work off the ASGI loop so it can still answer health probes.
+        await asyncio.to_thread(installed, sentiment_model)
+        await asyncio.to_thread(installed, toxicity_model)
     except ModelUnavailable as exc:
         raise HTTPException(503, detail={"code": "waiting_model", "message": str(exc)}) from exc
 
-    def run():
-        return runtime.classify_batch(items, sentiment_model, toxicity_model)
-
     try:
-        results = await asyncio.get_running_loop().run_in_executor(executor, run)
+        results = await classify_until_disconnect(request, items, sentiment_model, toxicity_model)
         return {"items": results}
+    except HTTPException:
+        raise
     except ModelUnavailable as exc:
         raise HTTPException(503, detail={"code": "waiting_model", "message": str(exc)}) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(503, detail={"code": "inference_failed", "message": str(exc)}) from exc
+
+
+async def classify_until_disconnect(request, items, sentiment_model, toxicity_model):
+    cancelled = threading.Event()
+    future = asyncio.get_running_loop().run_in_executor(
+        executor, runtime.classify_batch, items, sentiment_model, toxicity_model, cancelled
+    )
+    # Consume a late inference failure even when the HTTP caller already left.
+    future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+    try:
+        while not future.done():
+            if await request.is_disconnected():
+                raise HTTPException(499, detail={"code": "cancelled", "message": "request disconnected"})
+            await asyncio.wait({future}, timeout=0.1)
+        return await future
+    finally:
+        # Also runs when the ASGI task is cancelled by server shutdown.
+        cancelled.set()

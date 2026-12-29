@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestPrepareArgsLeavesInteractiveFFmpegAlone(t *testing.T) {
@@ -11,6 +12,40 @@ func TestPrepareArgsLeavesInteractiveFFmpegAlone(t *testing.T) {
 	got := prepareArgs(context.Background(), in)
 	if !slices.Equal(got, in) {
 		t.Fatalf("prepareArgs changed interactive ffmpeg: %v", got)
+	}
+}
+
+func TestWithHostShareSlotHonorsCancellationWhileWaiting(t *testing.T) {
+	ctx := WithHostShare(context.Background(), 1)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- WithHostShareSlot(ctx, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+
+	waitCtx, cancel := context.WithCancel(ctx)
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- WithHostShareSlot(waitCtx, func() error { return nil })
+	}()
+	cancel()
+	select {
+	case err := <-secondDone:
+		if err != context.Canceled {
+			t.Fatalf("waiting call error = %v, want context canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiting call did not honor cancellation")
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("holder error = %v", err)
 	}
 }
 

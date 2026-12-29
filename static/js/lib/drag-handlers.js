@@ -17,7 +17,7 @@ export const DragHandlerMixin = {
   handleDocumentMouseMove(e) {
     const d = this.drag;
 
-    // --- Drag-to-pan on work timeline (middle-click or Alt+drag) ---
+    // --- Drag-to-pan on work timeline (middle-click) ---
     if (d.type === 'work-pan' && this.workEl) {
       const dx = e.clientX - d.startX;
       const rect = this.workEl.getBoundingClientRect();
@@ -51,7 +51,7 @@ export const DragHandlerMixin = {
 
     // --- Clip trim drag ---
     if (d.type === 'clip-trim' && this.workEl && isFiniteNumber(this.duration) && this.duration > 0) {
-      const t = this.snapTime(timeFromEvent(this.workEl, e, this.workStart, this.workEnd), e);
+      const { raw, snapped: t } = this.pointerTimes(e, this.workEl, this.workStart, this.workEnd);
       const clip = this.findClipByID(d.clipId);
       if (!clip || !d.trimSide) return;
 
@@ -64,6 +64,7 @@ export const DragHandlerMixin = {
         clip.startTs = newStart;
         this.inPoint = newStart;
         this.outPoint = d.origEnd;
+        this.noteDragGhost(raw, d.origEnd, raw);
         this.render();
       } else if (d.trimSide === 'end') {
         const newEnd = clamp(t, Math.min(this.duration, d.origStart + minSize), this.duration);
@@ -71,6 +72,7 @@ export const DragHandlerMixin = {
         clip.endTs = newEnd;
         this.inPoint = d.origStart;
         this.outPoint = newEnd;
+        this.noteDragGhost(d.origStart, raw, raw);
         this.render();
       }
       return;
@@ -93,7 +95,7 @@ export const DragHandlerMixin = {
       if (d.subMode === 'seek') {
         const seekT = clamp(t, 0, this.duration);
         this.workHeadTime = seekT;
-        if (this.video) this.video.currentTime = seekT;
+        if (this.video) this.seekMedia(seekT);
         return;
       }
       if (d.subMode === 'set') {
@@ -146,7 +148,7 @@ export const DragHandlerMixin = {
 
         // Promote to selection drag
         this.drag = {
-          type: 'selection', subMode: hit, anchor: t0,
+          type: 'selection', subMode: hit, anchor: t0, rawAnchor: d.rawAnchor,
           startX: d.startX, startY: d.startY,
           origStart: null, origEnd: null,
           clipId: null, trimSide: null, hitTest: null,
@@ -180,40 +182,44 @@ export const DragHandlerMixin = {
 
     // --- Active work selection drag ---
     if (d.type === 'selection' && this.workEl) {
-      const t = this.snapTime(timeFromEvent(this.workEl, e, this.workStart, this.workEnd), e);
+      const { raw, snapped: t } = this.pointerTimes(e, this.workEl, this.workStart, this.workEnd);
       const mode = d.subMode || 'set';
       const minSize = 0.05;
+      const maxDur = isFiniteNumber(this.duration) && this.duration > 0 ? this.duration : Infinity;
 
       if (mode === 'set') {
         this.inPoint = d.anchor;
         this.outPoint = t;
+        this.noteDragGhost(isFiniteNumber(d.rawAnchor) ? d.rawAnchor : d.anchor, raw, raw);
         this.render();
       } else if (mode === 'move') {
         if (!isFiniteNumber(d.anchor) || !isFiniteNumber(d.origStart) || !isFiniteNumber(d.origEnd)) return;
         const size = d.origEnd - d.origStart;
         if (!isFiniteNumber(size) || size <= 0) return;
         const delta = t - d.anchor;
-        const maxDur = isFiniteNumber(this.duration) && this.duration > 0 ? this.duration : Infinity;
         const start = clamp(d.origStart + delta, 0, Math.max(0, maxDur - size));
         const end = clamp(start + size, 0, maxDur);
         this.inPoint = start;
         this.outPoint = end;
+        const rawAnchor = isFiniteNumber(d.rawAnchor) ? d.rawAnchor : d.anchor;
+        const rawStart = clamp(d.origStart + (raw - rawAnchor), 0, Math.max(0, maxDur - size));
+        this.noteDragGhost(rawStart, rawStart + size, raw);
         this.render();
       } else if (mode === 'resize-left') {
         if (!isFiniteNumber(d.origEnd)) return;
-        const maxDur = isFiniteNumber(this.duration) && this.duration > 0 ? this.duration : Infinity;
         const end = clamp(d.origEnd, 0, maxDur);
         const start = clamp(t, 0, Math.max(0, end - minSize));
         this.inPoint = start;
         this.outPoint = end;
+        this.noteDragGhost(raw, end, raw);
         this.render();
       } else if (mode === 'resize-right') {
         if (!isFiniteNumber(d.origStart)) return;
-        const maxDur = isFiniteNumber(this.duration) && this.duration > 0 ? this.duration : Infinity;
         const start = clamp(d.origStart, 0, maxDur);
         const end = clamp(t, Math.min(maxDur, start + minSize), maxDur);
         this.inPoint = start;
         this.outPoint = end;
+        this.noteDragGhost(start, raw, raw);
         this.render();
       }
 
@@ -247,7 +253,7 @@ export const DragHandlerMixin = {
       if (!d.didDrag && d.subMode !== 'set' && this.video && isFiniteNumber(d.anchor) && isFiniteNumber(this.duration) && this.duration > 0) {
         const t = clamp(d.anchor, 0, this.duration);
         this.workHeadTime = t;
-        this.video.currentTime = t;
+        this.seekMedia(t);
       }
       this.resetDrag();
       return;

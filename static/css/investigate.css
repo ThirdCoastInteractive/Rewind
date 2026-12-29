@@ -23,11 +23,28 @@
 
 .investigate-graph text {
   pointer-events: none;
-  font-family: Tomorrow, ui-monospace, monospace;
+  font-family: var(--rw-font-sans);
 }
 
 @media (max-width: 640px) {
   .investigate-graph {
     height: 18rem;
   }
+}
+
+.research-disclosure { margin-block: .75rem; border: 1px solid var(--rw-line); min-width: 0; }
+.research-disclosure > summary { padding: .65rem .9rem; cursor: pointer; font-weight: 650; }
+.research-disclosure > :not(summary) { padding: .75rem .9rem; }
+.network-toolbar { position: relative; z-index: 2; display: grid; gap: .65rem; padding: .75rem 1rem; border-bottom: 1px solid var(--rw-line); }
+.network-controls [hidden] { display: none; }
+.network-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
+.network-search { flex: 1 1 14rem; max-width: 28rem; min-width: 0; }
+.network-filter-menu { position: relative; }
+.network-filter-menu > summary { cursor: pointer; padding: .55rem .75rem; border: 1px solid var(--rw-line); }
+.network-filter-panel { position: absolute; z-index: 2; top: 100%; right: 0; width: min(18rem, calc(100vw - 2rem)); padding: .85rem; display: grid; gap: .55rem; background: var(--rw-canvas); border: 1px solid var(--rw-line); font-size: .875rem; }
+.network-filter-panel > label { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+@media (max-width: 40rem) {
+  .network-search { flex-basis: 100%; max-width: none; }
+  .network-filter-menu { position: static; }
+  .network-filter-panel { top: auto; right: 1rem; }
 }

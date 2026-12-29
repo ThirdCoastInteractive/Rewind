@@ -25,13 +25,16 @@ func TestEnqueueCommentClassifyJob(t *testing.T) {
 	if err := EnqueueCommentClassifyJob(context.Background(), id, "h1", "d1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.jobs) != 1 {
-		t.Fatalf("jobs=%d", len(f.jobs))
+	if len(f.jobs) != 0 {
+		t.Fatalf("comment classify created %d jobs", len(f.jobs))
 	}
-	if f.jobs[0].Kind != plugin.KindClassify {
-		t.Fatalf("kind %s", f.jobs[0].Kind)
+}
+
+func TestCommentToneStaysBehindFreshArchive(t *testing.T) {
+	if Priority < plugin.PriorityBackground {
+		t.Fatalf("comment tone priority %d is inside the fresh band %d", Priority, plugin.PriorityBackground)
 	}
-	if f.jobs[0].PromptVersion != PromptVersion || f.jobs[0].Priority != Priority {
-		t.Fatalf("comment_classify meta %+v", f.jobs[0])
+	if Priority <= plugin.PriorityFresh {
+		t.Fatalf("comment tone priority %d must wait behind a new file at %d", Priority, plugin.PriorityFresh)
 	}
 }

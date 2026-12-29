@@ -29,13 +29,24 @@ func renderAuth(t *testing.T, live bool, siteKey, notice string, page templ.Comp
 	return buf.String()
 }
 
+func TestRegisterSetupTokenField(t *testing.T) {
+	body := renderAuth(t, false, "", "", Register("", true))
+	if !strings.Contains(body, `name="setup_token"`) {
+		t.Fatal("setup registration did not ask for the token")
+	}
+	plain := renderAuth(t, false, "", "", Register("", false))
+	if strings.Contains(plain, `name="setup_token"`) {
+		t.Fatal("ordinary registration asked for a setup token")
+	}
+}
+
 func TestLiveAuthShield(t *testing.T) {
 	for _, page := range []struct {
 		name string
 		fn   func(string) templ.Component
 	}{
 		{"login", Login},
-		{"register", Register},
+		{"register", func(msg string) templ.Component { return Register(msg, false) }},
 	} {
 		t.Run(page.name+" oss", func(t *testing.T) {
 			body := renderAuth(t, false, "site-key", "", page.fn(""))

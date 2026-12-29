@@ -19,7 +19,8 @@
 
 .watch-page.is-theater { max-width: none; }
 .watch-page.is-theater .watch-view-grid { grid-template-columns: minmax(0, 1fr); }
-.custom-video-player.theater-mode video { height: min(75dvh, 56.25cqw); aspect-ratio: auto; }
+/* 13.75rem is the nav, back row, and title block, so the description starts at the fold. */
+.custom-video-player.theater-mode video { height: min(calc(100dvh - 13.75rem), 56.25cqw); aspect-ratio: auto; }
 .theater-btn[aria-pressed="true"] { color: var(--rw-accent, white); background: rgb(255 255 255 / .15); }
 
 .custom-video-player.fullscreen {
@@ -28,9 +29,11 @@
   left: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   z-index: 9999;
   aspect-ratio: unset;
 }
+html.player-fullscreen, html.player-fullscreen body { overflow: hidden; height: 100%; }
 .custom-video-player.fullscreen video { height: 100%; aspect-ratio: auto; }
 
 /* Video Controls */
@@ -51,9 +54,18 @@
   pointer-events: none;
 }
 
-.custom-video-player:hover .video-controls {
-  opacity: 1;
-  transform: translateY(0);
+/* Portrait fullscreen is still under 32rem, and that container query forces
+   .hidden controls back on. Idle has to win over it. */
+.custom-video-player.fullscreen .video-controls.hidden,
+.custom-video-player.fullscreen.is-idle .video-controls {
+  display: block !important;
+  opacity: 0 !important;
+  transform: translateY(100%) !important;
+  pointer-events: none !important;
+}
+.custom-video-player.fullscreen.is-idle,
+.custom-video-player.fullscreen:has(.video-controls.hidden) {
+  cursor: none;
 }
 
 /* Playback and annotations have separate hit targets and fixed heights. */
@@ -64,18 +76,20 @@
 .timeline-jump:disabled { opacity: .3; cursor: default; }
 .timeline-jump:hover:not(:disabled) { background: rgb(255 255 255 / .2); }
 .timeline-jump:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.moment-flag { flex: none; min-height: 2.75rem; padding: 0 .75rem; background: rgb(0 0 0 / .55); border: 1px solid rgb(255 255 255 / .45); color: white; font-size: .875rem; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-touch-callout: none; }
+.moment-flag i { margin-right: .25rem; }
+.moment-flag:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.moment-flag:active, .moment-flag.is-marking { color: black; background: white; }
+.moment-flag:disabled { opacity: .5; }
+.moment-flag-status { position: absolute; top: .75rem; left: .75rem; max-width: calc(100% - 1.5rem); padding: .4rem .65rem; background: rgb(0 0 0 / .85); color: white; font-size: .875rem; pointer-events: none; }
+.moment-flag-status:empty { padding: 0; }
 .custom-video-player .progress-bar { position: relative; height: 2rem; background: none; border-radius: 0; }
-.progress-track { position: absolute; left: .5rem; right: .5rem; top: calc(50% - .1875rem); height: .375rem; background: rgb(255 255 255 / .2); border-radius: .25rem; overflow: hidden; pointer-events: none; }
+.progress-track { position: absolute; left: 1px; right: 1px; top: calc(50% - .1875rem); height: .375rem; background: rgb(255 255 255 / .2); overflow: hidden; pointer-events: none; }
 .progress-buffer { position: absolute; inset: 0; }
 .progress-fill { position: absolute; height: 100%; width: 0; background: white; border: 0; pointer-events: none; }
-.seek-slider { position: absolute; inset: 0; width: 100%; height: 2rem; margin: 0; padding: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; touch-action: pan-y; }
+.seek-slider { position: absolute; inset: 0; width: 100%; height: 2rem; margin: 0; padding: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: ew-resize; touch-action: pan-y; }
 .seek-slider:disabled { cursor: default; opacity: .4; }
-.seek-slider:focus-visible { outline: 2px solid white; outline-offset: .125rem; border-radius: .25rem; }
-.seek-slider::-webkit-slider-runnable-track { height: .375rem; background: transparent; border: 0; }
-.seek-slider::-moz-range-track { height: .375rem; background: transparent; border: 0; }
-.seek-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 1rem; height: 1rem; margin-top: -.3125rem; background: white; border: 2px solid #171717; border-radius: 50%; box-shadow: 0 0 0 1px rgb(255 255 255 / .4); }
-.seek-slider::-moz-range-thumb { width: .75rem; height: .75rem; background: white; border: 2px solid #171717; border-radius: 50%; box-shadow: 0 0 0 1px rgb(255 255 255 / .4); }
-.timeline-detail-lane { position: relative; height: .75rem; margin: 0 .5rem .25rem; }
+.timeline-detail-lane { position: relative; height: .75rem; margin: 0 1px .25rem; }
 .timeline-segment { position: absolute; top: 0; height: .5rem; min-width: 1px; padding: 0; background: #91a9b7; border: 0; border-right: 2px solid #161616; opacity: .7; cursor: pointer; }
 .timeline-segment[data-kind="context"] { background: #dfbd70; }
 .timeline-segment[data-kind="clips"] { background: #baa2dc; }
@@ -90,6 +104,12 @@
   .video-controls { position: relative; padding: .5rem; background: #101010; }
   .video-controls.hidden { display: block !important; opacity: 1; transform: none; pointer-events: auto; }
   .fullscreen .video-controls { position: absolute; }
+  .custom-video-player.fullscreen .video-controls.hidden,
+  .fullscreen .video-controls.hidden {
+    opacity: 0 !important;
+    transform: translateY(100%) !important;
+    pointer-events: none !important;
+  }
   .timeline-heading { flex-wrap: wrap; gap: .25rem; }
   .timeline-current-title { flex-basis: 100%; order: -1; }
   .timeline-jump { width: 2.5rem; height: 2.5rem; }
@@ -383,25 +403,41 @@
   .playback-rate-select, .quality-select { padding: .5rem; font-size: .75rem; }
 }
 
-/* Loading state */
-.custom-video-player.loading::after {
-  content: '';
+/* Keep the timeline usable during initial load and seeks. */
+.player-load {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 48px;
-  height: 48px;
-  border: 4px solid rgba(255, 255, 255, 0.2);
-  border-top-color: #3b82f6;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  top: .875rem;
+  left: .875rem;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: .5rem;
+  max-width: calc(100% - 1.75rem);
+  padding: .625rem .875rem;
+  border-radius: .5rem;
+  color: white;
+  background: rgb(12 12 14 / .9);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .18);
+  pointer-events: none;
 }
-
-@keyframes spin {
-  to {
-    transform: translate(-50%, -50%) rotate(360deg);
-  }
+.player-load[hidden], .player-load [hidden] { display: none; }
+.player-load-progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: .25rem;
+  accent-color: var(--rw-accent, white);
+}
+.player-retry {
+  margin-left: .875rem;
+  padding: .25rem .625rem;
+  border-radius: .25rem;
+  color: #111;
+  background: #fff;
+  cursor: pointer;
+  pointer-events: auto;
 }
 
 /* Hide native controls */

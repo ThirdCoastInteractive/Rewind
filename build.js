@@ -3,9 +3,22 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import https from 'https';
+import { atomicReplace } from './scripts/atomic-write.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Build each asset in memory, stage it beside the destination, then replace it.
+// This keeps a Windows file-mapping lock from truncating a previously valid
+// asset before the build has succeeded. Same-directory rename is atomic on the
+// filesystems used by the dev and release builds.
+async function buildAsset(options) {
+  const result = await esbuild.build({ ...options, write: false });
+  for (const output of result.outputFiles ?? []) {
+    atomicReplace(output.path, output.contents);
+  }
+  return result;
+}
 
 // Ensure dist directory exists
 const distDir = path.join(__dirname, 'static', 'dist');
@@ -13,9 +26,18 @@ if (!fs.existsSync(distDir)) {
   fs.mkdirSync(distDir, { recursive: true });
 }
 
+// Keep the HLS demuxer off the ordinary archive playback path.
+await buildAsset({
+  entryPoints: ['node_modules/hls.js/dist/hls.light.mjs'],
+  bundle: true, minify: true, target: ['es2020'], format: 'esm',
+  outfile: 'static/dist/live-hls.js'
+});
+fs.copyFileSync('node_modules/hls.js/LICENSE', path.join(distDir, 'live-hls.LICENSE.txt'));
+
 // Bundle video player
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/video-player.js'],
+  external: ['/static/dist/live-hls.js'],
   bundle: true,
   minify: true,
   sourcemap: false,
@@ -27,7 +49,7 @@ await esbuild.build({
 console.log('✓ Built video-player.js');
 
 // Bundle main.js
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/main.js'],
   bundle: true,
   minify: true,
@@ -40,8 +62,9 @@ await esbuild.build({
 console.log('✓ Built main.js');
 
 // Bundle cut-page.js
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/cut-page.js'],
+  external: ['/static/dist/live-hls.js'],
   bundle: true,
   minify: true,
   sourcemap: false,
@@ -53,7 +76,15 @@ await esbuild.build({
 console.log('✓ Built cut-page.js');
 
 // Bundle the real-time Stitch workspace editor.
-await esbuild.build({
+for (const ext of ['css', 'js']) {
+  await buildAsset({
+    entryPoints: [`static/${ext}/creative.${ext}`],
+    bundle: true, minify: true, target: ['es2020'],
+    outfile: `static/dist/creative.${ext}`
+  });
+}
+
+await buildAsset({
   entryPoints: ['static/js/stitch-workspace.js'],
   bundle: true,
   minify: true,
@@ -65,8 +96,39 @@ await esbuild.build({
 
 console.log('✓ Built stitch-workspace.js');
 
-await esbuild.build({
+// Review queue mounts the same live preview player. It does not load the editor.
+await buildAsset({
+  entryPoints: ['static/js/stitch-review.js'],
+  bundle: true,
+  minify: true,
+  sourcemap: false,
+  outfile: 'static/dist/stitch-review.js',
+  target: ['es2020'],
+  format: 'iife'
+});
+
+console.log('✓ Built stitch-review.js');
+
+// Thumbnail editor gestures are separate from the Stitch timeline client.
+await buildAsset({
+  entryPoints: ['static/js/thumb-canvas.js'],
+  bundle: true,
+  minify: true,
+  sourcemap: false,
+  outfile: 'static/dist/thumb-canvas.js',
+  target: ['es2020'],
+  format: 'iife'
+});
+
+await buildAsset({
+  entryPoints: ['static/css/thumb-editor.css'],
+  minify: true,
+  outfile: 'static/dist/thumb-editor.css'
+});
+
+await buildAsset({
   entryPoints: ['static/css/stitch-workspace.css'],
+  bundle: true,
   minify: true,
   sourcemap: false,
   outfile: 'static/dist/stitch-workspace.css',
@@ -74,7 +136,7 @@ await esbuild.build({
 });
 
 // Bundle collaborative Markdown show workspace.
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/show-workspace.js'],
   bundle: true,
   minify: true,
@@ -87,7 +149,7 @@ await esbuild.build({
 console.log('✓ Built show-workspace.js');
 
 // Bundle webrtc-room.js (producer/viewer WebRTC client driving the SFU)
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/webrtc-room.js'],
   bundle: true,
   minify: true,
@@ -100,7 +162,7 @@ await esbuild.build({
 console.log('✓ Built webrtc-room.js');
 
 // Bundle three-scene.js (Three.js scene compositor — bundles three)
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/three-scene.js'],
   bundle: true,
   minify: true,
@@ -113,7 +175,7 @@ await esbuild.build({
 console.log('✓ Built three-scene.js');
 
 // Bundle producer-scene-editor.js (the producer's client-side scene editor)
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/producer-scene-editor.js'],
   bundle: true,
   minify: true,
@@ -126,7 +188,7 @@ await esbuild.build({
 console.log('✓ Built producer-scene-editor.js');
 
 // Bundle remote-player-background.js
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/remote-player-background.js'],
   bundle: true,
   minify: true,
@@ -139,7 +201,7 @@ await esbuild.build({
 console.log('✓ Built remote-player-background.js');
 
 // Bundle admin-dashboard.js (D3 charts for admin metrics)
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/admin-dashboard.js'],
   bundle: true,
   minify: true,
@@ -151,7 +213,7 @@ await esbuild.build({
 
 console.log('✓ Built admin-dashboard.js');
 
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/network-page.js'],
   bundle: true,
   minify: true,
@@ -163,7 +225,7 @@ await esbuild.build({
 
 console.log('✓ Built network-page.js');
 
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/js/investigate-graph.js'],
   bundle: true,
   minify: true,
@@ -176,7 +238,7 @@ await esbuild.build({
 console.log('✓ Built investigate-graph.js');
 
 // Minify video-player.css to dist
-await esbuild.build({
+await buildAsset({
   entryPoints: ['static/css/video-player.css'],
   minify: true,
   sourcemap: false,
@@ -312,12 +374,22 @@ async function copyFontAwesomeAssets() {
 
     const cssPath = findFirstMatchingFile(packageDir, candidate.cssMatchers);
     const webfontsPath = resolveWebfontsDir(packageDir);
-    if (!cssPath || !webfontsPath) {
+    const licensePath = path.join(packageDir, 'LICENSE.txt');
+    if (!cssPath || !webfontsPath || !fs.existsSync(licensePath)) {
       continue;
     }
 
     fs.copyFileSync(cssPath, path.join(distFaCssDir, 'all.min.css'));
     copyRecursiveSync(webfontsPath, distWebfontsDir);
+    fs.copyFileSync(licensePath, path.join(distFaCssDir, 'LICENSE.txt'));
+    // This directory also survives package upgrades. Remove obsolete managed
+    // Font Awesome fonts so a former kit cannot leak into the published assets.
+    const currentFonts = new Set(fs.readdirSync(webfontsPath));
+    for (const entry of fs.readdirSync(distWebfontsDir, { withFileTypes: true })) {
+      if (entry.isFile() && /^fa-.+\.(woff2?|ttf|otf)$/.test(entry.name) && !currentFonts.has(entry.name)) {
+        fs.unlinkSync(path.join(distWebfontsDir, entry.name));
+      }
+    }
     console.log(`✓ Bundled Font Awesome assets from ${candidate.name}`);
     return;
   }

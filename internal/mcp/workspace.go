@@ -31,21 +31,3 @@ func requireWorkspaceVideo(ctx context.Context, q *db.Queries, id pgtype.UUID) e
 	}
 	return nil
 }
-
-func requireWorkspaceSegments(ctx context.Context, q *db.Queries, segments []planSegmentInput) error {
-	seen := map[string]struct{}{}
-	for _, s := range segments {
-		if _, ok := seen[s.VideoID]; ok {
-			continue
-		}
-		seen[s.VideoID] = struct{}{}
-		id, err := parseUUID(s.VideoID)
-		if err != nil {
-			return err
-		}
-		if err = requireWorkspaceVideo(ctx, q, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}

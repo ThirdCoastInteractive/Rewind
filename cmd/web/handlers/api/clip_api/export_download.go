@@ -6,13 +6,14 @@ import (
 	"log/slog"
 	"mime"
 	"os"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v4"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/pkg/censor"
+	"thirdcoast.systems/rewind/pkg/utils/crops"
 	"thirdcoast.systems/rewind/pkg/utils/filename"
 )
 
@@ -77,8 +78,7 @@ func HandleDownloadExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 
 		// Resolve crop name from variant + clip crops
 		var cropSuffix string
-		if strings.HasPrefix(exportData.Variant, "crop:") {
-			cropID := strings.TrimPrefix(exportData.Variant, "crop:")
+		if cropID, scale, ok := crops.SplitCropVariant(censor.BaseVariant(exportData.Variant)); ok {
 			for _, cr := range exportData.Crops {
 				if cr.ID == cropID && cr.Name != "" {
 					cropSuffix = "-" + filename.Sanitize(cr.Name, 30)
@@ -87,6 +87,9 @@ func HandleDownloadExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 			}
 			if cropSuffix == "" {
 				cropSuffix = "-cropped"
+			}
+			if scale != "" && scale != "1" {
+				cropSuffix += "-" + filename.Sanitize(scale, 12)
 			}
 		}
 

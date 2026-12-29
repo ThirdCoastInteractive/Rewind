@@ -10,14 +10,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 	"thirdcoast.systems/rewind/internal/stitch"
+	"thirdcoast.systems/rewind/pkg/ffmpeg"
 )
 
-// applyCanonicalOverlays applies the immutable overlay list in z order. Each
-// pass consumes the previous output, so vector and raster overlays retain their
-// exact interleaving order.
+// applyCanonicalOverlays applies the immutable overlay list in z order.
 func applyCanonicalOverlays(ctx context.Context, outputPath string, snapshot stitch.RenderSnapshot) error {
 	if len(snapshot.Document.Overlays) == 0 {
 		return nil
@@ -42,31 +43,136 @@ func applyCanonicalOverlays(ctx context.Context, outputPath string, snapshot sti
 	if fontDir != "" {
 		defer os.RemoveAll(fontDir)
 	}
-	current := outputPath
-	for i, overlay := range overlays {
-		if !overlay.Visible || overlay.EndUS <= overlay.StartUS {
-			continue
-		}
-		if overlay.Kind == "image" || overlay.AssetID != "" {
-			asset, ok := assets[overlay.AssetID]
-			if !ok {
-				return fmt.Errorf("overlay %q asset %q is missing", overlay.ID, overlay.AssetID)
-			}
-			current, err = renderImageOverlay(ctx, ffmpegPath, current, outputPath, i, overlay, asset)
-		} else {
-			current, err = renderVectorOverlay(ctx, ffmpegPath, current, outputPath, i, overlay, snapshot.Document.Width, snapshot.Document.Height, fontDir)
-		}
-		if err != nil {
-			return err
+	if _, ok := ctx.Value(overlayThreadLimitKey{}).(int); !ok {
+		ctx = context.WithValue(ctx, overlayThreadLimitKey{}, exportThreadBudget(ctx))
+	}
+	for i, group := range groupCanonicalOverlays(overlays) {
+		if err := renderOverlayGroup(ctx, ffmpegPath, outputPath, i, group, snapshot, assets, fontDir); err != nil {
+			return fmt.Errorf("overlays %s: %w", quotedOverlayIDs(group), err)
 		}
 	}
 	return nil
+}
+
+// scaleImageOverlayToCanvas maps a full-canvas image overlay onto the preview frame.
+// Vector overlays stay in the original PlayRes so libass scales them onto that frame.
+func scaleImageOverlayToCanvas(o stitch.Overlay, srcW, srcH, dstW, dstH int) stitch.Overlay {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || (srcW == dstW && srcH == dstH) {
+		return o
+	}
+	sx := float64(dstW) / float64(srcW)
+	sy := float64(dstH) / float64(srcH)
+	o.X *= sx
+	o.Y *= sy
+	o.Width *= sx
+	o.Height *= sy
+	return o
+}
+
+// groupCanonicalOverlays batches adjacent drawn vectors, and adjacent picture
+// effects, while keeping each image on its own boundary. An effect group never
+// contains a drawn vector or an image, so one ffmpeg pass can chain censors
+// without painting them as ASS shapes.
+func groupCanonicalOverlays(overlays []stitch.Overlay) [][]stitch.Overlay {
+	var groups [][]stitch.Overlay
+	for _, overlay := range overlays {
+		if !overlay.Visible || overlay.EndUS <= overlay.StartUS {
+			continue
+		}
+		last := len(groups) - 1
+		if last >= 0 && sameCanonicalOverlayBatch(groups[last][0], overlay) {
+			groups[last] = append(groups[last], overlay)
+			continue
+		}
+		groups = append(groups, []stitch.Overlay{overlay})
+	}
+	return groups
+}
+
+// canonicalOverlayClass separates drawn vectors, raster images, and picture censors.
+// A non-empty Effect is a censor even when an asset id is also set.
+func canonicalOverlayClass(o stitch.Overlay) string {
+	if o.Effect != "" {
+		return "effect"
+	}
+	if o.Kind == "image" || o.AssetID != "" {
+		return "image"
+	}
+	return "vector"
+}
+
+// sameCanonicalOverlayBatch reports whether two overlays can share one pass.
+// Images are always alone. Effects batch only with effects, vectors only with vectors.
+func sameCanonicalOverlayBatch(prev, next stitch.Overlay) bool {
+	class := canonicalOverlayClass(prev)
+	return class != "image" && class == canonicalOverlayClass(next)
+}
+
+// A vector-only stack can render with a single ASS filter in the main graph.
+// Leave mixed stacks, images, and picture effects on the post pass so Z order
+// is preserved and censors are not compiled to ASS.
+func prepareCanonicalVectorOverlay(snapshot stitch.RenderSnapshot) (*ffmpeg.FilterSpec, func(), error) {
+	groups := groupCanonicalOverlays(snapshot.Document.Overlays)
+	if len(groups) != 1 || canonicalOverlayClass(groups[0][0]) != "vector" {
+		return nil, func() {}, nil
+	}
+	if _, err := verifiedOverlayAssets(snapshot); err != nil {
+		return nil, nil, err
+	}
+	doc := snapshot.Document
+	doc.Overlays = groups[0]
+	content, err := CompileCanonicalOverlays(doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp("", "rewind-stitch-overlay-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, "overlay.ass")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	fontDir, err := writeSnapshotFonts(snapshot.Fonts)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return &ffmpeg.FilterSpec{Type: "ass", Params: map[string]any{
+			"filename": strings.ReplaceAll(filepath.ToSlash(path), ":", `\:`),
+			"fontsdir": strings.ReplaceAll(filepath.ToSlash(fontDir), ":", `\:`),
+		}}, func() {
+			cleanup()
+			if fontDir != "" {
+				_ = os.RemoveAll(fontDir)
+			}
+		}, nil
 }
 
 type overlayAsset struct {
 	Path string
 	Hash string
 	Size int64
+}
+
+type overlayThreadLimitKey struct{}
+
+func overlayFilterThreadArgs(ctx context.Context) []string {
+	if threads, ok := ctx.Value(overlayThreadLimitKey{}).(int); ok && threads > 0 {
+		value := strconv.Itoa(threads)
+		return []string{"-filter_threads", value}
+	}
+	return nil
+}
+
+func overlayCodecThreadArgs(ctx context.Context) []string {
+	if threads, ok := ctx.Value(overlayThreadLimitKey{}).(int); ok && threads > 0 {
+		value := strconv.Itoa(threads)
+		return []string{"-threads:v", value, "-threads:a", value}
+	}
+	return nil
 }
 
 func verifiedOverlayAssets(snapshot stitch.RenderSnapshot) (map[string]overlayAsset, error) {
@@ -102,84 +208,142 @@ func verifiedOverlayAssets(snapshot stitch.RenderSnapshot) (map[string]overlayAs
 	return out, nil
 }
 
-func renderVectorOverlay(ctx context.Context, ffmpegPath, input, output string, index int, o stitch.Overlay, width, height int, fontDir string) (string, error) {
-	ass, err := CompileCanonicalOverlays(stitch.Document{Width: width, Height: height, Overlays: []stitch.Overlay{o}})
-	if err != nil {
-		return input, err
+// renderOverlayGroup uses the same encoder, fallback and file replacement
+// for every kind of layer. Keep the last good file until the pass succeeds.
+func renderOverlayGroup(ctx context.Context, ffmpegPath, output string, index int, group []stitch.Overlay, snapshot stitch.RenderSnapshot, assets map[string]overlayAsset, fontDir string) error {
+	format := "mp4"
+	if strings.EqualFold(filepath.Ext(output), ".webm") {
+		format = "webm"
 	}
-	assPath := filepath.Join(filepath.Dir(output), fmt.Sprintf(".%s.overlay-%d.ass", filepath.Base(output), index))
-	defer os.Remove(assPath)
-	if err := os.WriteFile(assPath, []byte(ass), 0o600); err != nil {
-		return input, err
-	}
-	ext := ".mp4"
-	if strings.HasSuffix(strings.ToLower(output), ".webm") {
-		ext = ".webm"
-	}
-	tmp := filepath.Join(filepath.Dir(output), fmt.Sprintf(".%s.overlay-%d.tmp%s", filepath.Base(output), index, ext))
+	base := filepath.Join(filepath.Dir(output), fmt.Sprintf(".%s.overlay-%d", filepath.Base(output), index))
+	tmp := base + ".tmp." + format
 	defer os.Remove(tmp)
-	assFile := strings.ReplaceAll(filepath.ToSlash(assPath), ":", `\:`)
-	assFile = strings.ReplaceAll(assFile, "'", "\\'")
-	filter := "ass=filename='" + assFile + "'"
-	if fontDir != "" {
-		filter += ":fontsdir='" + strings.ReplaceAll(filepath.ToSlash(fontDir), ":", `\:`) + "'"
+	var filter string
+	var inputs, maps []string
+	w, h := snapshot.Document.Width, snapshot.Document.Height
+	quality := snapshot.Options.Quality
+	switch canonicalOverlayClass(group[0]) {
+	case "effect":
+		if ffmpeg.PreviewQuality(quality) {
+			pw, ph := ffmpeg.PreviewCanvasSize(w, h)
+			for i, o := range group {
+				group[i] = ScaleRegionOverlay(o, w, h, pw, ph)
+			}
+			w, h = pw, ph
+		}
+		graph, err := RegionEffectGraph("0:v", group, w, h)
+		if err != nil {
+			return err
+		}
+		filter, maps = graph, []string{"[v]", "0:a?"}
+	case "image":
+		o := group[0]
+		if ffmpeg.PreviewQuality(quality) {
+			pw, ph := ffmpeg.PreviewCanvasSize(w, h)
+			o = scaleImageOverlayToCanvas(o, w, h, pw, ph)
+		}
+		asset, ok := assets[o.AssetID]
+		if !ok {
+			return fmt.Errorf("asset %q is missing", o.AssetID)
+		}
+		filter = imageOverlayGraph(o)
+		inputs, maps = []string{asset.Path}, []string{"[v]", "0:a?"}
+	default:
+		ass, err := CompileCanonicalOverlays(stitch.Document{Width: w, Height: h, Overlays: group})
+		if err != nil {
+			return err
+		}
+		path := base + ".ass"
+		defer os.Remove(path)
+		if err := os.WriteFile(path, []byte(ass), 0o600); err != nil {
+			return err
+		}
+		filter = "ass=filename='" + escapeFFmpegFilterPath(path) + "'"
+		if fontDir != "" {
+			filter += ":fontsdir='" + escapeFFmpegFilterPath(fontDir) + "'"
+		}
 	}
-	codec := "libx264"
-	audioCodec := "copy"
-	if ext == ".webm" {
-		codec = "libvpx-vp9"
-		audioCodec = "libopus"
+	args, cpuArgs := canonicalOverlayPassArgs(ctx, output, tmp, format, quality, filter, inputs, maps)
+	if len(inputs) > 0 {
+		args = loopSecondImageInput(args)
+		cpuArgs = loopSecondImageInput(cpuArgs)
 	}
-	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-vf", filter, "-map", "0:v:0", "-map", "0:a?", "-c:v", codec, "-c:a", audioCodec, tmp)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return input, fmt.Errorf("overlay %q: %w (%s)", o.ID, err, strings.TrimSpace(string(out)))
+	if err := ffmpeg.RunWithEncoderRetryPath(ctx, ffmpegPath, args, cpuArgs, nil, nil); err != nil {
+		return err
 	}
-	if err := os.Remove(output); err != nil {
-		return input, err
-	}
-	if err := os.Rename(tmp, output); err != nil {
-		return input, err
-	}
-	return output, nil
+	return os.Rename(tmp, output)
 }
 
-func renderImageOverlay(ctx context.Context, ffmpegPath, input, output string, index int, o stitch.Overlay, asset overlayAsset) (string, error) {
-	ext := ".mp4"
-	if strings.HasSuffix(strings.ToLower(output), ".webm") {
-		ext = ".webm"
+func quotedOverlayIDs(overlays []stitch.Overlay) string {
+	parts := make([]string, len(overlays))
+	for i, overlay := range overlays {
+		parts[i] = strconv.Quote(overlay.ID)
 	}
-	tmp := filepath.Join(filepath.Dir(output), fmt.Sprintf(".%s.overlay-%d.tmp%s", filepath.Base(output), index, ext))
-	defer os.Remove(tmp)
-	start, end := float64(o.StartUS)/1e6, float64(o.EndUS)/1e6
-	opacity := o.Opacity
-	alpha := clamp(opacity, 0, 1)
-	scaleW, scaleH := int(o.Width), int(o.Height)
-	if scaleW <= 0 {
-		scaleW = -1
+	return strings.Join(parts, ", ")
+}
+
+func imageOverlayGraph(o stitch.Overlay) string {
+	w, h := int(o.Width), int(o.Height)
+	if w <= 0 {
+		w = -1
 	}
-	if scaleH <= 0 {
-		scaleH = -1
+	if h <= 0 {
+		h = -1
 	}
-	chain := fmt.Sprintf("[1:v]format=rgba,scale=%d:%d", scaleW, scaleH)
+	chain := fmt.Sprintf("[1:v]format=rgba,scale=%d:%d", w, h)
 	if o.Rotation != 0 {
 		chain += fmt.Sprintf(",rotate=%f*PI/180:fillcolor=none", o.Rotation)
 	}
-	chain += fmt.Sprintf(",colorchannelmixer=aa=%.6f[ov];[0:v][ov]overlay=x=%.3f:y=%.3f:enable='between(t,%.6f,%.6f)':eof_action=pass:shortest=1[v]", alpha, o.X, o.Y, start, end)
-	codec := "libx264"
-	audioCodec := "copy"
-	if ext == ".webm" {
-		codec = "libvpx-vp9"
-		audioCodec = "libopus"
+	return chain + fmt.Sprintf(",colorchannelmixer=aa=%.6f[ov];[0:v][ov]overlay=x=%.3f:y=%.3f:enable='%s':eof_action=pass:shortest=1[v]", clamp(o.Opacity, 0, 1), o.X, o.Y, enableExpr(o.StartUS, o.EndUS))
+}
+
+// canonicalOverlayPassArgs builds a quality-matched overlay transcode and its
+// eligible CPU fallback. Extra inputs and maps select a filter-complex pass.
+func canonicalOverlayPassArgs(ctx context.Context, input, output, format, quality, videoFilter string, extraInputs, maps []string) ([]string, []string) {
+	if quality == "" {
+		quality = "high"
 	}
-	cmd := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-loop", "1", "-i", asset.Path, "-filter_complex", chain, "-map", "[v]", "-map", "0:a?", "-c:v", codec, "-c:a", audioCodec, tmp)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return input, fmt.Errorf("image overlay %q: %w (%s)", o.ID, err, strings.TrimSpace(string(out)))
+	threads, _ := ctx.Value(overlayThreadLimitKey{}).(int)
+	encoder := ffmpeg.ExportVideoOptions(format, runtimecfg.String(ctx, "processing.export_encoder"), quality)
+	return buildCanonicalOverlayPassArgs(ctx, input, output, format, quality, videoFilter, extraInputs, maps, threads, encoder)
+}
+
+func buildCanonicalOverlayPassArgs(ctx context.Context, input, output, format, quality, videoFilter string, extraInputs, maps []string, threads int, encoder []ffmpeg.Option) ([]string, []string) {
+	video, audio, _ := ffmpeg.ExportPresetForFormat(format, quality)
+	options := append([]ffmpeg.Option(nil), video...)
+	if format == "webm" {
+		options = append(options, audio...)
+	} else {
+		options = append(options, ffmpeg.AudioCodec("copy"))
 	}
-	if err := os.Remove(output); err != nil {
-		return input, err
+	options = append(options, ffmpeg.ExportThreads(threads))
+	options = append(options, encoder...)
+	useGraph := len(extraInputs) > 0 || len(maps) > 0
+	if !useGraph {
+		options = append(options, ffmpeg.Filter(videoFilter), ffmpeg.MapStream("0:v:0"), ffmpeg.MapStream("0:a?"))
 	}
-	if err := os.Rename(tmp, output); err != nil {
-		return input, err
+	cmd := ffmpeg.NewCommand(input, output, options...)
+	if useGraph {
+		cmd.UseFilterComplex(extraInputs, videoFilter, maps)
 	}
-	return output, nil
+	args := append([]string{"-hide_banner", "-loglevel", "error"}, overlayFilterThreadArgs(ctx)...)
+	args = append(args, cmd.Build()[1:]...)
+	return ffmpeg.ResolveEncoderArgs(args)
+}
+
+func loopSecondImageInput(args []string) []string {
+	seen := 0
+	for i, arg := range args {
+		if arg == "-i" {
+			seen++
+			if seen == 2 {
+				out := make([]string, 0, len(args)+2)
+				out = append(out, args[:i]...)
+				out = append(out, "-loop", "1")
+				out = append(out, args[i:]...)
+				return out
+			}
+		}
+	}
+	return args
 }

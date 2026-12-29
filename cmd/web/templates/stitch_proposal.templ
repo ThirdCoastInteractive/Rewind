@@ -1,0 +1,41 @@
+package templates
+
+import (
+	"fmt"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+templ stitchPendingEdit() {
+	if p,ok:=ctx.Value(alternatePreviewKey{}).(AlternatePreview);ok {
+		<button type="button" class="stitch-button" data-on:click="document.getElementById('pending-edit').showModal()">Pending edit</button>
+		<dialog id="pending-edit" aria-labelledby="proposal-title" data-init="if (location.hash === '#pending-edit' && !el.open) el.showModal()" style="margin:auto;width:min(640px,94vw);max-height:86dvh;overflow:auto;background:#11151a;color:#f6f7f9;border:1px solid #526070;border-radius:10px;padding:22px;white-space:normal;text-align:left;font-size:15px;line-height:1.5">
+			<form method="dialog" style="float:right"><button class="stitch-button" aria-label="Close">Close</button></form>
+			<h2 id="proposal-title" style="font-size:20px;font-weight:700">Review alternate cut</h2>
+			<p style="margin:12px 0">{ p.After.Title }</p>
+			if p.Note!="" {
+				<blockquote style="border-left:3px solid #72b8ff;padding-left:12px;margin:12px 0;color:#c5d9f2">{ p.Note }</blockquote>
+			}
+			<p>{ p.Plan.Summary }</p>
+			<p style="margin:16px 0;font-weight:600;font-variant-numeric:tabular-nums">{ alternateTime(p.Before)+" → "+alternateTime(stitch.DocumentEndUS(p.After)) }</p>
+			<p style="padding:12px;background:#322815;color:#ffdb91;border-radius:6px">{ "Shares "+alternateTime(p.Plan.OverlapUS)+" with "+p.OtherTitle+"." }</p>
+			<details style="margin:14px 0">
+				<summary style="cursor:pointer">{ fmt.Sprintf("Source ranges (%d)",len(p.After.Segments)) }</summary>
+				for i,s:=range p.After.Segments {
+					<div style="font-variant-numeric:tabular-nums">{ fmt.Sprintf("%d.  %s  –  %s",i+1,alternateTime(s.SourceInUS),alternateTime(s.SourceInUS+s.DurationUS)) }</div>
+				}
+			</details>
+			<details style="margin:14px 0">
+				<summary style="cursor:pointer">{ fmt.Sprintf("Timed captions (%d)",len(p.After.Captions)) }</summary>
+				for _,cap:=range stitch.ResolvedCaptions(p.After) {
+					<p><span style="color:#9eb5cd;font-variant-numeric:tabular-nums">{ alternateTime(cap.StartUS)+"  " }</span>{ cap.Text }</p>
+				}
+			</details>
+			<form method="post" action={ templ.SafeURL("/api/stitch/projects/" + p.Plan.Project.String() + "/proposal") }>
+				<input type="hidden" name="digest" value={ p.Plan.Digest }/>
+				<label style="display:block;margin:18px 0"><input type="checkbox" name="confirmed" value="yes" required/> I approve this overlap for the proposed edit.</label>
+				<button type="submit" class="stitch-button" style="background:#bce1ff;color:#081323;padding:9px 16px">Apply alternate cut</button>
+				<p style="margin-top:8px;color:#bac4d0">Saves one revision. Review and upload approval remain separate.</p>
+			</form>
+		</dialog>
+	}
+}

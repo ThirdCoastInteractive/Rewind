@@ -57,9 +57,9 @@ type ThumbnailOptions struct {
 	Quality  int           // JPEG quality 1-31, lower is better (default: 4)
 }
 
-// ExtractThumbnail extracts a single frame as an image. If the requested
-// offset is beyond a short input, it retries from the first frame when the
-// initial command produces no valid image.
+// ExtractThumbnail extracts a single frame as an image. An offset past the
+// end of a short input is clamped to the first frame before the grab. A
+// failed grab is returned; it is not replaced with a different frame.
 func ExtractThumbnail(ctx context.Context, input, output string, opts *ThumbnailOptions) RunResult {
 	if opts == nil {
 		opts = &ThumbnailOptions{}
@@ -74,30 +74,24 @@ func ExtractThumbnail(ctx context.Context, input, output string, opts *Thumbnail
 		opts.Quality = 4
 	}
 
-	result := extractThumbnailAtOffset(ctx, input, output, opts, opts.Offset)
-	if result.Err == nil && thumbnailOutputIsValid(output) {
-		return result
+	offset := opts.Offset
+	if offset > 0 {
+		dur, err := ProbeDuration(ctx, input)
+		if err != nil {
+			return RunResult{Err: fmt.Errorf("thumbnail %s: %w", input, err)}
+		}
+		if dur > 0 && offset >= time.Duration(dur*float64(time.Second)) {
+			offset = 0
+		}
 	}
-	if result.Err == nil {
-		result.Err = fmt.Errorf("ffmpeg thumbnail produced no valid image")
+	result := extractThumbnailAtOffset(ctx, input, output, opts, offset)
+	if result.Err == nil && !thumbnailOutputIsValid(output) {
+		result.Err = fmt.Errorf("ffmpeg produced no valid image")
 	}
-	if opts.Offset <= 0 || ctx.Err() != nil {
-		return result
+	if result.Err != nil {
+		result.Err = fmt.Errorf("thumbnail %s: %w", input, result.Err)
 	}
-
-	// A seek beyond EOF may be reported as a successful ffmpeg invocation
-	// even though no frame was encoded. Remove that output before retrying so
-	// a stale or partial file cannot make the fallback appear successful.
-	_ = os.Remove(output)
-	fallback := extractThumbnailAtOffset(ctx, input, output, opts, 0)
-	fallback.Logs = joinThumbnailLogs(result.Logs, fallback.Logs)
-	if fallback.Err == nil && thumbnailOutputIsValid(output) {
-		return fallback
-	}
-	if fallback.Err == nil {
-		fallback.Err = fmt.Errorf("ffmpeg thumbnail produced no valid image")
-	}
-	return fallback
+	return result
 }
 
 func extractThumbnailAtOffset(ctx context.Context, input, output string, opts *ThumbnailOptions, offset time.Duration) RunResult {
@@ -119,16 +113,6 @@ func thumbnailOutputIsValid(path string) bool {
 
 	config, _, err := image.DecodeConfig(f)
 	return err == nil && config.Width > 0 && config.Height > 0
-}
-
-func joinThumbnailLogs(first, second string) string {
-	if first == "" {
-		return second
-	}
-	if second == "" {
-		return first
-	}
-	return first + "\n" + second
 }
 
 // ExtractClip extracts a time range from a video.
@@ -405,8 +389,9 @@ func GenerateWaveformPeaks(ctx context.Context, input, output string, opts *Wave
 	// Calculate samples per bucket
 	samplesPerBucket := (opts.SampleRate * opts.BucketMS) / 1000
 
-	// Run ffmpeg to extract raw PCM audio
-	args := prepareArgs(ctx, []string{
+	// Run ffmpeg to extract raw PCM audio. Stdout is the PCM stream, so
+	// -progress uses fd 3 when a progress func is on ctx.
+	args := []string{
 		"-hide_banner", "-y",
 		"-i", input,
 		"-vn",      // No video
@@ -415,16 +400,45 @@ func GenerateWaveformPeaks(ctx context.Context, input, output string, opts *Wave
 		"-f", "s16le", // Raw 16-bit little-endian PCM
 		"-acodec", "pcm_s16le",
 		"pipe:1", // Output to stdout
-	})
+	}
+	var progressReader *os.File
+	var progressWriter *os.File
+	if progressFunc(ctx) != nil {
+		pr, pw, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			return nil, fmt.Errorf("ffmpeg: progress pipe: %w", pipeErr)
+		}
+		progressReader = pr
+		progressWriter = pw
+		args = withProgressArgs(args)
+		for i := range args {
+			if args[i] == "pipe:1" && i > 0 && args[i-1] == "-progress" {
+				args[i] = "pipe:3"
+				break
+			}
+		}
+	}
+	args = prepareArgs(ctx, args)
 	release, err := acquireHostShare(ctx)
 	if err != nil {
+		if progressReader != nil {
+			progressReader.Close()
+			progressWriter.Close()
+		}
 		return nil, err
 	}
 	defer release()
 
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	if progressWriter != nil {
+		cmd.ExtraFiles = []*os.File{progressWriter}
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if progressReader != nil {
+			progressReader.Close()
+			progressWriter.Close()
+		}
 		return nil, fmt.Errorf("ffmpeg: failed to create stdout pipe: %w", err)
 	}
 
@@ -433,7 +447,26 @@ func GenerateWaveformPeaks(ctx context.Context, input, output string, opts *Wave
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
+		if progressReader != nil {
+			progressReader.Close()
+			progressWriter.Close()
+		}
 		return nil, fmt.Errorf("ffmpeg: failed to start: %w", err)
+	}
+	if progressWriter != nil {
+		progressWriter.Close()
+		fn := progressFunc(ctx)
+		go func() {
+			defer progressReader.Close()
+			ch := make(chan Progress, 16)
+			go func() {
+				ParseProgressOutput(bufio.NewScanner(progressReader), ch)
+				close(ch)
+			}()
+			for p := range ch {
+				fn(p)
+			}
+		}()
 	}
 
 	// Process audio samples into peaks

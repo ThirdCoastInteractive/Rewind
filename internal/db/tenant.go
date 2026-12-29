@@ -24,10 +24,7 @@ func ParseTenant(s string) pgtype.UUID {
 	return u
 }
 
-const setVideoTenantID = `UPDATE videos SET tenant_id = $1 WHERE id = $2`
-
 // SetVideoTenantID stamps tenant_id on the persisted video row.
 func (q *Queries) SetVideoTenantID(ctx context.Context, id, tenant pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, setVideoTenantID, tenant, id)
-	return err
+	return q.SetVideoTenantIDQuery(ctx, &SetVideoTenantIDQueryParams{TenantID: tenant, ID: id})
 }

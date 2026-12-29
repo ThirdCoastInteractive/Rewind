@@ -1,0 +1,41 @@
+package templates
+
+import "strconv"
+
+// CalendarClearScreen describes the scope of a future-calendar reset.
+type CalendarClearScreen struct {
+	ChannelID, ChannelName                                                  string
+	Assignments, Protected, Series, PostingRules, Occurrences, Reservations int
+}
+
+// CalendarClearPage previews the channel-wide reset before applying it.
+templ CalendarClearPage(username string, screen CalendarClearScreen) {
+	@Layout("Clear future calendar", username) {
+		@Container("normal") {
+			<section class="rw-panel border border-line bg-surface p-6 text-ink max-w-3xl mx-auto">
+				<h1 class="text-2xl mb-2">Clear future calendar</h1>
+				<p class="text-lg mb-4">{ screen.ChannelName }</p>
+				<p class="text-sm text-muted mb-4">Applies from now onward across the whole calendar, including dates outside the current view. Projects return to the unscheduled queue. Their edits, exports, and approvals stay available.</p>
+				<form method="post" action="/calendar/clear" data-native-navigation class="grid gap-4">
+					<input type="hidden" name="channel" value={ screen.ChannelID }/>
+					<p><strong>{ strconv.Itoa(screen.Assignments) }</strong> future project assignments will be removed.</p>
+					<label class="flex gap-3 items-start border border-line p-4">
+						<input type="checkbox" name="stop_recurring" value="true" checked class="mt-1"/>
+						<span>
+							<strong class="block">Also stop the recurring schedule</strong>
+							<span class="block text-sm text-muted mt-1">End { strconv.Itoa(screen.Series) } series, disable { strconv.Itoa(screen.PostingRules) } posting rules, and remove { strconv.Itoa(screen.Occurrences) } future series slots and { strconv.Itoa(screen.Reservations) } reservations. This prevents empty slots from returning automatically.</span>
+						</span>
+					</label>
+					if screen.Protected > 0 {
+						<p class="rw-notice">{ strconv.Itoa(screen.Protected) } upcoming items are already on YouTube or uploading and will stay. Manage those uploads in <a class="underline" href="/admin/youtube">YouTube management</a>.</p>
+					}
+					<p class="text-sm text-muted">Past calendar entries and published videos stay in history. Source show airtimes can be shown separately with the calendar's “Show source airtimes” option.</p>
+					<div class="flex flex-wrap gap-3">
+						<button class="rw-button" type="submit" name="confirm" value="clear-future">Clear future calendar</button>
+						<a class="rw-button" href={ templ.SafeURL("/calendar?channel=" + screen.ChannelID) }>Cancel</a>
+					</div>
+				</form>
+			</section>
+		}
+	}
+}

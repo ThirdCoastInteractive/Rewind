@@ -43,6 +43,12 @@ type CommentListData struct {
 // pagination patch the two inner containers so the input keeps focus.
 templ CommentSection(data CommentListData) {
 	<div id="comments-section-inner">
+		<div class="mb-3 flex flex-wrap gap-2">
+			<button type="button" class="btn-ghost btn-sm" data-indicator:_comment-fetch-busy data-attr:disabled="$_commentFetchBusy" data-on:click={ fmt.Sprintf("@post('/api/videos/%s/comments/fetch?kind=comments')", data.VideoID) }>Fetch comments</button>
+			<button type="button" class="btn-ghost btn-sm" data-indicator:_comment-fetch-busy data-attr:disabled="$_commentFetchBusy" data-on:click={ fmt.Sprintf("@post('/api/videos/%s/comments/fetch?kind=live_chat')", data.VideoID) }>Fetch live chat</button>
+			<button type="button" class="btn-ghost btn-sm" data-on:click={ fmt.Sprintf("$commentPage = 0; @get('/api/videos/%s/comments/render')", data.VideoID) }>Refresh saved comments</button>
+		</div>
+		<p id={ "comment-fetch-status-" + data.VideoID } role="status" class="mb-3 text-xs text-muted">Comments and live chat are fetched only when requested.</p>
 		<div class="flex items-center justify-between mb-3">
 			<div class="text-xs text-white/40 font-mono">
 				{ format.Number(int(data.TotalCount)) } COMMENTS

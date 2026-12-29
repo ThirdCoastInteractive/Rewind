@@ -7,18 +7,31 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
+	"thirdcoast.systems/rewind/internal/livedvr"
+	"thirdcoast.systems/rewind/internal/masterguard"
 	"thirdcoast.systems/rewind/pkg/captions"
 	"thirdcoast.systems/rewind/pkg/ffmpeg"
 )
 
 // moveVideoToPermanentStorage moves video files from spool to DOWNLOADS_DIR/{videoID}/
-// Returns: videoPath, thumbnailPath, fileHash, fileSize, error
-func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string) (*string, *string, *string, *int64, error) {
+// Returns: videoPath, thumbnailPath, fileHash, fileSize, error.
+// onPlaced runs once the file is in the archive and again if normalization
+// changes its path, before the full-file hash. Playback does not wait on that hash.
+func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string, onPlaced func(string) error) (*string, *string, *string, *int64, error) {
+	return moveVideoToPermanentStorageWithComparer(ctx, videoID, spoolDir, candidateMayReplaceArchive, onPlaced)
+}
+
+type archiveComparer func(context.Context, string, string) (bool, error)
+
+func moveVideoToPermanentStorageWithComparer(ctx context.Context, videoID, spoolDir string, compare archiveComparer, onPlaced func(string) error) (*string, *string, *string, *int64, error) {
 	permanentDir := filepath.Join(downloadsDir(), videoID)
 	if err := os.MkdirAll(permanentDir, 0755); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("create permanent directory: %w", err)
@@ -29,19 +42,56 @@ func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string) 
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("glob spool files: %w", err)
 	}
+	// A closed recording can share its spool with an interrupted replay.
+	// Leave downloader state there, including on metadata-only retries.
+	files = slices.DeleteFunc(files, func(path string) bool {
+		ext := strings.ToLower(filepath.Ext(path))
+		return ext == ".part" || ext == ".ytdl" || strings.HasPrefix(ext, ".part-frag")
+	})
 
 	preferredVideoSrcPath := pickPreferredVideoPath(ctx, files)
 	preferredImageSrcPath := pickPreferredImagePath(files)
 
 	var videoPath *string
 	var thumbnailPath *string
+	var captureReceipt string
+	var keptMaster bool
+
+	// A DVR may be MPEG-TS even when yt-dlp named it .mp4. Never publish
+	// that transport stream over a working, seekable master before remux.
+	if preferredVideoSrcPath != "" {
+		master := filepath.Join(permanentDir, videoID+".video.mp4")
+		// A live playlist can be the only media, without an older MP4.
+		jobDir := filepath.Clean(spoolDir)
+		if filepath.Base(jobDir) == "recording" {
+			jobDir = filepath.Dir(jobDir)
+		}
+		_, previewErr := os.Stat(filepath.Join(permanentDir, livedvr.Name(videoID, filepath.Base(jobDir))))
+		handled, replaced, err := stageReplacementMaster(ctx, preferredVideoSrcPath, master, compare, previewErr == nil)
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("prepare replacement master: %w", err)
+		}
+		if handled {
+			videoPath = &master
+			keptMaster = !replaced
+		}
+	}
 
 	// Move each file to permanent storage
 	for _, srcPath := range files {
 		filename := filepath.Base(srcPath)
 		ext := strings.ToLower(filepath.Ext(filename))
+		if filename == "rewind-segment-capture.receipt" {
+			// The receipt belongs to the candidate. Decide which master won
+			// before replacing the published recovery record.
+			captureReceipt = srcPath
+			continue
+		}
 
 		isVideo := isVideoExt(ext)
+		if isVideo && videoPath != nil && srcPath == preferredVideoSrcPath {
+			continue // Already staged or retained by the replacement gate.
+		}
 		if isVideo && preferredVideoSrcPath != "" && srcPath != preferredVideoSrcPath {
 			// Keep alternate source downloads in the spool for recovery.
 			slog.Info("retaining alternate source video", "path", srcPath)
@@ -65,14 +115,45 @@ func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string) 
 			destFilename = videoID + suffix
 		}
 		destPath := filepath.Join(permanentDir, destFilename)
+		var unlockMaster func()
+		if isVideo && destFilename == videoID+".video.mp4" {
+			unlockMaster = masterguard.Lock(destPath)
+			if _, statErr := os.Stat(destPath); statErr == nil {
+				canReplace, probeErr := compare(ctx, destPath, srcPath)
+				if probeErr != nil {
+					// A current master whose duration cannot be established is
+					// authoritative until a replacement can be verified.
+					slog.Warn("keeping existing master; replacement comparison failed", "existing", destPath, "candidate", srcPath, "error", probeErr)
+					canReplace = false
+				}
+				if !canReplace {
+					keptMaster = true
+					slog.Warn("keeping existing master; incoming capture is shorter or unverifiable", "existing", destPath, "candidate", srcPath)
+					if videoPath == nil {
+						videoPath = &destPath
+					}
+					unlockMaster()
+					continue
+				}
+			} else if !os.IsNotExist(statErr) {
+				unlockMaster()
+				return nil, nil, nil, nil, fmt.Errorf("inspect existing master %s: %w", destPath, statErr)
+			}
+		}
 
 		// Move file (rename is fastest)
 		if err := os.Rename(srcPath, destPath); err != nil {
 			// If rename fails (cross-device), copy and delete
 			if err := copyFile(srcPath, destPath); err != nil {
+				if unlockMaster != nil {
+					unlockMaster()
+				}
 				return nil, nil, nil, nil, fmt.Errorf("move %s to %s: %w", srcPath, destPath, err)
 			}
 			_ = os.Remove(srcPath)
+		}
+		if unlockMaster != nil {
+			unlockMaster()
 		}
 
 		// Track video and thumbnail paths
@@ -83,8 +164,19 @@ func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string) 
 		}
 	}
 
-	// Clean up spool directory (best-effort).
-	_ = os.Remove(spoolDir) // Only remove an empty directory; retain unprocessed files.
+	// The file is in the archive. Publish it before faststart, remux, and the
+	// SHA256 scan so a large upload can play while those finish.
+	publishPlaced := func(path string) error {
+		if onPlaced == nil || strings.TrimSpace(path) == "" {
+			return nil
+		}
+		return onPlaced(path)
+	}
+	if videoPath != nil {
+		if err := publishPlaced(*videoPath); err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("publish stored media: %w", err)
+		}
+	}
 
 	// Normalize to a single browser-playable, faststart MP4. yt-dlp already remuxes
 	// to mp4 in the common case, so this is usually just a faststart. When it fell
@@ -92,12 +184,29 @@ func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string) 
 	// is converted in one pass — video copied unless legacy, audio transcoded to AAC
 	// only when unplayable — and the verified-redundant source is removed.
 	if videoPath != nil {
+		before := *videoPath
 		if normalized, err := ensureStreamableMP4(ctx, *videoPath); err != nil {
 			slog.Warn("normalize to streamable mp4 failed (keeping original)", "path", *videoPath, "error", err)
 		} else {
 			videoPath = &normalized
+			if normalized != before {
+				// A rejected remux retains the original input beside the master.
+				_, statErr := os.Stat(before)
+				keptMaster = !os.IsNotExist(statErr)
+				if err := publishPlaced(normalized); err != nil {
+					return nil, nil, nil, nil, fmt.Errorf("publish stored media: %w", err)
+				}
+			}
 		}
 	}
+
+	if captureReceipt != "" && !keptMaster {
+		destPath := filepath.Join(permanentDir, videoID+".segment-capture.json")
+		if err := moveOrCopyFile(captureReceipt, destPath); err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("move segment capture receipt: %w", err)
+		}
+	}
+	_ = os.Remove(spoolDir) // Only remove an empty directory; retain rejected captures and receipts.
 
 	// Compute SHA256 hash and size of video file if present
 	var fileHash *string
@@ -116,6 +225,152 @@ func moveVideoToPermanentStorage(ctx context.Context, videoID, spoolDir string) 
 	}
 
 	return videoPath, thumbnailPath, fileHash, fileSize, nil
+}
+
+// stageReplacementMaster remuxes non-streamable candidates beside the current
+// master, so any failure leaves both the spool and the published file intact.
+// Already streamable MP4s use the regular guarded rename/copy path.
+func stageReplacementMaster(ctx context.Context, src, master string, compare archiveComparer, hasPreview bool) (handled, replaced bool, err error) {
+	if _, err := os.Stat(master); os.IsNotExist(err) {
+		if !hasPreview {
+			return false, false, nil
+		}
+	} else if err != nil {
+		return false, false, err
+	}
+	probe, err := ffmpeg.Probe(ctx, src)
+	if err != nil {
+		// The normal MP4 comparer rejects an unreadable candidate. Other
+		// extensions would bypass that guard and publish an alternate path.
+		if !hasPreview && strings.EqualFold(filepath.Ext(src), ".mp4") {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	if strings.EqualFold(filepath.Ext(src), ".mp4") && ffmpeg.IsStreamableMP4(probe) && mp4HasFaststart(src) {
+		return false, false, nil
+	}
+	if probe.VideoStreams == 0 || !(probe.Duration > 0) {
+		return false, false, fmt.Errorf("replacement has no measurable video")
+	}
+	replaced, err = normalizeReplacementMaster(ctx, src, master, probe, compare)
+	if replaced {
+		_ = os.Remove(src)
+	}
+	return true, replaced, err
+}
+
+func normalizeReplacementMaster(ctx context.Context, src, master string, probe *ffmpeg.ProbeResult, compare archiveComparer) (bool, error) {
+	// A native remux can finish on the archive drive while a Docker worker
+	// is processing the same closed DVR. Accept only its atomic ready name
+	// and apply the same stream, duration and replacement checks as below.
+	if ready := stagedDVRMaster(src, master); ready != "" {
+		out, err := ffmpeg.Probe(ctx, ready)
+		if err == nil && out.Width == probe.Width && out.Height == probe.Height &&
+			out.VideoCodec == probe.VideoCodec && out.AudioCodec == probe.AudioCodec &&
+			math.Abs(out.Duration-probe.Duration) <= 1 && validReplacement(ready, out, probe) {
+			slog.Info("using verified local DVR remux", "video", filepath.Base(master))
+			return replaceVerifiedMaster(ctx, ready, master, compare)
+		}
+		slog.Warn("ignoring invalid DVR remux", "video", filepath.Base(master))
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(master), ".replacement-*.tmp.mp4")
+	if err != nil {
+		return false, err
+	}
+	staged := tmp.Name()
+	defer os.Remove(staged)
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	if err := ffmpeg.NormalizeToStreamableMP4(ctx, src, staged); err != nil {
+		return false, err
+	}
+	out, err := ffmpeg.Probe(ctx, staged)
+	if err != nil {
+		return false, err
+	}
+	// A truncated remux might still exceed the shorter prefix. Check the
+	// whole recording as well as the currently published duration.
+	if !validReplacement(staged, out, probe) {
+		return false, fmt.Errorf("incomplete replacement MP4 (%.2fs of %.2fs)", out.Duration, probe.Duration)
+	}
+	return replaceVerifiedMaster(ctx, staged, master, compare)
+}
+
+func validReplacement(path string, out, source *ffmpeg.ProbeResult) bool {
+	return ffmpeg.IsStreamableMP4(out) && out.VideoStreams > 0 && out.AudioStreams >= source.AudioStreams &&
+		out.Duration > 0 && out.Duration+1 >= source.Duration && mp4HasFaststart(path)
+}
+
+// The marker is derived locally, never from a path supplied by a receipt.
+// Sample the beginning, middle and end of the completed source. This key
+// only locates the remux. The canonical file still gets its full digest.
+func stagedDVRMaster(src, master string) string {
+	dir := filepath.Dir(src)
+	if filepath.Base(dir) != "recording" {
+		return ""
+	}
+	job := filepath.Base(filepath.Dir(dir))
+	video := filepath.Base(filepath.Dir(master))
+	preview, err := os.Lstat(filepath.Join(filepath.Dir(master), livedvr.Name(video, job)))
+	if err != nil || !preview.Mode().IsRegular() || preview.Size() < 3<<20 {
+		return ""
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != preview.Size() {
+		return ""
+	}
+	h := sha256.New()
+	b := make([]byte, 1<<20)
+	for _, offset := range []int64{0, info.Size() / 2, info.Size() - int64(len(b))} {
+		if _, err := f.ReadAt(b, offset); err != nil {
+			return ""
+		}
+		h.Write(b)
+	}
+	name := fmt.Sprintf(".dvr-%s-%d-%x.ready.mp4", job, info.Size(), h.Sum(nil))
+	path := filepath.Join(filepath.Dir(master), name)
+	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+		return path
+	}
+	return ""
+}
+
+// candidateMayReplaceArchive only permits replacement when both files have
+// readable durations and the incoming capture is at least as long as the
+// published master. Unknown duration fails closed.
+func candidateMayReplaceArchive(ctx context.Context, existingPath, candidatePath string) (bool, error) {
+	probeDuration := func(path string) (float64, error) {
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		probe, err := ffmpeg.Probe(probeCtx, path)
+		if err != nil {
+			return 0, err
+		}
+		if probe == nil || probe.Duration <= 0 || math.IsNaN(probe.Duration) || math.IsInf(probe.Duration, 0) {
+			return 0, fmt.Errorf("unknown media duration for %s", path)
+		}
+		return probe.Duration, nil
+	}
+	existing, err := probeDuration(existingPath)
+	if err != nil {
+		return false, fmt.Errorf("probe existing master: %w", err)
+	}
+	candidate, err := probeDuration(candidatePath)
+	if err != nil {
+		return false, fmt.Errorf("probe incoming capture: %w", err)
+	}
+	return archiveDurationAllowsReplacement(existing, candidate), nil
+}
+
+func archiveDurationAllowsReplacement(existing, candidate float64) bool {
+	return existing > 0 && candidate > 0 && !math.IsNaN(existing) && !math.IsNaN(candidate) && !math.IsInf(existing, 0) && !math.IsInf(candidate, 0) && candidate >= existing
 }
 
 func destFilenameForIngestAsset(videoID string, srcFilename string) string {
@@ -221,7 +476,7 @@ func migrateVideoDirAssets(ctx context.Context, videoID string, videoPath string
 				// Never prune derived assets — only source containers. The hover
 				// preview (<uuid>.preview.mp4) is an .mp4 but not a source video.
 				base := strings.ToLower(filepath.Base(p))
-				if base == "preview.mp4" || strings.Contains(base, ".preview.") {
+				if strings.HasPrefix(base, ".replacement-") || strings.HasSuffix(base, ".normalize.tmp.mp4") || base == "preview.mp4" || strings.Contains(base, ".preview.") {
 					continue
 				}
 				if err := os.Remove(p); err == nil {
@@ -526,8 +781,12 @@ func computeFileHashAndSize(path string) (string, int64, error) {
 	}
 
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	// Avoid tens of thousands of tiny reads through Docker Desktop mounts.
+	buf := make([]byte, min(info.Size()+1, 4<<20))
+	if n, err := io.CopyBuffer(h, struct{ io.Reader }{f}, buf); err != nil {
 		return "", 0, err
+	} else if n != info.Size() {
+		return "", 0, fmt.Errorf("file size changed during hash")
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), info.Size(), nil
@@ -541,22 +800,40 @@ func copyFile(src, dst string) error {
 	}
 	defer sourceFile.Close()
 
-	destFile, err := os.Create(dst)
+	srcInfo, err := sourceFile.Stat()
 	if err != nil {
 		return err
 	}
-	defer destFile.Close()
+	return stageFileCopy(sourceFile, dst, srcInfo.Mode(), srcInfo.Size())
+}
 
-	if _, err := io.Copy(destFile, sourceFile); err != nil {
-		return err
-	}
-
-	// Preserve permissions
-	srcInfo, err := os.Stat(src)
+// stageFileCopy keeps a published master readable if a cross-volume copy
+// fails or ingest is interrupted. Rename only a complete, closed sibling.
+func stageFileCopy(src io.Reader, dst string, mode os.FileMode, size int64) error {
+	staged, err := os.CreateTemp(filepath.Dir(dst), ".ingest-copy-*.tmp")
 	if err != nil {
 		return err
 	}
-	return os.Chmod(dst, srcInfo.Mode())
+	name := staged.Name()
+	defer os.Remove(name)
+	n, err := io.Copy(staged, src)
+	if err == nil && n != size {
+		err = fmt.Errorf("copied %d of %d bytes: %w", n, size, io.ErrUnexpectedEOF)
+	}
+	if err == nil {
+		err = staged.Chmod(mode.Perm())
+	}
+	if err == nil {
+		err = staged.Sync()
+	}
+	closeErr := staged.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(name, dst)
 }
 
 // isReadableVideoFile reports whether ffprobe can read the file and finds at
@@ -580,19 +857,31 @@ func isReadableVideoFile(ctx context.Context, path string) bool {
 func verifyPlayableMP4(ctx context.Context, path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil || fi.Size() < minValidVideoBytes {
+		slog.Warn("normalized mp4 failed verification", "path", path, "error", err)
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	// A 60s probe of a multi-gigabyte file times out on a busy disk and used
+	// to delete a finished remux. Large files get a longer probe.
+	timeout := 60 * time.Second
+	if fi.Size() > 1<<30 {
+		timeout = 10 * time.Minute
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	probe, err := ffmpeg.Probe(probeCtx, path)
 	if err != nil {
+		slog.Warn("normalized mp4 failed verification", "path", path, "error", err, "timeout", timeout.String())
 		return false
 	}
 	if probe.VideoStreams < 1 || strings.TrimSpace(probe.VideoCodec) == "" {
+		slog.Warn("normalized mp4 failed verification", "path", path, "video_streams", probe.VideoStreams, "video_codec", probe.VideoCodec)
 		return false
 	}
-	// Normalization should have produced browser-playable codecs.
-	return !ffmpeg.NeedsVideoTranscode(probe) && !ffmpeg.NeedsAudioTranscode(probe)
+	if ffmpeg.NeedsVideoTranscode(probe) || ffmpeg.NeedsAudioTranscode(probe) {
+		slog.Warn("normalized mp4 failed verification", "path", path, "video_codec", probe.VideoCodec, "audio_codec", probe.AudioCodec)
+		return false
+	}
+	return true
 }
 
 // ensureStreamableMP4 makes videoPath a browser-playable, faststart MP4 in place.
@@ -606,8 +895,15 @@ func verifyPlayableMP4(ctx context.Context, path string) bool {
 // Returns the path to the streamable video (the new .mp4 on success, the original
 // on any failure).
 func ensureStreamableMP4(ctx context.Context, videoPath string) (string, error) {
+	return ensureStreamableMP4Pass(ctx, videoPath, 0)
+}
+
+func ensureStreamableMP4Pass(ctx context.Context, videoPath string, pass int) (string, error) {
 	if strings.TrimSpace(videoPath) == "" {
 		return videoPath, nil
+	}
+	if pass > 2 {
+		return videoPath, fmt.Errorf("ensure streamable: normalize still in progress for %s", videoPath)
 	}
 	probe, err := ffmpeg.Probe(ctx, videoPath)
 	if err != nil {
@@ -617,17 +913,33 @@ func ensureStreamableMP4(ctx context.Context, videoPath string) (string, error) 
 	ext := strings.ToLower(filepath.Ext(videoPath))
 	if ext == ".mp4" && ffmpeg.IsStreamableMP4(probe) {
 		if !mp4HasFaststart(videoPath) {
+			unlockMaster := masterguard.Lock(videoPath)
 			if err := ffmpeg.ApplyFaststart(ctx, videoPath); err != nil {
 				slog.Warn("faststart failed (video still usable)", "path", videoPath, "error", err)
 			} else {
 				slog.Info("applied faststart to streamable mp4", "path", videoPath)
 			}
+			unlockMaster()
 		}
 		return videoPath, nil
 	}
 
 	mp4Path := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + ".mp4"
 	tmpPath := mp4Path + ".normalize.tmp.mp4"
+	lockPath := mp4Path + ".normalize.lock"
+	held, lockErr := acquireNormalizeLock(ctx, lockPath, tmpPath, 2*time.Minute, 2*time.Second)
+	if lockErr != nil {
+		return videoPath, fmt.Errorf("ensure streamable: lock %s: %w", videoPath, lockErr)
+	}
+	if !held {
+		// The other remux finished. Probe once more instead of starting a second one.
+		return ensureStreamableMP4Pass(ctx, videoPath, pass+1)
+	}
+	stopHeartbeat := heartbeatNormalizeLock(lockPath)
+	defer func() {
+		stopHeartbeat()
+		_ = os.Remove(lockPath)
+	}()
 	_ = os.Remove(tmpPath)
 
 	slog.Info("normalizing to streamable mp4",
@@ -642,16 +954,75 @@ func ensureStreamableMP4(ctx context.Context, videoPath string) (string, error) 
 		_ = os.Remove(tmpPath)
 		return videoPath, fmt.Errorf("ensure streamable: normalized output failed verification: %s", tmpPath)
 	}
-
-	// Output verified. Now it is safe to retire the (verified-redundant) source.
-	if filepath.Clean(videoPath) != filepath.Clean(mp4Path) {
-		if err := os.Remove(videoPath); err != nil {
-			slog.Warn("failed to remove source after normalize", "path", videoPath, "error", err)
-		}
+	published, err := publishNormalizedCandidate(ctx, videoPath, tmpPath, mp4Path, candidateMayReplaceArchive)
+	if err != nil {
+		return videoPath, err
 	}
-	if err := os.Rename(tmpPath, mp4Path); err != nil {
-		return videoPath, fmt.Errorf("ensure streamable: rename %s -> %s: %w", tmpPath, mp4Path, err)
+	if !published {
+		return mp4Path, nil
 	}
 	slog.Info("normalized to streamable mp4", "path", mp4Path)
 	return mp4Path, nil
+}
+
+func publishNormalizedCandidate(ctx context.Context, sourcePath, candidatePath, masterPath string, compare archiveComparer) (bool, error) {
+	published, err := replaceVerifiedMaster(ctx, candidatePath, masterPath, compare)
+	if err != nil || !published {
+		return published, err
+	}
+	if filepath.Clean(sourcePath) != filepath.Clean(masterPath) {
+		if err := os.Remove(sourcePath); err != nil && !os.IsNotExist(err) {
+			slog.Warn("failed to remove source after normalization", "path", sourcePath, "error", err)
+		}
+	}
+	return true, nil
+}
+
+func replaceVerifiedMaster(ctx context.Context, candidatePath, masterPath string, compare archiveComparer) (bool, error) {
+	unlockMaster := masterguard.Lock(masterPath)
+	defer unlockMaster()
+	if _, statErr := os.Stat(masterPath); statErr == nil {
+		canReplace, compareErr := compare(ctx, masterPath, candidatePath)
+		if compareErr != nil || !canReplace {
+			_ = os.Remove(candidatePath)
+			if compareErr != nil {
+				slog.Warn("keeping existing master after failed duration comparison", "existing", masterPath, "candidate", candidatePath, "error", compareErr)
+				return false, nil
+			}
+			slog.Warn("keeping existing master; normalized capture is shorter", "existing", masterPath, "candidate", candidatePath)
+			return false, nil
+		}
+	} else if !os.IsNotExist(statErr) {
+		_ = os.Remove(candidatePath)
+		return false, fmt.Errorf("inspect existing master %s: %w", masterPath, statErr)
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := os.Stat(masterPath); err == nil {
+			backupFile, err := os.CreateTemp(filepath.Dir(masterPath), ".master-replacing-*")
+			if err != nil {
+				return false, err
+			}
+			backupPath := backupFile.Name()
+			if err := backupFile.Close(); err != nil {
+				_ = os.Remove(backupPath)
+				return false, err
+			}
+			_ = os.Remove(backupPath)
+			if err := os.Rename(masterPath, backupPath); err != nil {
+				return false, err
+			}
+			if err := os.Rename(candidatePath, masterPath); err != nil {
+				_ = os.Rename(backupPath, masterPath)
+				return false, err
+			}
+			_ = os.Remove(backupPath)
+		} else if !os.IsNotExist(err) {
+			return false, err
+		} else if err := os.Rename(candidatePath, masterPath); err != nil {
+			return false, fmt.Errorf("publish normalized master %s: %w", masterPath, err)
+		}
+	} else if err := os.Rename(candidatePath, masterPath); err != nil {
+		return false, fmt.Errorf("publish normalized master %s: %w", masterPath, err)
+	}
+	return true, nil
 }

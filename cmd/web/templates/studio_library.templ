@@ -1,0 +1,269 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+func studioScopeCurrent(active bool) string {
+	if active {
+		return "page"
+	}
+	return "false"
+}
+
+func studioPageURL(view StudioLibraryView, page int) string {
+	q := url.Values{"page": {fmt.Sprint(page)}}
+	if view.Path == "/clips" {
+		if view.Scope != "" {
+			q.Set("scope", view.Scope)
+		}
+		if view.Archived {
+			q.Set("archived", "1")
+		}
+		if view.Query != "" {
+			q.Set("q", view.Query)
+		}
+	}
+	return view.Path + "?" + q.Encode()
+}
+
+func clipScopeURL(query, scope string, archived bool) string {
+	q := url.Values{}
+	if scope == "all" {
+		q.Set("scope", "all")
+	}
+	if archived {
+		q.Set("archived", "1")
+	}
+	if query != "" {
+		q.Set("q", query)
+	}
+	if len(q) == 0 {
+		return "/clips"
+	}
+	return "/clips?" + q.Encode()
+}
+
+type StudioLibraryItem struct {
+	ID            string
+	Title         string
+	Detail        string
+	URL           string
+	DownloadURL   string
+	Status        string
+	ThumbnailURL  string
+	CopyURL       string
+	YouTubeUpload YouTubeUploadView
+}
+
+type StudioLibraryView struct {
+	Title           string
+	Description     string
+	Summary         string
+	Username        string
+	Path            string
+	Scope           string
+	Page            int
+	HasNext         bool
+	EmptyDetail     string
+	Items           []StudioLibraryItem
+	Query           string
+	Archived        bool
+	CanBrowseShared bool
+}
+
+templ StudioLibrary(view StudioLibraryView) {
+	@Layout(view.Title, view.Username) {
+		@Container("wide") {
+			<div id="studio-library-load" data-studio-path={ view.Path } data-signals="{studioLibraryLoading:false,studioLibraryFailed:false,studioLibraryURL:'',clipSelecting:false,clipSelected:[]}" data-on:studio-library-refresh="@get($studioLibraryURL, {retry:'never',filterSignals:{include:/^$/}})">
+				<header class="mb-6">
+					<h1 class="page-heading">{ view.Title }</h1>
+					<p class="text-sm text-white/60 mt-2">{ view.Description }</p>
+					if view.Summary != "" {
+						<p class="text-sm mt-2">{ view.Summary }</p>
+					}
+				</header>
+				<p role="status" data-show="$studioLibraryLoading" style="display:none">Loading…</p>
+				<div role="alert" data-show="$studioLibraryFailed" style="display:none">Unable to load results. <button type="button" data-on:click="window.RewindStudioLibrary.retry()">Retry</button></div>
+				if view.Path == "/clips" {
+					@ClipLibraryNotice("", false, "", "")
+				}
+				@StudioLibraryResults(view)
+			</div>
+		}
+	}
+}
+
+templ ClipLibraryNotice(message string, failed bool, confirmIDs, copyURL string) {
+	@components.ActionFeedback("studio-library-archive", message, failed, nil) {
+		if confirmIDs != "" {
+			<button type="button" class="btn-primary btn-sm" data-indicator:clip-mutating data-action-feedback="studio-library-archive" data-attr:disabled="$clipMutating" data-on:click={ clipArchiveConfirm(confirmIDs) }>Archive anyway</button>
+			<button type="button" class="ghost-btn-sm" data-on:click="el.closest('#studio-library-archive').replaceChildren()">Cancel</button>
+		}
+		if copyURL != "" {
+			<a href={ templ.SafeURL(copyURL) } class="ghost-btn-sm">Open copy</a>
+		}
+	}
+}
+
+func clipArchiveConfirm(ids string) string {
+	return "@post('/clips/archive', {retry:'never', filterSignals:{include:/^$/}, payload:{clip_id:" + strconv.Quote(ids) + ", force:true}})"
+}
+
+templ clipLibraryControls(view StudioLibraryView) {
+	<div id="clip-library-controls">
+		<nav aria-label="Clip library" class="clip-library-scope">
+			<a data-studio-library-link href={ templ.SafeURL(clipScopeURL(view.Query, "mine", false)) } aria-current={ studioScopeCurrent(view.Scope == "mine" && !view.Archived) }>Mine</a>
+			if view.CanBrowseShared {
+				<a data-studio-library-link href={ templ.SafeURL(clipScopeURL(view.Query, "all", false)) } aria-current={ studioScopeCurrent(view.Scope == "all") }>Shared library</a>
+			}
+			<a data-studio-library-link href={ templ.SafeURL(clipScopeURL(view.Query, "mine", true)) } aria-current={ studioScopeCurrent(view.Archived) }>Archived</a>
+		</nav>
+		<div class="clip-library-controls">
+			@components.SearchField("clip-library-search", "Search clips", "Clip title or source video", view.Query, templ.Attributes{
+				"data-on:input__debounce.300ms": "window.RewindStudioLibrary.searchClips(el.value)",
+				"data-on:keydown":               "if (evt.key === 'Enter') { evt.preventDefault(); window.RewindStudioLibrary.searchClips(el.value) }",
+			})
+			if view.Scope == "mine" && len(view.Items) > 0 {
+				<button
+					type="button"
+					class="ghost-btn-sm"
+					data-attr:aria-pressed="$clipSelecting ? 'true' : 'false'"
+					data-on:click="$clipSelecting = !$clipSelecting; $clipSelected = []; document.getElementById('studio-library-archive').replaceChildren()"
+					data-text="$clipSelecting ? 'Done selecting' : 'Select clips'"
+				>Select clips</button>
+			}
+		</div>
+		if view.Scope == "mine" && len(view.Items) > 0 {
+			@components.BulkSelection("$clipSelected.length", templ.Attributes{"data-show": "$clipSelecting", "style": "display:none"}) {
+				if view.Archived {
+					<button
+						type="button"
+						class="btn-primary btn-sm"
+						data-indicator:clip-mutating
+						data-action-feedback="studio-library-archive"
+						data-attr:disabled="$clipMutating || !$clipSelected.length"
+						disabled
+						data-on:click="@post('/clips/restore', {retry:'never',filterSignals:{include:/^$/},payload:{clip_id:$clipSelected}})"
+					>Restore selected</button>
+				} else {
+					<button
+						type="button"
+						class="ghost-btn-sm"
+						data-indicator:clip-mutating
+						data-action-feedback="studio-library-archive"
+						data-attr:disabled="$clipMutating || !$clipSelected.length"
+						disabled
+						data-on:click="@post('/clips/archive', {retry:'never',filterSignals:{include:/^$/},payload:{clip_id:$clipSelected}})"
+					>Archive selected</button>
+				}
+				<button type="button" class="ghost-btn-sm" disabled data-attr:disabled="$clipMutating || !$clipSelected.length" data-on:click="$clipSelected = []">Clear selection</button>
+			}
+		}
+	</div>
+}
+
+templ StudioLibraryResults(view StudioLibraryView) {
+	<div id="studio-library-results">
+		if view.Path == "/clips" {
+			@clipLibraryControls(view)
+		}
+		if len(view.Items) == 0 {
+			<div class="py-12 border-y border-white/20">
+				if view.Path == "/clips" && view.Query != "" {
+					<p class="text-lg">No matching clips</p>
+				} else if view.Archived {
+					<p class="text-lg">No archived clips</p>
+				} else if view.Path == "/clips" {
+					<p class="text-lg">No saved clips yet</p>
+				} else {
+					<p class="text-lg">No results yet</p>
+				}
+				if view.Path != "/clips" || (view.Query == "" && !view.Archived) {
+					if view.EmptyDetail != "" {
+						<p class="text-sm text-white/60 mt-2">{ view.EmptyDetail }</p>
+					} else {
+						<p class="text-sm text-white/60 mt-2">Open a video in Cut to save your first clip.</p>
+						<a href="/videos" class="ghost-btn-sm mt-4 inline-flex">Open Library</a>
+					}
+				}
+			</div>
+		} else if view.Path == "/clips" {
+			<div class="studio-clips-grid">
+				for _, item := range view.Items {
+					<article class="studio-clip-card" id={ "studio-clip-" + item.ID }>
+						<a href={ templ.SafeURL(item.URL) } class="studio-clip-preview" tabindex="-1" aria-hidden="true">
+							if item.ThumbnailURL != "" {
+								<img src={ templ.SafeURL(item.ThumbnailURL) } alt="" loading="lazy"/>
+							}
+						</a>
+						<div class="p-4">
+							if view.Scope == "mine" && item.ID != "" {
+								<label class="studio-clip-choice" data-show="$clipSelecting" style="display:none">
+									<input
+										type="checkbox"
+										data-clip-select
+										value={ item.ID }
+										aria-label={ "Select " + item.Title }
+										data-effect="el.checked = $clipSelected.includes(el.value)"
+										data-on:change="$clipSelected = el.checked ? $clipSelected.concat(el.value) : $clipSelected.filter(id => id !== el.value)"
+									/>
+									Select
+								</label>
+							}
+							<a href={ templ.SafeURL(item.URL) } class="studio-project-title">{ item.Title }</a>
+							<p class="studio-project-meta mt-1">{ item.Detail }</p>
+							if item.CopyURL != "" {
+								<div data-studio-action class="mt-3">
+									<button
+										type="button"
+										class="ghost-btn-sm"
+										data-url={ item.CopyURL }
+										data-indicator:clip-copying
+										data-attr:disabled="$clipCopying"
+										data-on:click="window.RewindStudioAction.clear(el.closest('[data-studio-action]')); @post(el.dataset.url, {headers:{'X-Rewind-Clip-Library':'true'},filterSignals:{include:/^$/},retry:'never'})"
+									>Copy to Mine</button>
+									@components.ActionError()
+								</div>
+							}
+						</div>
+					</article>
+				}
+			</div>
+		} else {
+			<ul class="divide-y divide-white/20 border-y border-white/20">
+				for _, item := range view.Items {
+					<li class="py-4 flex flex-wrap justify-between gap-3">
+						<div class="min-w-0 flex-1">
+							<a href={ templ.SafeURL(item.URL) } class="font-semibold break-words">{ item.Title }</a>
+							<p class="text-sm text-white/60 mt-1 break-words">{ item.Detail }</p>
+							if view.Path == "/exports/clips" {
+								@YouTubeUploadBadge(item.YouTubeUpload)
+							}
+						</div>
+						if item.Status != "" {
+							<span class="text-sm">{ item.Status }</span>
+						}
+						if item.DownloadURL != "" && item.YouTubeUpload.FileDeletedAt == nil {
+							<a href={ templ.SafeURL(item.DownloadURL) } class="ghost-btn-sm">Download</a>
+						}
+					</li>
+				}
+			</ul>
+		}
+		if view.Page > 1 || view.HasNext {
+			<nav aria-label="Pagination" class="flex justify-between items-center mt-6 gap-4">
+				if view.Page > 1 {
+					<a data-studio-library-link href={ templ.SafeURL(studioPageURL(view, view.Page-1)) }>Previous</a>
+				}
+				<span class="text-sm">{ fmt.Sprintf("Page %d", view.Page) }</span>
+				if view.HasNext {
+					<a data-studio-library-link href={ templ.SafeURL(studioPageURL(view, view.Page+1)) }>Next</a>
+				}
+			</nav>
+		}
+	</div>
+}

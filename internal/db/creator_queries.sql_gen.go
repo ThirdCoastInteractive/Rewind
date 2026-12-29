@@ -53,10 +53,35 @@ func (q *Queries) AddCreatorSuggestionMember(ctx context.Context, arg *AddCreato
 	return err
 }
 
+const allSourcesAllowUncensored = `-- name: AllSourcesAllowUncensored :one
+SELECT COALESCE(bool_and(c.export_censor IS FALSE), false)::boolean
+FROM unnest($1::uuid[]) AS source(video_id)
+LEFT JOIN videos v ON v.id = source.video_id
+LEFT JOIN video_shows e ON e.video_id = v.id
+LEFT JOIN channels ch ON e.video_id IS NULL AND ch.id = v.channel_row_id
+LEFT JOIN creators c ON c.id = COALESCE(e.show_creator_id, ch.creator_id, v.show_creator_id)
+`
+
+// Same precedence as effective_video_shows, anchored to the requested
+// videos so the channel fallback cannot expand to the entire catalog.
+//
+//	SELECT COALESCE(bool_and(c.export_censor IS FALSE), false)::boolean
+//	FROM unnest($1::uuid[]) AS source(video_id)
+//	LEFT JOIN videos v ON v.id = source.video_id
+//	LEFT JOIN video_shows e ON e.video_id = v.id
+//	LEFT JOIN channels ch ON e.video_id IS NULL AND ch.id = v.channel_row_id
+//	LEFT JOIN creators c ON c.id = COALESCE(e.show_creator_id, ch.creator_id, v.show_creator_id)
+func (q *Queries) AllSourcesAllowUncensored(ctx context.Context, videoIds []pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, allSourcesAllowUncensored, videoIds)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createCreator = `-- name: CreateCreator :one
 INSERT INTO creators (name, notes, search)
 VALUES ($1, COALESCE($2, ''), setweight(to_tsvector('simple', $1), 'A'))
-RETURNING id, created_at, updated_at, name, notes, search
+RETURNING id, created_at, updated_at, name, notes, search, archived_at, auto_analyze, analyze_priority, analyses, show_text_style, export_censor
 `
 
 type CreateCreatorParams struct {
@@ -68,7 +93,7 @@ type CreateCreatorParams struct {
 //
 //	INSERT INTO creators (name, notes, search)
 //	VALUES ($1, COALESCE($2, ''), setweight(to_tsvector('simple', $1), 'A'))
-//	RETURNING id, created_at, updated_at, name, notes, search
+//	RETURNING id, created_at, updated_at, name, notes, search, archived_at, auto_analyze, analyze_priority, analyses, show_text_style, export_censor
 func (q *Queries) CreateCreator(ctx context.Context, arg *CreateCreatorParams) (*Creator, error) {
 	row := q.db.QueryRow(ctx, createCreator, arg.Name, arg.Notes)
 	var i Creator
@@ -79,6 +104,12 @@ func (q *Queries) CreateCreator(ctx context.Context, arg *CreateCreatorParams) (
 		&i.Name,
 		&i.Notes,
 		&i.Search,
+		&i.ArchivedAt,
+		&i.AutoAnalyze,
+		&i.AnalyzePriority,
+		&i.Analyses,
+		&i.ShowTextStyle,
+		&i.ExportCensor,
 	)
 	return &i, err
 }
@@ -113,27 +144,6 @@ func (q *Queries) CreateCreatorBundle(ctx context.Context, arg *CreateCreatorBun
 	return &i, err
 }
 
-const getCreator = `-- name: GetCreator :one
-SELECT id, created_at, updated_at, name, notes, search FROM creators WHERE id = $1
-`
-
-// GetCreator fetches one creator by id.
-//
-//	SELECT id, created_at, updated_at, name, notes, search FROM creators WHERE id = $1
-func (q *Queries) GetCreator(ctx context.Context, id pgtype.UUID) (*Creator, error) {
-	row := q.db.QueryRow(ctx, getCreator, id)
-	var i Creator
-	err := row.Scan(
-		&i.ID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Name,
-		&i.Notes,
-		&i.Search,
-	)
-	return &i, err
-}
-
 const getCreatorBundle = `-- name: GetCreatorBundle :one
 SELECT id, created_at, updated_at, name, notes, search FROM creator_bundles WHERE id = $1
 `
@@ -156,12 +166,12 @@ func (q *Queries) GetCreatorBundle(ctx context.Context, id pgtype.UUID) (*Creato
 }
 
 const getCreatorByNameCI = `-- name: GetCreatorByNameCI :one
-SELECT id, created_at, updated_at, name, notes, search FROM creators WHERE lower(name) = lower($1) LIMIT 1
+SELECT id, created_at, updated_at, name, notes, search, archived_at, auto_analyze, analyze_priority, analyses, show_text_style, export_censor FROM creators WHERE archived_at IS NULL AND lower(name) = lower($1) LIMIT 1
 `
 
-// GetCreatorByNameCI finds a creator by case-insensitive name.
+// GetCreatorByNameCI finds an active creator by case-insensitive name.
 //
-//	SELECT id, created_at, updated_at, name, notes, search FROM creators WHERE lower(name) = lower($1) LIMIT 1
+//	SELECT id, created_at, updated_at, name, notes, search, archived_at, auto_analyze, analyze_priority, analyses, show_text_style, export_censor FROM creators WHERE archived_at IS NULL AND lower(name) = lower($1) LIMIT 1
 func (q *Queries) GetCreatorByNameCI(ctx context.Context, name string) (*Creator, error) {
 	row := q.db.QueryRow(ctx, getCreatorByNameCI, name)
 	var i Creator
@@ -172,8 +182,28 @@ func (q *Queries) GetCreatorByNameCI(ctx context.Context, name string) (*Creator
 		&i.Name,
 		&i.Notes,
 		&i.Search,
+		&i.ArchivedAt,
+		&i.AutoAnalyze,
+		&i.AnalyzePriority,
+		&i.Analyses,
+		&i.ShowTextStyle,
+		&i.ExportCensor,
 	)
 	return &i, err
+}
+
+const getCreatorExportCensor = `-- name: GetCreatorExportCensor :one
+SELECT export_censor FROM creators WHERE id = $1
+`
+
+// GetCreatorExportCensor reports whether a show creator censors exports.
+//
+//	SELECT export_censor FROM creators WHERE id = $1
+func (q *Queries) GetCreatorExportCensor(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, getCreatorExportCensor, id)
+	var export_censor bool
+	err := row.Scan(&export_censor)
+	return export_censor, err
 }
 
 const getCreatorSuggestion = `-- name: GetCreatorSuggestion :one
@@ -353,12 +383,12 @@ func (q *Queries) ListBundlesForCreator(ctx context.Context, creatorID pgtype.UU
 }
 
 const listChannelsByCreator = `-- name: ListChannelsByCreator :many
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE creator_id = $1 ORDER BY platform, uploader
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE creator_id = $1 AND deleted_at IS NULL ORDER BY platform, uploader
 `
 
 // ListChannelsByCreator returns the channels that belong to a creator.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE creator_id = $1 ORDER BY platform, uploader
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE creator_id = $1 AND deleted_at IS NULL ORDER BY platform, uploader
 func (q *Queries) ListChannelsByCreator(ctx context.Context, creatorID pgtype.UUID) ([]*Channel, error) {
 	rows, err := q.db.Query(ctx, listChannelsByCreator, creatorID)
 	if err != nil {
@@ -379,6 +409,10 @@ func (q *Queries) ListChannelsByCreator(ctx context.Context, creatorID pgtype.UU
 			&i.CanonicalURL,
 			&i.CreatorID,
 			&i.Search,
+			&i.Protected,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -391,7 +425,7 @@ func (q *Queries) ListChannelsByCreator(ctx context.Context, creatorID pgtype.UU
 }
 
 const listCreatorBundleMembers = `-- name: ListCreatorBundleMembers :many
-SELECT c.id, c.created_at, c.updated_at, c.name, c.notes, c.search
+SELECT c.id, c.created_at, c.updated_at, c.name, c.notes, c.search, c.archived_at, c.auto_analyze, c.analyze_priority, c.analyses, c.show_text_style, c.export_censor
 FROM creator_bundle_members m
 JOIN creators c ON c.id = m.creator_id
 WHERE m.bundle_id = $1
@@ -400,7 +434,7 @@ ORDER BY c.name
 
 // ListCreatorBundleMembers returns the creators in a bundle.
 //
-//	SELECT c.id, c.created_at, c.updated_at, c.name, c.notes, c.search
+//	SELECT c.id, c.created_at, c.updated_at, c.name, c.notes, c.search, c.archived_at, c.auto_analyze, c.analyze_priority, c.analyses, c.show_text_style, c.export_censor
 //	FROM creator_bundle_members m
 //	JOIN creators c ON c.id = m.creator_id
 //	WHERE m.bundle_id = $1
@@ -421,6 +455,12 @@ func (q *Queries) ListCreatorBundleMembers(ctx context.Context, bundleID pgtype.
 			&i.Name,
 			&i.Notes,
 			&i.Search,
+			&i.ArchivedAt,
+			&i.AutoAnalyze,
+			&i.AnalyzePriority,
+			&i.Analyses,
+			&i.ShowTextStyle,
+			&i.ExportCensor,
 		); err != nil {
 			return nil, err
 		}
@@ -486,7 +526,7 @@ func (q *Queries) ListCreatorBundles(ctx context.Context) ([]*ListCreatorBundles
 }
 
 const listCreatorSuggestionMembers = `-- name: ListCreatorSuggestionMembers :many
-SELECT c.id, c.created_at, c.updated_at, c.platform, c.identity_key, c.channel_id, c.uploader, c.canonical_url, c.creator_id, c.search
+SELECT c.id, c.created_at, c.updated_at, c.platform, c.identity_key, c.channel_id, c.uploader, c.canonical_url, c.creator_id, c.search, c.protected, c.deleted_at, c.purge_after, c.storage_purge_claimed_at
 FROM creator_suggestion_members m
 JOIN channels c ON c.id = m.channel_id
 WHERE m.suggestion_id = $1
@@ -495,7 +535,7 @@ ORDER BY c.uploader
 
 // ListCreatorSuggestionMembers returns the channels on one suggestion.
 //
-//	SELECT c.id, c.created_at, c.updated_at, c.platform, c.identity_key, c.channel_id, c.uploader, c.canonical_url, c.creator_id, c.search
+//	SELECT c.id, c.created_at, c.updated_at, c.platform, c.identity_key, c.channel_id, c.uploader, c.canonical_url, c.creator_id, c.search, c.protected, c.deleted_at, c.purge_after, c.storage_purge_claimed_at
 //	FROM creator_suggestion_members m
 //	JOIN channels c ON c.id = m.channel_id
 //	WHERE m.suggestion_id = $1
@@ -520,55 +560,10 @@ func (q *Queries) ListCreatorSuggestionMembers(ctx context.Context, suggestionID
 			&i.CanonicalURL,
 			&i.CreatorID,
 			&i.Search,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCreators = `-- name: ListCreators :many
-SELECT c.id, c.created_at, c.updated_at, c.name, c.notes, c.search, COUNT(ch.id)::bigint AS channel_count
-FROM creators c LEFT JOIN channels ch ON ch.creator_id = c.id
-GROUP BY c.id ORDER BY c.name
-`
-
-type ListCreatorsRow struct {
-	ID           pgtype.UUID        `db:"id" json:"ID"`
-	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	Name         string             `db:"name" json:"Name"`
-	Notes        string             `db:"notes" json:"Notes"`
-	Search       string             `db:"search" json:"Search"`
-	ChannelCount int64              `db:"channel_count" json:"ChannelCount"`
-}
-
-// ListCreators returns every creator with how many channels are linked.
-//
-//	SELECT c.id, c.created_at, c.updated_at, c.name, c.notes, c.search, COUNT(ch.id)::bigint AS channel_count
-//	FROM creators c LEFT JOIN channels ch ON ch.creator_id = c.id
-//	GROUP BY c.id ORDER BY c.name
-func (q *Queries) ListCreators(ctx context.Context) ([]*ListCreatorsRow, error) {
-	rows, err := q.db.Query(ctx, listCreators)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*ListCreatorsRow
-	for rows.Next() {
-		var i ListCreatorsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Name,
-			&i.Notes,
-			&i.Search,
-			&i.ChannelCount,
+			&i.Protected,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -869,12 +864,12 @@ func (q *Queries) ListResolvedOutlinks(ctx context.Context) ([]*ListResolvedOutl
 }
 
 const listUnassignedChannels = `-- name: ListUnassignedChannels :many
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE creator_id IS NULL ORDER BY uploader LIMIT 200
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE creator_id IS NULL AND deleted_at IS NULL ORDER BY uploader LIMIT 200
 `
 
 // ListUnassignedChannels returns channels that are not yet linked to a creator.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE creator_id IS NULL ORDER BY uploader LIMIT 200
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE creator_id IS NULL AND deleted_at IS NULL ORDER BY uploader LIMIT 200
 func (q *Queries) ListUnassignedChannels(ctx context.Context) ([]*Channel, error) {
 	rows, err := q.db.Query(ctx, listUnassignedChannels)
 	if err != nil {
@@ -895,6 +890,10 @@ func (q *Queries) ListUnassignedChannels(ctx context.Context) ([]*Channel, error
 			&i.CanonicalURL,
 			&i.CreatorID,
 			&i.Search,
+			&i.Protected,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -934,10 +933,10 @@ SELECT
     c.identity_key,
     c.uploader,
     c.canonical_url,
-    (SELECT COUNT(*) FROM videos v WHERE v.channel_row_id = c.id)::bigint AS video_count,
+    (SELECT COUNT(*) FROM videos v WHERE v.channel_row_id = c.id AND v.media <> 'metadata' AND v.deleted_at IS NULL)::bigint AS video_count,
     similarity(c.uploader, $1)::float4 AS score
 FROM channels c
-WHERE c.creator_id IS NULL
+WHERE c.creator_id IS NULL AND c.deleted_at IS NULL
   AND btrim($1::text) <> ''
   AND (
     c.uploader ILIKE '%' || $1 || '%'
@@ -977,10 +976,10 @@ type SearchUnassignedChannelsRow struct {
 //	    c.identity_key,
 //	    c.uploader,
 //	    c.canonical_url,
-//	    (SELECT COUNT(*) FROM videos v WHERE v.channel_row_id = c.id)::bigint AS video_count,
+//	    (SELECT COUNT(*) FROM videos v WHERE v.channel_row_id = c.id AND v.media <> 'metadata' AND v.deleted_at IS NULL)::bigint AS video_count,
 //	    similarity(c.uploader, $1)::float4 AS score
 //	FROM channels c
-//	WHERE c.creator_id IS NULL
+//	WHERE c.creator_id IS NULL AND c.deleted_at IS NULL
 //	  AND btrim($1::text) <> ''
 //	  AND (
 //	    c.uploader ILIKE '%' || $1 || '%'

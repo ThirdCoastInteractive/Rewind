@@ -12,7 +12,7 @@ import (
 )
 
 const claimDueWatchedChannels = `-- name: ClaimDueWatchedChannels :many
-SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id FROM watched_channels w
+SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id, w.capture, w.live_url, w.live_started_at, w.backfill_max_videos, w.backfill_max_bytes, w.backfill_since FROM watched_channels w
 WHERE w.enabled
   AND w.next_scan_at <= NOW()
   AND NOT EXISTS (
@@ -31,7 +31,7 @@ FOR UPDATE OF w SKIP LOCKED
 // double-scheduling the same watch. Watches whose previous scan job is still
 // queued/processing are skipped so slow scans never stack.
 //
-//	SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id FROM watched_channels w
+//	SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id, w.capture, w.live_url, w.live_started_at, w.backfill_max_videos, w.backfill_max_bytes, w.backfill_since FROM watched_channels w
 //	WHERE w.enabled
 //	  AND w.next_scan_at <= NOW()
 //	  AND NOT EXISTS (
@@ -69,6 +69,12 @@ func (q *Queries) ClaimDueWatchedChannels(ctx context.Context, maxWatches int32)
 			&i.LastScanError,
 			&i.LastScanFound,
 			&i.ChannelID,
+			&i.Capture,
+			&i.LiveURL,
+			&i.LiveStartedAt,
+			&i.BackfillMaxVideos,
+			&i.BackfillMaxBytes,
+			&i.BackfillSince,
 		); err != nil {
 			return nil, err
 		}
@@ -87,8 +93,12 @@ INSERT INTO watched_channels (
     label,
     cron_schedule,
     backfill,
+    backfill_max_videos,
+    backfill_max_bytes,
+    backfill_since,
     next_scan_at,
-    channel_id
+    channel_id,
+    capture
 )
 VALUES (
     $1,
@@ -97,19 +107,27 @@ VALUES (
     $4,
     $5,
     $6,
-    $7
+    $7,
+    $8,
+    $9,
+    $10,
+    COALESCE(NULLIF($11::text, ''), 'media')
 )
-RETURNING id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id
+RETURNING id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id, capture, live_url, live_started_at, backfill_max_videos, backfill_max_bytes, backfill_since
 `
 
 type CreateWatchedChannelParams struct {
-	CreatedBy    pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	URL          string             `db:"url" json:"Url"`
-	Label        string             `db:"label" json:"Label"`
-	CronSchedule string             `db:"cron_schedule" json:"CronSchedule"`
-	Backfill     bool               `db:"backfill" json:"Backfill"`
-	NextScanAt   pgtype.Timestamptz `db:"next_scan_at" json:"NextScanAt"`
-	ChannelID    pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	CreatedBy         pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	URL               string             `db:"url" json:"Url"`
+	Label             string             `db:"label" json:"Label"`
+	CronSchedule      string             `db:"cron_schedule" json:"CronSchedule"`
+	Backfill          bool               `db:"backfill" json:"Backfill"`
+	BackfillMaxVideos *int32             `db:"backfill_max_videos" json:"BackfillMaxVideos"`
+	BackfillMaxBytes  *int64             `db:"backfill_max_bytes" json:"BackfillMaxBytes"`
+	BackfillSince     pgtype.Timestamptz `db:"backfill_since" json:"BackfillSince"`
+	NextScanAt        pgtype.Timestamptz `db:"next_scan_at" json:"NextScanAt"`
+	ChannelID         pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Capture           string             `db:"capture" json:"Capture"`
 }
 
 // CreateWatchedChannel registers a channel/playlist URL for periodic scanning.
@@ -120,8 +138,12 @@ type CreateWatchedChannelParams struct {
 //	    label,
 //	    cron_schedule,
 //	    backfill,
+//	    backfill_max_videos,
+//	    backfill_max_bytes,
+//	    backfill_since,
 //	    next_scan_at,
-//	    channel_id
+//	    channel_id,
+//	    capture
 //	)
 //	VALUES (
 //	    $1,
@@ -130,9 +152,13 @@ type CreateWatchedChannelParams struct {
 //	    $4,
 //	    $5,
 //	    $6,
-//	    $7
+//	    $7,
+//	    $8,
+//	    $9,
+//	    $10,
+//	    COALESCE(NULLIF($11::text, ''), 'media')
 //	)
-//	RETURNING id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id
+//	RETURNING id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id, capture, live_url, live_started_at, backfill_max_videos, backfill_max_bytes, backfill_since
 func (q *Queries) CreateWatchedChannel(ctx context.Context, arg *CreateWatchedChannelParams) (*WatchedChannel, error) {
 	row := q.db.QueryRow(ctx, createWatchedChannel,
 		arg.CreatedBy,
@@ -140,8 +166,12 @@ func (q *Queries) CreateWatchedChannel(ctx context.Context, arg *CreateWatchedCh
 		arg.Label,
 		arg.CronSchedule,
 		arg.Backfill,
+		arg.BackfillMaxVideos,
+		arg.BackfillMaxBytes,
+		arg.BackfillSince,
 		arg.NextScanAt,
 		arg.ChannelID,
+		arg.Capture,
 	)
 	var i WatchedChannel
 	err := row.Scan(
@@ -161,6 +191,12 @@ func (q *Queries) CreateWatchedChannel(ctx context.Context, arg *CreateWatchedCh
 		&i.LastScanError,
 		&i.LastScanFound,
 		&i.ChannelID,
+		&i.Capture,
+		&i.LiveURL,
+		&i.LiveStartedAt,
+		&i.BackfillMaxVideos,
+		&i.BackfillMaxBytes,
+		&i.BackfillSince,
 	)
 	return &i, err
 }
@@ -201,7 +237,7 @@ func (q *Queries) DeleteWatchedChannel(ctx context.Context, id pgtype.UUID) erro
 const enqueueWatchScanJob = `-- name: EnqueueWatchScanJob :one
 INSERT INTO download_jobs (url, archived_by, status, kind, watch_id)
 VALUES ($1, $2, 'queued', 'playlist', $3)
-RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 `
 
 type EnqueueWatchScanJobParams struct {
@@ -216,7 +252,7 @@ type EnqueueWatchScanJobParams struct {
 //
 //	INSERT INTO download_jobs (url, archived_by, status, kind, watch_id)
 //	VALUES ($1, $2, 'queued', 'playlist', $3)
-//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 func (q *Queries) EnqueueWatchScanJob(ctx context.Context, arg *EnqueueWatchScanJobParams) (*DownloadJob, error) {
 	row := q.db.QueryRow(ctx, enqueueWatchScanJob, arg.URL, arg.ArchivedBy, arg.WatchID)
 	var i DownloadJob
@@ -244,6 +280,9 @@ func (q *Queries) EnqueueWatchScanJob(ctx context.Context, arg *EnqueueWatchScan
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
@@ -286,12 +325,12 @@ func (q *Queries) FilterSeenWatchedChannelVideos(ctx context.Context, arg *Filte
 }
 
 const getWatchedChannel = `-- name: GetWatchedChannel :one
-SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id FROM watched_channels WHERE id = $1
+SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id, capture, live_url, live_started_at, backfill_max_videos, backfill_max_bytes, backfill_since FROM watched_channels WHERE id = $1
 `
 
 // GetWatchedChannel returns one watch by id.
 //
-//	SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id FROM watched_channels WHERE id = $1
+//	SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id, capture, live_url, live_started_at, backfill_max_videos, backfill_max_bytes, backfill_since FROM watched_channels WHERE id = $1
 func (q *Queries) GetWatchedChannel(ctx context.Context, id pgtype.UUID) (*WatchedChannel, error) {
 	row := q.db.QueryRow(ctx, getWatchedChannel, id)
 	var i WatchedChannel
@@ -312,12 +351,18 @@ func (q *Queries) GetWatchedChannel(ctx context.Context, id pgtype.UUID) (*Watch
 		&i.LastScanError,
 		&i.LastScanFound,
 		&i.ChannelID,
+		&i.Capture,
+		&i.LiveURL,
+		&i.LiveStartedAt,
+		&i.BackfillMaxVideos,
+		&i.BackfillMaxBytes,
+		&i.BackfillSince,
 	)
 	return &i, err
 }
 
 const getWatchedChannelByUserAndChannel = `-- name: GetWatchedChannelByUserAndChannel :one
-SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id FROM watched_channels WHERE created_by = $1 AND channel_id = $2 LIMIT 1
+SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id, capture, live_url, live_started_at, backfill_max_videos, backfill_max_bytes, backfill_since FROM watched_channels WHERE created_by = $1 AND channel_id = $2 LIMIT 1
 `
 
 type GetWatchedChannelByUserAndChannelParams struct {
@@ -328,7 +373,7 @@ type GetWatchedChannelByUserAndChannelParams struct {
 // GetWatchedChannelByUserAndChannel returns a follow for this user attached
 // to the given channels row, if one exists.
 //
-//	SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id FROM watched_channels WHERE created_by = $1 AND channel_id = $2 LIMIT 1
+//	SELECT id, created_at, updated_at, created_by, url, label, cron_schedule, enabled, backfill, first_scan_done, next_scan_at, last_scan_at, last_scan_status, last_scan_error, last_scan_found, channel_id, capture, live_url, live_started_at, backfill_max_videos, backfill_max_bytes, backfill_since FROM watched_channels WHERE created_by = $1 AND channel_id = $2 LIMIT 1
 func (q *Queries) GetWatchedChannelByUserAndChannel(ctx context.Context, arg *GetWatchedChannelByUserAndChannelParams) (*WatchedChannel, error) {
 	row := q.db.QueryRow(ctx, getWatchedChannelByUserAndChannel, arg.CreatedBy, arg.ChannelID)
 	var i WatchedChannel
@@ -349,6 +394,12 @@ func (q *Queries) GetWatchedChannelByUserAndChannel(ctx context.Context, arg *Ge
 		&i.LastScanError,
 		&i.LastScanFound,
 		&i.ChannelID,
+		&i.Capture,
+		&i.LiveURL,
+		&i.LiveStartedAt,
+		&i.BackfillMaxVideos,
+		&i.BackfillMaxBytes,
+		&i.BackfillSince,
 	)
 	return &i, err
 }
@@ -375,7 +426,7 @@ func (q *Queries) LinkWatchedChannelsToChannels(ctx context.Context) error {
 }
 
 const listWatchedChannels = `-- name: ListWatchedChannels :many
-SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id,
+SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id, w.capture, w.live_url, w.live_started_at, w.backfill_max_videos, w.backfill_max_bytes, w.backfill_since,
        u.user_name AS created_by_name,
        COALESCE(t.tracked, 0)::bigint AS tracked_count
 FROM watched_channels w
@@ -389,30 +440,36 @@ ORDER BY w.created_at DESC
 `
 
 type ListWatchedChannelsRow struct {
-	ID             pgtype.UUID        `db:"id" json:"ID"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	CreatedBy      pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	URL            string             `db:"url" json:"Url"`
-	Label          string             `db:"label" json:"Label"`
-	CronSchedule   string             `db:"cron_schedule" json:"CronSchedule"`
-	Enabled        bool               `db:"enabled" json:"Enabled"`
-	Backfill       bool               `db:"backfill" json:"Backfill"`
-	FirstScanDone  bool               `db:"first_scan_done" json:"FirstScanDone"`
-	NextScanAt     pgtype.Timestamptz `db:"next_scan_at" json:"NextScanAt"`
-	LastScanAt     pgtype.Timestamptz `db:"last_scan_at" json:"LastScanAt"`
-	LastScanStatus *string            `db:"last_scan_status" json:"LastScanStatus"`
-	LastScanError  *string            `db:"last_scan_error" json:"LastScanError"`
-	LastScanFound  int32              `db:"last_scan_found" json:"LastScanFound"`
-	ChannelID      pgtype.UUID        `db:"channel_id" json:"ChannelID"`
-	CreatedByName  string             `db:"created_by_name" json:"CreatedByName"`
-	TrackedCount   int64              `db:"tracked_count" json:"TrackedCount"`
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	CreatedBy         pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	URL               string             `db:"url" json:"Url"`
+	Label             string             `db:"label" json:"Label"`
+	CronSchedule      string             `db:"cron_schedule" json:"CronSchedule"`
+	Enabled           bool               `db:"enabled" json:"Enabled"`
+	Backfill          bool               `db:"backfill" json:"Backfill"`
+	FirstScanDone     bool               `db:"first_scan_done" json:"FirstScanDone"`
+	NextScanAt        pgtype.Timestamptz `db:"next_scan_at" json:"NextScanAt"`
+	LastScanAt        pgtype.Timestamptz `db:"last_scan_at" json:"LastScanAt"`
+	LastScanStatus    *string            `db:"last_scan_status" json:"LastScanStatus"`
+	LastScanError     *string            `db:"last_scan_error" json:"LastScanError"`
+	LastScanFound     int32              `db:"last_scan_found" json:"LastScanFound"`
+	ChannelID         pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Capture           string             `db:"capture" json:"Capture"`
+	LiveURL           string             `db:"live_url" json:"LiveUrl"`
+	LiveStartedAt     pgtype.Timestamptz `db:"live_started_at" json:"LiveStartedAt"`
+	BackfillMaxVideos *int32             `db:"backfill_max_videos" json:"BackfillMaxVideos"`
+	BackfillMaxBytes  *int64             `db:"backfill_max_bytes" json:"BackfillMaxBytes"`
+	BackfillSince     pgtype.Timestamptz `db:"backfill_since" json:"BackfillSince"`
+	CreatedByName     string             `db:"created_by_name" json:"CreatedByName"`
+	TrackedCount      int64              `db:"tracked_count" json:"TrackedCount"`
 }
 
 // ListWatchedChannels returns all watches with creator name and how many
 // videos each watch has enqueued so far, newest watch first.
 //
-//	SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id,
+//	SELECT w.id, w.created_at, w.updated_at, w.created_by, w.url, w.label, w.cron_schedule, w.enabled, w.backfill, w.first_scan_done, w.next_scan_at, w.last_scan_at, w.last_scan_status, w.last_scan_error, w.last_scan_found, w.channel_id, w.capture, w.live_url, w.live_started_at, w.backfill_max_videos, w.backfill_max_bytes, w.backfill_since,
 //	       u.user_name AS created_by_name,
 //	       COALESCE(t.tracked, 0)::bigint AS tracked_count
 //	FROM watched_channels w
@@ -449,6 +506,12 @@ func (q *Queries) ListWatchedChannels(ctx context.Context) ([]*ListWatchedChanne
 			&i.LastScanError,
 			&i.LastScanFound,
 			&i.ChannelID,
+			&i.Capture,
+			&i.LiveURL,
+			&i.LiveStartedAt,
+			&i.BackfillMaxVideos,
+			&i.BackfillMaxBytes,
+			&i.BackfillSince,
 			&i.CreatedByName,
 			&i.TrackedCount,
 		); err != nil {

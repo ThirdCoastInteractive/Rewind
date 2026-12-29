@@ -1,0 +1,28 @@
+package templates
+
+import "fmt"
+
+templ YouTubeUploadBadge(upload YouTubeUploadView) {
+	<div class="mt-2 border border-white/10 bg-white/[0.02] p-2 text-xs" data-youtube-upload={ upload.Kind + ":" + upload.ExportID }>
+		<p class="font-semibold text-white/70">{ upload.Label() }</p>
+		if upload.Confirmed() {
+			<p class="mt-1 text-white/60">
+				<a class="underline" href={ templ.SafeURL(upload.YouTubeURL()) } target="_blank" rel="noopener noreferrer">Watch { upload.VideoID }</a>
+				if upload.StudioURL() != "" {
+					<span>·</span>
+					<a class="underline" href={ templ.SafeURL(upload.StudioURL()) } target="_blank" rel="noopener noreferrer">Edit in YouTube Studio</a>
+				}
+				<span>· { upload.Privacy }</span>
+			</p>
+			if upload.ScheduledAt != nil {
+				<p class="mt-1 text-white/50">Scheduled { upload.ScheduledAt.Local().Format("Jan 2, 2006 · 3:04 PM") }</p>
+			}
+			if upload.UploadedAt != nil {
+				<p class="mt-1 text-white/50">Uploaded { upload.UploadedAt.Local().Format("Jan 2, 2006 · 3:04 PM") }</p>
+			}
+			if upload.FileDeletedAt != nil {
+				<p class="mt-1 text-white/40">Export file deleted after confirmed upload { fmt.Sprintf("(%s)", upload.FileDeletedAt.Local().Format("Jan 2, 2006 · 3:04 PM")) }</p>
+			}
+		}
+	</div>
+}

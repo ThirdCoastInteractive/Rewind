@@ -2,6 +2,7 @@ package mlcore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -36,11 +37,15 @@ Reply with a single JSON object matching this schema (no markdown, no commentary
 
 Rules:
 - cue_start and cue_end are inclusive 1-based cue IDs from the prompt ([c0001 ...]).
+- Speaker labels in brackets mark voice changes within a cue. Keep the cue ID. Never assign uncertain speech to a person.
+- [e...] rows are audio events, not transcript words. Use them to identify reactions, laughter, applause, and timing; never quote or treat an event label as spoken text.
+- [v...] rows are picture evidence, not transcript words. kind=change is a sharp jump between indexed frames. kind=stable means the indexed pictures barely change. kind=match rows are visual-search hits for this chunk's words, not a description of the image. A match outside this chunk means those words fit a picture elsewhere. Never invent what is on screen.
 - Cover every cue in this chunk with windows. Windows are topic chapters (a few minutes is typical). A long window is allowed only if the topic does not change.
 - shorts are nested punchy moments INSIDE a window: typically 12-30 seconds, hard range 8-45. A complete joke, claim, or reaction that could stand alone as a YouTube Short. hook is the spoken line or punch.
 - Aim for several shorts per window (2-6 in a typical 5-10 minute chapter) when there are distinct beats. Skip rambling setup. Short cue ranges must sit inside the parent window's cue_start/cue_end.
 - Titles are short; summaries are 1-3 sentences.
 - topics are 1-5 durable subjects (not chapter titles, not meeting process). Prefer names from the known-topics list in the user message when they apply. If the chunk discusses a listed subject, that topic MUST appear even when the chapter is public comment or procedure. Do not emit paraphrases of a listed name (use "Flock / ALPR", not "Flock Surveillance"). Do not emit procedural labels (minutes, setup, public comment, overview, arguments, mechanisms).
+- The user message gives today's date and this video's upload date. Use that upload date, or a year spoken in the transcript, when a year matters. Do not assume 2024. Do not put a year on a broad category (not "2024 Science", not "Tech in 2026"). A named event such as "2024 Presidential Election" is allowed only when the transcript is about that event.
 - entities are people, organizations, and places.
 - Do not invent cue IDs outside the chunk. Do not replace a chapter window with a short. Chapter windows stay the map of the show; shorts are sub-items, never a substitute for coverage.`)
 }
@@ -48,6 +53,25 @@ Rules:
 // RepairSystemPrompt is used for the single JSON repair retry.
 func RepairSystemPrompt() string {
 	return "The previous reply was not valid JSON. Reply with only a JSON object matching this schema, no markdown:\n" + WindowsJSONSchema
+}
+
+// compactWindowsSystemPrompt keeps a length-limited retry smaller than the
+// original prompt so every original cue still fits the same context budget.
+func compactWindowsSystemPrompt() string {
+	return strings.TrimSpace(`The previous chapter response was truncated. Regenerate from the original transcript evidence.
+Return one complete JSON object only, without markdown, matching:
+` + WindowsJSONSchema + `
+Keep the response concise: at most four chapter windows, one short per window, one-sentence summaries, and short titles. Use only relevant topics and named entities. Finish all JSON arrays and objects.
+Cover every cue in this chunk. cue_start and cue_end are inclusive 1-based IDs from [c...] rows; never invent IDs. Preserve the transcript's chapter coverage even when there are no useful shorts.
+A short must be a complete spoken beat inside its parent window, 8-45 seconds, preferably 12-30. Its hook must come from the transcript.
+Bracketed speaker labels can change within a cue. Never attribute uncertain speech. Audio [e...] and picture [v...] rows are separate evidence, never spoken words; do not invent unseen pictures.
+Use durable subjects, preferring exact known-topic names when relevant; avoid procedural labels. Entities are people, organizations, and places.
+Use the supplied upload date or a year actually spoken when a year matters. Do not assume a year or put one on broad categories.`)
+}
+
+func incompleteWindowsJSON(err error) bool {
+	var syntax *json.SyntaxError
+	return errors.As(err, &syntax) && strings.Contains(syntax.Error(), "unexpected end of JSON input")
 }
 
 // ExtractJSONObject strips markdown fences and leading/trailing junk.
@@ -164,25 +188,36 @@ func WindowsFromModel(models []ModelWindow, cues []Cue) []Window {
 		if m.Confidence != nil {
 			w.Confidence = *m.Confidence
 		}
-		start, end := 0.0, 0.0
-		if m.StartTs != nil && m.EndTs != nil && *m.EndTs > *m.StartTs {
-			start, end = *m.StartTs, *m.EndTs
+		// Cue IDs are the source of truth. A model start_ts/end_ts is kept on
+		// the generated span and must not replace a resolved cue time.
+		hasModel := m.StartTs != nil && m.EndTs != nil && *m.EndTs > *m.StartTs
+		if hasModel {
 			w.HasGeneratedSpan = true
-			w.GeneratedStart, w.GeneratedEnd = start, end
+			w.GeneratedStart, w.GeneratedEnd = *m.StartTs, *m.EndTs
 		}
+		start, end := 0.0, 0.0
+		startFromCue, endFromCue := false, false
 		if c, ok := CueByID(cues, m.CueStart); ok {
-			if start == 0 && end == 0 {
-				start = c.Start
-			}
+			start = c.Start
+			startFromCue = true
 			w.CueStart = c.ID
 		}
 		if c, ok := CueByID(cues, m.CueEnd); ok {
-			if end == 0 || m.EndTs == nil {
-				end = c.End
-			}
-			w.CueEnd = c.ID
-		} else if c, ok := CueByID(cues, m.CueStart); ok && end == 0 {
 			end = c.End
+			endFromCue = true
+			w.CueEnd = c.ID
+		} else if c, ok := CueByID(cues, m.CueStart); ok {
+			end = c.End
+			endFromCue = true
+		}
+		if !startFromCue && hasModel {
+			start = *m.StartTs
+		}
+		if !endFromCue && hasModel {
+			end = *m.EndTs
+		}
+		if !startFromCue && !hasModel && endFromCue {
+			start = 0
 		}
 		if end <= start {
 			continue

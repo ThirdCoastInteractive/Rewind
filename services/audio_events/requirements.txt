@@ -1,0 +1,5 @@
+fastapi==0.115.12
+numpy==1.26.4
+scipy==1.11.4
+tensorflow-cpu==2.15.1
+uvicorn==0.34.0

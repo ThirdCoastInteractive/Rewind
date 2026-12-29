@@ -12,4 +12,6 @@ const (
 	InterfacePreferences     // map[string]any: per-user sound, motion, and appearance preferences
 	PageNavigation           // bool: render only the replaceable page content for SSE navigation
 	LiveProduct              // bool: RewindLive (plugin.LiveIngest() != nil)
+	CurrentPath              // string: request URL path for active navigation
+	UISection                // string: URL section for Account/Admin panels
 )

@@ -39,6 +39,12 @@ func TestIsPlaylistOrChannelURL(t *testing.T) {
 		// Non-YouTube.
 		{"non-youtube video", "https://www.twitch.tv/videos/123456789", false},
 		{"non-youtube playlist path", "https://example.com/foo/playlist/bar", true},
+		{"fourthwall video catalog", "https://benavery.live/supporters/videos", true},
+		{"fourthwall video catalog slash", "https://benavery.live/supporters/videos/", true},
+		{"fourthwall episode", "https://benavery.live/supporters/videos/173443", false},
+		{"fourthwall episode slug", "https://benavery.live/supporters/videos/november-5th-2025-the-show", false},
+		{"fourthwall embedded episode", "https://benavery.live/supporters/video_embeds/november-20th-2024-the-show", false},
+		{"fourthwall live archive", "https://benavery.live/supporters/live_streams/203217", false},
 
 		// Edge cases.
 		{"empty", "", false},

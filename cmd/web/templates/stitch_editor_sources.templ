@@ -1,0 +1,137 @@
+package templates
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/internal/db"
+)
+
+templ StitchEditorSources(projectID string, revision int64, rows []*db.SearchSourcesForStitchRow, readOnly bool) {
+	<div id="stitch-source-list" class="stitch-list stitch-source-results" data-source-list data-source-state={ sourceListState(len(rows)) }>
+		if len(rows) == 0 {
+			<p class="stitch-source-status" data-source-state="empty" role="status">No matching sources.</p>
+		}
+		for _, row := range rows {
+			<article class="stitch-list-item stitch-source-card" data-source-card data-source-id={ row.SourceID.String() } data-source-type={ row.SourceType }>
+				if row.VideoID.Valid {
+					<img class="stitch-source-thumb" src={ "/api/videos/" + row.VideoID.String() + "/thumbnail?w=sm" } alt="" loading="lazy" data-source-thumb/>
+				} else {
+					<span class="stitch-source-thumb stitch-source-thumb-missing" data-source-thumb-missing aria-hidden="true">{ sourceTypeLabel(row.SourceType) }</span>
+				}
+				<div class="stitch-source-copy">
+					<strong class="stitch-source-title">{ row.Title }</strong>
+					<small class="stitch-source-meta">{ sourceTypeLabel(row.SourceType) }{ sourceParentLabel(row.ParentTitle) } · <span class="stitch-source-duration">{ sourceDurationLabel(row.Duration) }</span></small>
+				</div>
+				if !readOnly {
+					<div class="stitch-source-actions">
+						<form id={ "add-source-" + row.SourceID.String() } class="stitch-source-add" data-on:submit__prevent={ editorFormAction(projectID, "add-source-"+row.SourceID.String()) }>
+							<input type="hidden" name="expected_revision" data-editor-revision-field value={ strconv.FormatInt(revision, 10) }/>
+							<input type="hidden" name="action" value="add_source"/>
+							<input type="hidden" name="source_type" value={ row.SourceType }/>
+							<input type="hidden" name="source_id" value={ row.SourceID.String() }/>
+							<input type="hidden" name="video_id" value={ row.VideoID.String() }/>
+							<input type="hidden" name="source_in_us" value={ strconv.FormatInt(int64(row.StartTs*1e6), 10) }/>
+							<input type="hidden" name="duration_us" value={ strconv.FormatInt(int64(row.Duration*1e6), 10) }/>
+							<button type="submit" class="stitch-button stitch-button-primary" aria-label={ "Add " + row.Title + " to the sequence" }>Add</button>
+						</form>
+						if row.VideoID.Valid {
+							<form id={ "add-under-" + row.SourceID.String() } class="stitch-source-add" data-on:submit__prevent={ editorFormAction(projectID, "add-under-"+row.SourceID.String()) }>
+								<input type="hidden" name="expected_revision" data-editor-revision-field value={ strconv.FormatInt(revision, 10) }/>
+								<input type="hidden" name="action" value="add_track_clip"/>
+								<input type="hidden" name="kind" value="audio"/>
+								<input type="hidden" name="track_id" value=""/>
+								<input type="hidden" name="video_id" value={ row.VideoID.String() }/>
+								<input type="hidden" name="source_in_us" value={ strconv.FormatInt(int64(row.StartTs*1e6), 10) }/>
+								<input type="hidden" name="duration_us" value={ strconv.FormatInt(int64(row.Duration*1e6), 10) }/>
+								<button type="submit" class="stitch-button" data-place-track="audio" aria-label={ "Place " + row.Title + " under the sequence" }>Under</button>
+							</form>
+							<form id={ "add-picture-" + row.SourceID.String() } class="stitch-source-add" data-on:submit__prevent={ editorFormAction(projectID, "add-picture-"+row.SourceID.String()) }>
+								<input type="hidden" name="expected_revision" data-editor-revision-field value={ strconv.FormatInt(revision, 10) }/>
+								<input type="hidden" name="action" value="add_track_clip"/>
+								<input type="hidden" name="kind" value="video"/>
+								<input type="hidden" name="track_id" value=""/>
+								<input type="hidden" name="video_id" value={ row.VideoID.String() }/>
+								<input type="hidden" name="source_in_us" value={ strconv.FormatInt(int64(row.StartTs*1e6), 10) }/>
+								<input type="hidden" name="duration_us" value={ strconv.FormatInt(int64(row.Duration*1e6), 10) }/>
+								<button type="submit" class="stitch-button" data-place-track="video" aria-label={ "Place " + row.Title + " on a picture track" }>Picture</button>
+							</form>
+							<form id={ "add-inset-" + row.SourceID.String() } class="stitch-source-add" data-on:submit__prevent={ editorFormAction(projectID, "add-inset-"+row.SourceID.String()) }>
+								@StitchEditorRevisionField(revision)
+								<input type="hidden" name="action" value="add_reaction_inset"/>
+								<input type="hidden" name="start_us" data-project-playhead value="0"/>
+								<input type="hidden" name="track_id"/>
+								<input type="hidden" name="video_id" value={ row.VideoID.String() }/>
+								<input type="hidden" name="source_in_us" value={ strconv.FormatInt(int64(row.StartTs*1e6), 10) }/>
+								<input type="hidden" name="duration_us" value={ strconv.FormatInt(int64(row.Duration*1e6), 10) }/>
+								<button type="submit" class="stitch-button" data-place-track="video" aria-label={ "Place " + row.Title + " in the bottom-right corner at the playhead" }>Inset</button>
+							</form>
+						}
+					</div>
+				}
+			</article>
+		}
+	</div>
+}
+
+func sourceListState(count int) string {
+	if count == 0 {
+		return "empty"
+	}
+	return "ready"
+}
+
+func sourceTypeLabel(kind string) string {
+	switch kind {
+	case "video":
+		return "Video"
+	case "clip":
+		return "Clip"
+	case "context":
+		return "Topic"
+	case "stitch":
+		return "Export"
+	default:
+		if kind == "" {
+			return "Source"
+		}
+		return kind
+	}
+}
+
+func sourceParentLabel(parent string) string {
+	parent = strings.TrimSpace(parent)
+	if parent == "" {
+		return ""
+	}
+	return " · " + parent
+}
+
+// sourceDurationLabel renders a clock, never the raw microsecond integer.
+func sourceDurationLabel(seconds float64) string {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
+		return "0:00"
+	}
+	return stitchClockLabel(int(math.Round(seconds)))
+}
+
+func stitchClockLabel(totalSeconds int) string {
+	if totalSeconds < 0 {
+		totalSeconds = 0
+	}
+	hours := totalSeconds / 3600
+	minutes := (totalSeconds % 3600) / 60
+	secs := totalSeconds % 60
+	if hours > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", hours, minutes, secs)
+	}
+	return fmt.Sprintf("%d:%02d", minutes, secs)
+}
+
+func stitchClockFromUS(us int64) string {
+	if us < 0 {
+		us = 0
+	}
+	return stitchClockLabel(int(math.Round(float64(us) / 1e6)))
+}

@@ -326,7 +326,7 @@ UPDATE show_note_review_threads
 SET status = sqlc.arg(status),
     detached = sqlc.arg(detached),
     closed_at = CASE WHEN sqlc.arg(status)::text = 'open' THEN NULL ELSE NOW() END,
-    closed_by_user_id = CASE WHEN sqlc.arg(status)::text = 'open' THEN NULL ELSE sqlc.narg(closed_by_user_id) END,
+    closed_by_user_id = CASE WHEN sqlc.arg(status)::text = 'open' THEN NULL::uuid ELSE sqlc.narg(closed_by_user_id)::uuid END,
     updated_at = NOW()
 WHERE id = sqlc.arg(id)
 RETURNING *;

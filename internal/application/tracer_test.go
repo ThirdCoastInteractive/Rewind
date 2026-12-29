@@ -21,9 +21,10 @@ func TestConfigurePool_WiresTracerAndTsvectorCodec(t *testing.T) {
 	configurePool(cfg)
 
 	require.NotNil(t, cfg.ConnConfig.Tracer)
-	tr, ok := cfg.ConnConfig.Tracer.(*SlowQueryTracer)
+	tr, ok := cfg.ConnConfig.Tracer.(*slowAndOTelQueryTracer)
 	require.True(t, ok)
-	require.Equal(t, slowQueryThreshold, tr.Threshold)
+	require.NotNil(t, tr.Tracer)
+	require.Equal(t, slowQueryThreshold, tr.slow.Threshold)
 	require.NotNil(t, cfg.AfterConnect)
 }
 

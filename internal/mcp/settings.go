@@ -9,6 +9,7 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/modelruntime"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
 func registerSettingsTools(srv *mcpsdk.Server, dbc *db.DatabaseConnection) {
@@ -44,11 +45,22 @@ func registerSettingsTools(srv *mcpsdk.Server, dbc *db.DatabaseConnection) {
 		if err := admin(ctx, true); err != nil {
 			return nil, nil, err
 		}
+		if plugin.LiveIngest() == nil {
+			for key := range in.Values {
+				if modelruntime.WorkspaceSetting(key) {
+					return nil, nil, fmt.Errorf("use assign_processing_model or update_processing_preferences for %s", key)
+				}
+			}
+		}
 		if err := runtimecfg.Save(ctx, dbc, tokenFrom(ctx).UserID, in.Values); err != nil {
 			return nil, nil, err
 		}
 		return jsonResult(map[string]string{"status": "saved"})
 	})
+	registerCensorLexiconTools(srv, dbc)
+	if plugin.LiveIngest() == nil {
+		return
+	}
 	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "inspect_models", Description: "Administrator only: list installed and loaded models, capabilities, active use, and model operations."}, func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ *struct{}) (*mcpsdk.CallToolResult, any, error) {
 		if err := admin(ctx, false); err != nil {
 			return nil, nil, err

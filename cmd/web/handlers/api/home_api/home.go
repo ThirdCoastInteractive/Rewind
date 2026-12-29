@@ -10,6 +10,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/db"
 )
+
 // HandleStats serves GET /api/home/stats, returning aggregate dashboard statistics via SSE.
 func HandleStats(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -21,7 +22,7 @@ func HandleStats(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Handl
 		stats, err := dbc.Queries(ctx).GetHomeStats(ctx)
 		if err != nil {
 			slog.Error("failed to fetch home stats", "error", err)
-			stats = &db.GetHomeStatsRow{}
+			return homeLoadError(c, "home-stats", "/api/home/stats")
 		}
 
 		common.SetSSEHeaders(c)
@@ -33,6 +34,7 @@ func HandleStats(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Handl
 		)
 	}
 }
+
 // HandleRecentPublished serves GET /api/home/recent-published, returning recently archived videos via SSE.
 func HandleRecentPublished(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -44,7 +46,7 @@ func HandleRecentPublished(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		videos, err := dbc.Queries(ctx).ListRecentlyPublishedVideos(ctx)
 		if err != nil {
 			slog.Error("failed to fetch recently published videos", "error", err)
-			videos = []*db.Video{}
+			return homeLoadError(c, "recently-published", "/api/home/recent-published")
 		}
 
 		common.SetSSEHeaders(c)
@@ -56,6 +58,7 @@ func HandleRecentPublished(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		)
 	}
 }
+
 // HandleRecentClips serves GET /api/home/recent-clips, returning recently created clips via SSE.
 func HandleRecentClips(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -67,7 +70,7 @@ func HandleRecentClips(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo
 		clips, err := dbc.Queries(ctx).ListRecentClips(ctx)
 		if err != nil {
 			slog.Error("failed to fetch recent clips", "error", err)
-			clips = []*db.ListRecentClipsRow{}
+			return homeLoadError(c, "recent-clips", "/api/home/recent-clips")
 		}
 
 		common.SetSSEHeaders(c)
@@ -78,4 +81,10 @@ func HandleRecentClips(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo
 			datastar.WithModeReplace(),
 		)
 	}
+}
+
+func homeLoadError(c echo.Context, id, retryURL string) error {
+	common.SetSSEHeaders(c)
+	return datastar.NewSSE(c.Response().Writer, c.Request()).PatchElementTempl(
+		templates.HomeLoadError(id, retryURL), datastar.WithSelectorID(id), datastar.WithModeReplace())
 }

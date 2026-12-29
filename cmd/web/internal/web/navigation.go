@@ -23,14 +23,18 @@ func (r *pageResponse) WriteHeader(status int) { r.status = status }
 func (r *pageResponse) Flush()                 {} // Templ may flush fragments into this buffer.
 
 // pageNavigation uses the existing authenticated MPA handlers to render SSE pages.
-// API, media, session, and non-GET requests retain their original HTTP semantics.
+// GET page requests, and form posts that ask for navigation, become SSE patches.
+// API, media, and session requests retain their original HTTP semantics.
 func pageNavigation(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		r := c.Request()
+		r = r.WithContext(context.WithValue(r.Context(), ctxkeys.CurrentPath, r.URL.Path))
+		r = r.WithContext(context.WithValue(r.Context(), ctxkeys.UISection, c.QueryParam("section")))
+		c.SetRequest(r)
 		if r.Method == http.MethodGet && navigationPath(r.URL.Path) {
 			c.Response().Header().Add("Vary", "X-Rewind-Navigation")
 		}
-		if r.Method != http.MethodGet || r.Header.Get("X-Rewind-Navigation") != "true" || !navigationPath(r.URL.Path) {
+		if !wantsPageNavigation(r) {
 			return next(c)
 		}
 		original := c.Response()
@@ -53,10 +57,13 @@ func pageNavigation(next echo.HandlerFunc) echo.HandlerFunc {
 			encoded, _ := json.Marshal(location)
 			return sse.ExecuteScript("window.RewindNavigation.redirect(" + string(encoded) + ")")
 		}
-		if err != nil || capture.status >= 400 {
+		if err != nil || (capture.status >= 400 && !bytes.Contains(capture.Bytes(), []byte(`id="page-content"`))) {
 			return sse.ExecuteScript("window.RewindNavigation.fail('Unable to load this page. Your current page is still open.')")
 		}
 		if !bytes.Contains(capture.Bytes(), []byte(`id="page-content"`)) {
+			if r.Method != http.MethodGet {
+				return sse.ExecuteScript("window.location.reload()")
+			}
 			return sse.ExecuteScript("window.RewindNavigation.hardLoad()")
 		}
 		if err := sse.ExecuteScript("window.RewindNavigation.beforeSwap()"); err != nil {
@@ -69,11 +76,31 @@ func pageNavigation(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
+// wantsPageNavigation turns a shell request into an SSE patch.
+// GET is limited to real pages. POST follows the same path when a form asks
+// for it, so a redirect can swap the page instead of reloading the document.
+func wantsPageNavigation(r *http.Request) bool {
+	if r.Header.Get("X-Rewind-Navigation") != "true" {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet:
+		return navigationPath(r.URL.Path)
+	case http.MethodPost, http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
 func navigationPath(path string) bool {
 	if path == "/" {
 		return true
 	}
-	for _, prefix := range []string{"/videos", "/channels", "/creators", "/follows", "/visual", "/network", "/wiki", "/compilations", "/stitch", "/show-notes", "/jobs", "/upload", "/settings", "/admin", "/producer"} {
+	if path == "/exports/stream" || path == "/exports/list" || strings.HasPrefix(path, "/exports/job/") || path == "/agents/events" || path == "/agents/stream" {
+		return false
+	}
+	for _, prefix := range []string{"/videos", "/channels", "/creators", "/follows", "/visual", "/people", "/network", "/investigate", "/wiki", "/timeline", "/clips", "/clipping", "/models", "/exports", "/stitch", "/review", "/calendar", "/show-notes", "/jobs", "/agents", "/upload", "/settings", "/admin", "/producer"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}

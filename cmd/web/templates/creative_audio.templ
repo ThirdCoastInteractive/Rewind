@@ -1,0 +1,211 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+templ creativeAudioButton(action, label, icon string, primary bool) {
+	{{ variant := "secondary" }}
+	if primary {
+		{{ variant = "primary" }}
+	}
+	@components.ButtonWithOptions(components.ButtonOptions{Variant: variant, Size: "sm", Icon: icon}, templ.Attributes{"data-audio-action": action}) {
+		{ label }
+	}
+}
+
+templ creativeAudioSelect(id, label string) {
+	@components.FieldSelect(components.FieldOptions{ID: "au-" + id, Label: label}, id, nil)
+}
+
+templ creativeAudioNumber(id, label string) {
+	@components.FieldInput(components.FieldOptions{ID: "au-" + id, Label: label}, id, "number", "", templ.Attributes{"step": "any"})
+}
+
+templ CreativeAudio() {
+	<template id="creative-audio-template">
+		<div class="au-workspace" data-audio-workspace data-signals="{_creativeAudioTime:0,_creativeAudioPlaying:false,_creativeAudioStart:0,_creativeAudioDuration:30}">
+			@components.TabList("Music and mix", nil) {
+				for _, name:=range []string{"Recordings","Analysis","Mixer","Lyrics"} {
+					@components.TabButton(components.TabOptions{ID: "au-tab-" + name, Controls: "au-pane-" + name, Selected: name == "Recordings"}, templ.Attributes{"data-audio-action": "view:" + name}) {
+						{ name }
+					}
+				}
+			}
+			@components.Panel("", "", templ.Attributes{"aria-label": "Source selection"}) {
+				<div class="au-source">
+					@creativeAudioSelect("song", "Song")
+					@creativeAudioSelect("source", "Recording")
+					@components.Input("Archive ID", "au-archive", "text", false, "Video UUID")
+					@components.FieldInput(components.FieldOptions{ID: "au-start", Label: "In (s)"}, "start", "number", "0", templ.Attributes{"min": "0", "step": "any", "data-on:input": "$_creativeAudioStart = Number(el.value)"})
+					@components.FieldInput(components.FieldOptions{ID: "au-span", Label: "Length (s)"}, "span", "number", "", templ.Attributes{"min": "0.001", "step": "any", "data-on:input": "$_creativeAudioDuration = Number(el.value)"})
+					<div class="ui-field">
+						<span class="ui-field-label">Out (s)</span>
+						<output id="au-out" for="au-start au-span" data-text="($_creativeAudioStart + $_creativeAudioDuration).toFixed(3)"></output>
+					</div>
+				</div>
+				@components.Toolbar("Source transport", templ.Attributes{"class": "au-transport"}) {
+					<audio id="au-player" controls preload="none" data-on:timeupdate="$_creativeAudioTime = el.currentTime" data-on:play="$_creativeAudioPlaying = true" data-on:pause="$_creativeAudioPlaying = false"></audio>
+					<output class="au-clock" data-text="$_creativeAudioTime.toFixed(2) + ' s'">0.00 s</output>
+					@components.ButtonWithOptions(components.ButtonOptions{Size: "sm", Variant: "secondary", Icon: "play"}, templ.Attributes{"data-audio-action": "play"}) {
+						<span data-text="$_creativeAudioPlaying ? 'Pause' : 'Play selection'">Play selection</span>
+					}
+					@creativeAudioButton("analyze", "Analyze", "waveform-lines", true)
+					@creativeAudioButton("add", "Add to mix", "plus", false)
+					<output id="au-feedback" aria-live="polite" class="ui-field-help"></output>
+				}
+			}
+			<section role="tabpanel" id="au-pane-Recordings" aria-labelledby="au-tab-Recordings" class="au-columns">
+				<div class="au-stack">
+					@components.Panel("Composition", "", nil) {
+						<div class="au-fields">
+							@components.Input("New song", "au-songTitle", "text", false, "Song title")
+							@creativeAudioButton("song", "Create", "plus", false)
+						</div>
+						<div class="au-fields">
+							@components.Input("Take name", "au-takeName", "text", false, "Take name")
+							@creativeAudioSelect("type", "Version")
+							@creativeAudioButton("take", "Link recording", "link", true)
+						</div>
+						<div id="au-takes" class="au-stack"></div>
+					}
+					@components.Panel("Matched comparison", "Choose the same passage in B. Playback switches at the same elapsed time with levels matched.", nil) {
+						<div class="au-fields">
+							@creativeAudioSelect("other", "Recording B")
+							@creativeAudioNumber("otherStart", "B in (s)")
+							@creativeAudioButton("compare", "Compare A/B", "headphones", false)
+						</div>
+						@components.Toolbar("Recording comparison", nil) {
+							@creativeAudioButton("repeat", "Find repeats", "repeat", false)
+							@creativeAudioButton("favorite-section", "Save A selection", "star", false)
+						}
+						<div id="au-comparison" class="au-stack"></div>
+						<div id="au-favorites" class="au-fields"></div>
+					}
+				</div>
+				@components.Panel("Music prompt", "Link a recording with a revision selected to keep its original prompt.", nil) {
+					<div class="au-fields">
+						@creativeAudioSelect("prompt", "Preset")
+						@components.Input("Revision name", "au-preset", "text", false, "Revision name")
+					</div>
+					@components.Textarea("Style and performance", "au-style", 3, false, "")
+					@components.Textarea("Lyrics", "au-text", 6, false, "")
+					@components.Disclosure("Model and settings", false, nil) {
+						@components.Textarea("Exclude", "au-exclude", 2, false, "")
+						<div class="au-fields">
+							@components.Input("Model", "au-model", "text", false, "")
+							@components.Input("Inspiration", "au-inspiration", "text", false, "")
+						</div>
+						@components.Textarea("Original settings (JSON)", "au-settings", 3, false, "")
+					}
+					@creativeAudioButton("savePrompt", "Save revision", "floppy-disk", true)
+				}
+			</section>
+			<section role="tabpanel" id="au-pane-Analysis" aria-labelledby="au-tab-Analysis" class="au-stack">
+				@components.Panel("Signal", "", nil) {
+					<div class="au-fields">
+						@creativeAudioSelect("map", "Saved maps")
+						@creativeAudioButton("saveMap", "Save analysis", "floppy-disk", true)
+						@creativeAudioSelect("method", "Stem method")
+						@creativeAudioButton("stems", "Separate stems", "layer-group", false)
+					</div>
+					<div id="au-signal" class="au-stack">
+						<div id="au-levels" class="au-fields"></div>
+						<div id="au-markers"></div>
+						<canvas id="au-graph" width="1400" height="240" aria-label="Waveform, sections and estimated energy"></canvas>
+						@components.Toolbar("Waveform selection", nil) {
+							<output id="au-time" class="au-clock"></output>
+							@creativeAudioButton("markIn", "Set in", "", false)
+							@creativeAudioButton("markOut", "Set out", "", false)
+							<small>Click the waveform to seek. The lower trace shows energy. Heavy lines mark downbeats.</small>
+						}
+						<p id="au-warnings" class="ui-field-help"></p>
+						@components.Disclosure("Suggested pacing", false, nil) {
+							<div id="au-pacing"></div>
+						}
+					</div>
+				}
+				<div class="au-columns" id="au-map-edit">
+					@components.Panel("Tempo and meter", "BPM counts pulses. Meter 0 leaves bars unknown. Swing sets the offbeat fraction.", nil) {
+						<div id="au-tempo" class="au-scroll"></div>
+						@components.Toolbar("Edit tempo regions", nil) {
+							@creativeAudioButton("region", "Add at cursor", "plus", false)
+							@creativeAudioButton("regrid", "Rebuild beats", "", true)
+						}
+					}
+					@components.Panel("Arrangement and events", "Review estimated labels and timings before saving.", nil) {
+						<div id="au-events" class="au-scroll"></div>
+					}
+				</div>
+			</section>
+			<section role="tabpanel" id="au-pane-Mixer" aria-labelledby="au-tab-Mixer" class="au-stack">
+				@components.Panel("", "", templ.Attributes{"aria-label": "Timeline"}) {
+					<div class="au-fields">
+						@creativeAudioSelect("mix", "Session")
+						@components.Input("Title", "au-title", "text", false, "Mix title")
+						@creativeAudioButton("saveMix", "Save mix", "floppy-disk", true)
+						@creativeAudioButton("copyMix", "Save as new", "copy", false)
+						@creativeAudioButton("undo", "Undo", "rotate-left", false)
+						@creativeAudioButton("stitch", "Create Stitch lanes", "film", false)
+					</div>
+					<div class="au-fields">
+						@creativeAudioSelect("zoom", "Timeline zoom")
+						@creativeAudioSelect("edge", "Drag right edge")
+						<small>Drag the left edge to trim. Drag inside a lane to move it.</small>
+					</div>
+					<div id="au-drop"><div id="au-lanes" class="au-stack"></div></div>
+					<div id="au-snapping"></div>
+					<div class="au-fields">
+						@creativeAudioSelect("unit", "Time")
+						<div id="au-rate"></div>
+						@creativeAudioButton("back", "−1", "", false)
+						@creativeAudioNumber("at", "Playhead")
+						@creativeAudioButton("forward", "+1", "", false)
+						<output id="au-position" class="au-clock"></output>
+						@creativeAudioButton("preview", "Preview from here", "play", true)
+						<audio controls id="au-mix-preview" preload="none"></audio>
+					</div>
+					<div class="au-fields">
+						@creativeAudioSelect("format", "Output")
+						@creativeAudioSelect("target", "Master")
+						@creativeAudioButton("render", "Render mix", "file-audio", false)
+					</div>
+					@components.Disclosure("Draggable recordings", false, nil) {
+						<div id="au-recordings" class="au-fields"></div>
+					}
+				}
+				<div id="au-lane-editor"></div>
+			</section>
+			<section role="tabpanel" id="au-pane-Lyrics" aria-labelledby="au-tab-Lyrics" class="au-columns">
+				@components.Panel("Lyrics", "", nil) {
+					<div class="au-fields">
+						@creativeAudioButton("newLine", "New section", "plus", false)
+						@creativeAudioSelect("sectionType", "Section")
+						@components.Input("Repeat group", "au-group", "text", false, "")
+					</div>
+					@components.Textarea("Words and bracketed direction", "au-lyrics", 8, false, "")
+					@components.Disclosure("Check against an independent transcript", false, nil) {
+						@components.Textarea("Optional transcript for this selection", "au-transcript", 3, false, "")
+					}
+					@components.Toolbar("Save section", nil) {
+						@creativeAudioButton("saveLine", "Save", "floppy-disk", true)
+						@creativeAudioButton("allLines", "Update linked drafts", "", false)
+						@creativeAudioButton("duplicate", "Repeat at selection", "copy", false)
+						<span id="au-approval"></span>
+					}
+					<small>Timing uses the active selection. Shared edits skip approved and locked sections.</small>
+					<div id="au-lines" class="au-stack"></div>
+				}
+				@components.Panel("Word timing", "", nil) {
+					<div class="au-fields">
+						@components.Input("Language", "au-language", "text", false, "en")
+						@creativeAudioButton("lyricsPlay", "Play with words", "play", false)
+						@creativeAudioButton("align", "Align selection", "waveform-lines", true)
+					</div>
+					<p id="au-karaoke"></p>
+					<small id="au-review"></small>
+					<div id="au-words" class="au-scroll"></div>
+					<div id="au-compare-lines" class="au-stack"></div>
+				}
+			</section>
+		</div>
+	</template>
+}

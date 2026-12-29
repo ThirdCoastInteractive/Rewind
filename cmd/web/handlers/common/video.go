@@ -18,6 +18,11 @@ type videoLookup interface {
 	GetVideoByIDAndTenant(ctx context.Context, arg *db.GetVideoByIDAndTenantParams) (*db.Video, error)
 }
 
+type videoPreviewMetadataLookup interface {
+	GetVideoPreviewMetadata(ctx context.Context, id pgtype.UUID) (*db.GetVideoPreviewMetadataRow, error)
+	GetVideoPreviewMetadataByTenant(ctx context.Context, arg *db.GetVideoPreviewMetadataByTenantParams) (*db.GetVideoPreviewMetadataByTenantRow, error)
+}
+
 // GetVideo loads a video by id. A non-empty actorTenant is fail-closed.
 func GetVideo(ctx context.Context, q videoLookup, id pgtype.UUID, actorTenant string) (*db.Video, error) {
 	if actorTenant == "" {
@@ -47,6 +52,39 @@ func RequireVideo(c echo.Context, q videoLookup, id pgtype.UUID, action string) 
 		if !g.Allow(ctx, ActorFrom(c), action, id.String()) {
 			return nil, echo.NewHTTPError(http.StatusNotFound, "video not found")
 		}
+	}
+	return video, nil
+}
+
+// RequireVideoPreviewMetadata applies the same tenant and action checks as
+// RequireVideo while selecting only the fields needed to resolve a preview.
+func RequireVideoPreviewMetadata(c echo.Context, q videoPreviewMetadataLookup, id pgtype.UUID, action string) (*db.GetVideoPreviewMetadataRow, error) {
+	ctx := c.Request().Context()
+	actor := ActorFrom(c)
+	var video *db.GetVideoPreviewMetadataRow
+	var err error
+	tenant := ""
+	if actor != nil {
+		tenant = actor.TenantID
+	}
+	if tenant == "" {
+		video, err = q.GetVideoPreviewMetadata(ctx, id)
+	} else {
+		tenantID := db.ParseTenant(tenant)
+		if !tenantID.Valid {
+			return nil, echo.NewHTTPError(http.StatusNotFound, "video not found")
+		}
+		var row *db.GetVideoPreviewMetadataByTenantRow
+		row, err = q.GetVideoPreviewMetadataByTenant(ctx, &db.GetVideoPreviewMetadataByTenantParams{ID: id, TenantID: tenantID})
+		if err == nil && row != nil {
+			video = &db.GetVideoPreviewMetadataRow{ID: row.ID, VideoPath: row.VideoPath, DurationSeconds: row.DurationSeconds}
+		}
+	}
+	if err != nil || video == nil {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "video not found")
+	}
+	if g := plugin.Guards(); g != nil && !g.Allow(ctx, actor, action, id.String()) {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "video not found")
 	}
 	return video, nil
 }

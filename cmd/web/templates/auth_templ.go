@@ -51,7 +51,7 @@ func Login(errorMsg string) templ.Component {
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = Layout("Login", "").Render(templ.WithChildren(ctx, templ_7745c5c3_Var2), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = Layout("Log in", "").Render(templ.WithChildren(ctx, templ_7745c5c3_Var2), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -99,12 +99,12 @@ func LoginContent(errorMsg string) templ.Component {
 			}
 			ctx = templ.InitializeContext(ctx)
 			if liveProduct {
-				templ_7745c5c3_Err = components.CardHeader("LOGIN", "Continue to your Rewind Live workspace").Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = components.CardHeader("Log in", "Continue to your Rewind Live workspace").Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = components.CardHeader("LOGIN", "Access this self-hosted instance").Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = components.CardHeader("Log in", "Access this self-hosted instance").Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -188,7 +188,7 @@ func LoginContent(errorMsg string) templ.Component {
 						}()
 					}
 					ctx = templ.InitializeContext(ctx)
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "SIGN IN")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "Log in")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -198,17 +198,25 @@ func LoginContent(errorMsg string) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</form><div class=\"mt-4 text-center\"><p class=\"text-white/60 text-xs font-mono uppercase tracking-wider\">Don't have an account? <a href=\"/register\" class=\"text-white hover:text-white/80 transition\">Create an account</a></p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</form><div class=\"mt-4 text-center\"><p class=\"text-white/60 text-xs font-sans uppercase tracking-wider\">Don't have an account? <a href=\"/register\" class=\"text-white hover:text-white/80 transition\">Create account</a></p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				if liveProduct {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<p class=\"mt-3 text-xs font-mono uppercase tracking-wider\"><a href=\"/\" class=\"text-white/60 hover:text-white transition\">← Rewind Live home</a></p>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<p class=\"mt-3 text-xs font-sans uppercase tracking-wider\"><a href=\"/\" class=\"text-white/60 hover:text-white transition\">")
+					if templ_7745c5c3_Err != nil {
+						return templ_7745c5c3_Err
+					}
+					templ_7745c5c3_Err = components.Icon("arrow-left", "").Render(ctx, templ_7745c5c3_Buffer)
+					if templ_7745c5c3_Err != nil {
+						return templ_7745c5c3_Err
+					}
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "Rewind Live home</a></p>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "</div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "</div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -224,7 +232,7 @@ func LoginContent(errorMsg string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "</div></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</div></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -232,7 +240,7 @@ func LoginContent(errorMsg string) templ.Component {
 	})
 }
 
-func Register(errorMsg string) templ.Component {
+func Register(errorMsg string, needsSetupToken bool) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -265,13 +273,13 @@ func Register(errorMsg string) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = RegisterContent(errorMsg).Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = RegisterContent(errorMsg, needsSetupToken).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			return nil
 		})
-		templ_7745c5c3_Err = Layout("Register", "").Render(templ.WithChildren(ctx, templ_7745c5c3_Var8), templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = Layout("Create account", "").Render(templ.WithChildren(ctx, templ_7745c5c3_Var8), templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -279,7 +287,7 @@ func Register(errorMsg string) templ.Component {
 	})
 }
 
-func RegisterContent(errorMsg string) templ.Component {
+func RegisterContent(errorMsg string, needsSetupToken bool) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -302,7 +310,7 @@ func RegisterContent(errorMsg string) templ.Component {
 		ctx = templ.ClearChildren(ctx)
 		liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool)
 		notice := plugin.AuthNotice(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "<div class=\"min-h-[calc(100vh-200px)] flex items-center justify-center py-12\"><div class=\"max-w-md w-full\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<div class=\"min-h-[calc(100vh-200px)] flex items-center justify-center py-12\"><div class=\"max-w-md w-full\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -318,18 +326,23 @@ func RegisterContent(errorMsg string) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			if liveProduct {
-				templ_7745c5c3_Err = components.CardHeader("REGISTER", "Create your Rewind Live account").Render(ctx, templ_7745c5c3_Buffer)
+			if needsSetupToken {
+				templ_7745c5c3_Err = components.CardHeader("Create your administrator account", "Copy the setup code from the Rewind Setup window. If you started Rewind manually, look for REWIND SETUP TOKEN in the rewind container logs.").Render(ctx, templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+			} else if liveProduct {
+				templ_7745c5c3_Err = components.CardHeader("Create account", "Create your Rewind Live account").Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = components.CardHeader("REGISTER", "Create a user account on this instance").Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = components.CardHeader("Create account", "Create a user account on this instance").Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, " ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, " ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -346,12 +359,12 @@ func RegisterContent(errorMsg string) templ.Component {
 				}
 				ctx = templ.InitializeContext(ctx)
 				if liveProduct {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<p class=\"mb-4 text-sm text-white/60\">Stream live everywhere, keep private masters, and clip in your browser.</p>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "<p class=\"mb-4 text-sm text-white/60\">Stream live everywhere, keep private masters, and clip in your browser.</p>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, " ")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, " ")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -366,7 +379,17 @@ func RegisterContent(errorMsg string) templ.Component {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, " <form method=\"POST\" class=\"space-y-4\"><div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, " <form method=\"POST\" class=\"space-y-4\">")
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				if needsSetupToken {
+					templ_7745c5c3_Err = components.Input("SETUP CODE", "setup_token", "text", true, "Paste your setup code").Render(ctx, templ_7745c5c3_Buffer)
+					if templ_7745c5c3_Err != nil {
+						return templ_7745c5c3_Err
+					}
+				}
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "<div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -374,7 +397,7 @@ func RegisterContent(errorMsg string) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<p class=\"mt-1 text-xs text-white/40 font-mono\">3-30 characters, letters, numbers, - and _ only</p></div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<p class=\"mt-1 text-xs text-white/40 font-sans\">3-30 characters, letters, numbers, - and _ only</p></div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -382,7 +405,7 @@ func RegisterContent(errorMsg string) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "<div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -390,7 +413,7 @@ func RegisterContent(errorMsg string) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<p class=\"mt-1 text-xs text-white/40 font-mono\">Minimum 8 characters</p></div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 22, "<p class=\"mt-1 text-xs text-white/40 font-sans\">Minimum 8 characters</p></div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -416,7 +439,7 @@ func RegisterContent(errorMsg string) templ.Component {
 						}()
 					}
 					ctx = templ.InitializeContext(ctx)
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "CREATE ACCOUNT")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "Create account")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -426,17 +449,25 @@ func RegisterContent(errorMsg string) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 22, "</form><div class=\"mt-4 text-center\"><p class=\"text-white/60 text-xs font-mono uppercase tracking-wider\">Already have an account? <a href=\"/login\" class=\"text-white hover:text-white/80 transition\">Sign in</a></p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "</form><div class=\"mt-4 text-center\"><p class=\"text-white/60 text-xs font-sans uppercase tracking-wider\">Already have an account? <a href=\"/login\" class=\"text-white hover:text-white/80 transition\">Log in</a></p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				if liveProduct {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "<p class=\"mt-3 text-xs font-mono uppercase tracking-wider\"><a href=\"/\" class=\"text-white/60 hover:text-white transition\">← Rewind Live home</a></p>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 25, "<p class=\"mt-3 text-xs font-sans uppercase tracking-wider\"><a href=\"/\" class=\"text-white/60 hover:text-white transition\">")
+					if templ_7745c5c3_Err != nil {
+						return templ_7745c5c3_Err
+					}
+					templ_7745c5c3_Err = components.Icon("arrow-left", "").Render(ctx, templ_7745c5c3_Buffer)
+					if templ_7745c5c3_Err != nil {
+						return templ_7745c5c3_Err
+					}
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 26, "Rewind Live home</a></p>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "</div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 27, "</div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -452,7 +483,7 @@ func RegisterContent(errorMsg string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 25, "</div></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 28, "</div></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -489,25 +520,25 @@ func liveAuthShield() templ.Component {
 			templ_7745c5c3_Var13 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 26, "<div aria-hidden=\"true\" style=\"position:absolute;left:-9999px;top:0;height:0;width:0;overflow:hidden\"><label>Website <input type=\"text\" name=\"website\" tabindex=\"-1\" autocomplete=\"off\" value=\"\"></label></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 29, "<div aria-hidden=\"true\" style=\"position:absolute;left:-9999px;top:0;height:0;width:0;overflow:hidden\"><label>Website <input type=\"text\" name=\"website\" tabindex=\"-1\" autocomplete=\"off\" value=\"\"></label></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		if key := plugin.AuthShieldSiteKey(); key != "" {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 27, "<div class=\"cf-turnstile my-2\" data-sitekey=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 30, "<div class=\"cf-turnstile my-2\" data-sitekey=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var14 string
 			templ_7745c5c3_Var14, templ_7745c5c3_Err = templ.ResolveAttributeValue(key)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `auth.templ`, Line: 154, Col: 21}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `auth.templ`, Line: 165, Col: 21}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var14)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 28, "\" data-theme=\"auto\" data-callback=\"tcTurnstileSolved\" data-expired-callback=\"tcTurnstileStale\" data-timeout-callback=\"tcTurnstileStale\" data-error-callback=\"tcTurnstileFailed\" data-retry=\"auto\" data-retry-interval=\"2000\" data-refresh-expired=\"auto\"></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 31, "\" data-theme=\"auto\" data-callback=\"tcTurnstileSolved\" data-expired-callback=\"tcTurnstileStale\" data-timeout-callback=\"tcTurnstileStale\" data-error-callback=\"tcTurnstileFailed\" data-retry=\"auto\" data-retry-interval=\"2000\" data-refresh-expired=\"auto\"></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -523,7 +554,7 @@ func liveAuthShield() templ.Component {
 					}()
 				}
 				ctx = templ.InitializeContext(ctx)
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 29, "<script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\" defer></script> <script>\n\t\t\t\t(function () {\n\t\t\t\t\tif (window.tcTurnstile) return;\n\t\t\t\t\tvar FIELD = \"cf-turnstile-response\";\n\t\t\t\t\tvar WAIT_MS = 20000;\n\t\t\t\t\tvar pending = new Map();\n\t\t\t\t\tvar abandoned = new WeakSet();\n\t\t\t\t\tvar poll = null;\n\t\t\t\t\tfunction tokenOf(form) {\n\t\t\t\t\t\tvar el = form && form.querySelector('[name=\"' + FIELD + '\"]');\n\t\t\t\t\t\treturn el && el.value ? el.value : \"\";\n\t\t\t\t\t}\n\t\t\t\t\tfunction note(form, msg) {\n\t\t\t\t\t\tvar w = form.querySelector(\".cf-turnstile\");\n\t\t\t\t\t\tif (!w || !w.parentNode) return;\n\t\t\t\t\t\tvar n = w.parentNode.querySelector(\"[data-tc-turnstile-note]\");\n\t\t\t\t\t\tif (!n) {\n\t\t\t\t\t\t\tn = document.createElement(\"p\");\n\t\t\t\t\t\t\tn.setAttribute(\"data-tc-turnstile-note\", \"\");\n\t\t\t\t\t\t\tn.setAttribute(\"role\", \"status\");\n\t\t\t\t\t\t\tn.className = \"text-xs text-white/60 mt-1\";\n\t\t\t\t\t\t\tw.parentNode.insertBefore(n, w.nextSibling);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tn.textContent = msg || \"\";\n\t\t\t\t\t\tn.hidden = !msg;\n\t\t\t\t\t}\n\t\t\t\t\tfunction tick() {\n\t\t\t\t\t\tvar now = Date.now();\n\t\t\t\t\t\tpending.forEach(function (started, form) {\n\t\t\t\t\t\t\tif (tokenOf(form)) {\n\t\t\t\t\t\t\t\tpending.delete(form);\n\t\t\t\t\t\t\t\tnote(form, \"\");\n\t\t\t\t\t\t\t\tform.requestSubmit();\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (now - started > WAIT_MS) {\n\t\t\t\t\t\t\t\tpending.delete(form);\n\t\t\t\t\t\t\t\tabandoned.add(form);\n\t\t\t\t\t\t\t\tnote(form, \"The captcha did not load. Check your connection or any content blocker, then submit again.\");\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t});\n\t\t\t\t\t\tif (!pending.size && poll) {\n\t\t\t\t\t\t\tclearInterval(poll);\n\t\t\t\t\t\t\tpoll = null;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tfunction hold(form) {\n\t\t\t\t\t\tif (!pending.has(form)) pending.set(form, Date.now());\n\t\t\t\t\t\tnote(form, \"Checking that you are human...\");\n\t\t\t\t\t\tif (!poll) poll = setInterval(tick, 200);\n\t\t\t\t\t}\n\t\t\t\t\tdocument.addEventListener(\"submit\", function (e) {\n\t\t\t\t\t\tvar form = e.target;\n\t\t\t\t\t\tif (!(form instanceof HTMLFormElement) || !form.querySelector(\".cf-turnstile\")) return;\n\t\t\t\t\t\tif (tokenOf(form) || abandoned.has(form)) return;\n\t\t\t\t\t\te.preventDefault();\n\t\t\t\t\t\te.stopPropagation();\n\t\t\t\t\t\thold(form);\n\t\t\t\t\t}, true);\n\t\t\t\t\twindow.tcTurnstile = {\n\t\t\t\t\t\tsolved: function () { setTimeout(tick, 0); },\n\t\t\t\t\t\tstale: function () {},\n\t\t\t\t\t\tfailed: function () {}\n\t\t\t\t\t};\n\t\t\t\t\twindow.tcTurnstileSolved = function () { window.tcTurnstile.solved(); };\n\t\t\t\t\twindow.tcTurnstileStale = function () { window.tcTurnstile.stale(); };\n\t\t\t\t\twindow.tcTurnstileFailed = function () { window.tcTurnstile.failed(); };\n\t\t\t\t})();\n\t\t\t</script>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 32, "<script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\" defer></script> <script>\n\t\t\t\t(function () {\n\t\t\t\t\tif (window.tcTurnstile) return;\n\t\t\t\t\tvar FIELD = \"cf-turnstile-response\";\n\t\t\t\t\tvar WAIT_MS = 20000;\n\t\t\t\t\tvar pending = new Map();\n\t\t\t\t\tvar abandoned = new WeakSet();\n\t\t\t\t\tvar poll = null;\n\t\t\t\t\tfunction tokenOf(form) {\n\t\t\t\t\t\tvar el = form && form.querySelector('[name=\"' + FIELD + '\"]');\n\t\t\t\t\t\treturn el && el.value ? el.value : \"\";\n\t\t\t\t\t}\n\t\t\t\t\tfunction note(form, msg) {\n\t\t\t\t\t\tvar w = form.querySelector(\".cf-turnstile\");\n\t\t\t\t\t\tif (!w || !w.parentNode) return;\n\t\t\t\t\t\tvar n = w.parentNode.querySelector(\"[data-tc-turnstile-note]\");\n\t\t\t\t\t\tif (!n) {\n\t\t\t\t\t\t\tn = document.createElement(\"p\");\n\t\t\t\t\t\t\tn.setAttribute(\"data-tc-turnstile-note\", \"\");\n\t\t\t\t\t\t\tn.setAttribute(\"role\", \"status\");\n\t\t\t\t\t\t\tn.className = \"text-xs text-white/60 mt-1\";\n\t\t\t\t\t\t\tw.parentNode.insertBefore(n, w.nextSibling);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tn.textContent = msg || \"\";\n\t\t\t\t\t\tn.hidden = !msg;\n\t\t\t\t\t}\n\t\t\t\t\tfunction tick() {\n\t\t\t\t\t\tvar now = Date.now();\n\t\t\t\t\t\tpending.forEach(function (started, form) {\n\t\t\t\t\t\t\tif (tokenOf(form)) {\n\t\t\t\t\t\t\t\tpending.delete(form);\n\t\t\t\t\t\t\t\tnote(form, \"\");\n\t\t\t\t\t\t\t\tform.requestSubmit();\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (now - started > WAIT_MS) {\n\t\t\t\t\t\t\t\tpending.delete(form);\n\t\t\t\t\t\t\t\tabandoned.add(form);\n\t\t\t\t\t\t\t\tnote(form, \"The captcha did not load. Check your connection or any content blocker, then submit again.\");\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t});\n\t\t\t\t\t\tif (!pending.size && poll) {\n\t\t\t\t\t\t\tclearInterval(poll);\n\t\t\t\t\t\t\tpoll = null;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tfunction hold(form) {\n\t\t\t\t\t\tif (!pending.has(form)) pending.set(form, Date.now());\n\t\t\t\t\t\tnote(form, \"Checking that you are human...\");\n\t\t\t\t\t\tif (!poll) poll = setInterval(tick, 200);\n\t\t\t\t\t}\n\t\t\t\t\tdocument.addEventListener(\"submit\", function (e) {\n\t\t\t\t\t\tvar form = e.target;\n\t\t\t\t\t\tif (!(form instanceof HTMLFormElement) || !form.querySelector(\".cf-turnstile\")) return;\n\t\t\t\t\t\tif (tokenOf(form) || abandoned.has(form)) return;\n\t\t\t\t\t\te.preventDefault();\n\t\t\t\t\t\te.stopPropagation();\n\t\t\t\t\t\thold(form);\n\t\t\t\t\t}, true);\n\t\t\t\t\twindow.tcTurnstile = {\n\t\t\t\t\t\tsolved: function () { setTimeout(tick, 0); },\n\t\t\t\t\t\tstale: function () {},\n\t\t\t\t\t\tfailed: function () {}\n\t\t\t\t\t};\n\t\t\t\t\twindow.tcTurnstileSolved = function () { window.tcTurnstile.solved(); };\n\t\t\t\t\twindow.tcTurnstileStale = function () { window.tcTurnstile.stale(); };\n\t\t\t\t\twindow.tcTurnstileFailed = function () { window.tcTurnstile.failed(); };\n\t\t\t\t})();\n\t\t\t</script>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

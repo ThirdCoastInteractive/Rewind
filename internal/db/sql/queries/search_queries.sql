@@ -6,20 +6,22 @@ WITH q AS (
 video_hits AS (
   SELECT v.id AS video_id, ts_rank_cd(v.search, q.tsq) AS rank
   FROM videos v, q
-  WHERE v.search @@ q.tsq
+  WHERE v.deleted_at IS NULL AND v.search @@ q.tsq
 ),
 comment_hits AS (
   SELECT vc.video_id AS video_id, max(ts_rank_cd(vc.search, q.tsq)) AS rank
-  FROM video_comments vc, q
+  FROM video_comments vc
   JOIN videos v ON v.id = vc.video_id
-  WHERE vc.search @@ q.tsq
+  CROSS JOIN q
+  WHERE v.deleted_at IS NULL AND vc.search @@ q.tsq
   GROUP BY vc.video_id
 ),
 transcript_hits AS (
   SELECT vt.video_id AS video_id, max(ts_rank_cd(vt.search, q.tsq)) AS rank
-  FROM video_transcripts vt, q
+  FROM video_transcripts vt
   JOIN videos v ON v.id = vt.video_id
-  WHERE vt.search @@ q.tsq
+  CROSS JOIN q
+  WHERE v.deleted_at IS NULL AND vt.search @@ q.tsq
   GROUP BY vt.video_id
 ),
 hits AS (
@@ -37,6 +39,7 @@ ranked AS (
 SELECT v.*
 FROM ranked r
 JOIN videos v ON v.id = r.video_id
+WHERE v.deleted_at IS NULL
 ORDER BY r.rank DESC, v.created_at DESC
 LIMIT sqlc.arg(page_limit)
 OFFSET sqlc.arg(page_offset);

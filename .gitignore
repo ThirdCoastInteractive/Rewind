@@ -1,4 +1,8 @@
 .env
+.env.rewind-*
+/docker-compose.override.yml
+*.rwb
+rewind.key
 node_modules/
 .worktrees/
 .npmrc
@@ -12,10 +16,10 @@ pkg/ffmpeg/testdata/*
 # Python test caches
 **/__pycache__/
 **/*.pyc
+**/.pytest_cache/
 
 .github/docs
 .github/copilot-instructions.md
-docker-compose.yml
 
 # AI testing
 .playwright-mcp/
@@ -23,3 +27,15 @@ docker-compose.yml
 # Playwright E2E test artifacts
 test-results/
 playwright-report/
+
+# Local tool caches and logs. Do not commit these.
+debug.log
+*.log
+.pnpm-store/
+.codex-go-cache/
+.codex-test-cache/
+.codex-tmp/
+.cache/
+
+# Live-archive tour shots. The public README uses the isolated fixture captures.
+screenshots/tour/

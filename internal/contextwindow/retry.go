@@ -34,10 +34,17 @@ func EnqueueRetry(ctx context.Context, q *db.Queries, videoID pgtype.UUID, instr
 	})
 }
 
-// GenerationVersion retains the fresh cache identity of an explicit retry.
+// GenerationVersion retains the fresh cache identity of an explicit retry
+// and of an open-download prefix pass. Anything else is the full-file prompt.
 func GenerationVersion(version string) string {
-	if strings.HasPrefix(version, PromptVersion+":retry:") {
+	if strings.HasPrefix(version, PromptVersion+":retry:") || prefixPrompt(version) {
 		return version
 	}
 	return PromptVersion
+}
+
+// FreshPromptVersion is a new context-window identity. The worker keeps the
+// :retry: suffix, so the job does not attach to a succeeded set.
+func FreshPromptVersion() string {
+	return PromptVersion + ":retry:" + uuid.NewString()
 }

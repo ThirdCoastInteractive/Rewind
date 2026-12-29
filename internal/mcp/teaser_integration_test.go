@@ -42,7 +42,7 @@ func TestCreateTeaserRetryOwnershipAndSourceBounds(t *testing.T) {
 	}
 	auth := withToken(ctx, &db.APIToken{UserID: owner, Scopes: []string{"mcp:read", "mcp:write"}})
 	makeArgs := func(key string) *createTeaserArgs {
-		return &createTeaserArgs{Title: "Fixture teaser", OperationKey: key, Segments: []teaserRange{{VideoID: video.String(), Start: 10, End: 20}}}
+		return &createTeaserArgs{Title: "Fixture teaser", OperationKey: key, Layout: &stitch.TeaserLayout{Mode: stitch.TeaserLayoutSingleSpeaker, Crops: []stitch.TeaserCrop{{Width: 1, Height: 1}}}, Segments: []teaserRange{{VideoID: video.String(), Start: 10, End: 20}}}
 	}
 	first, _, err := createTeaser(dbc)(auth, nil, makeArgs("retry-key"))
 	if err != nil {
@@ -91,6 +91,7 @@ func TestCreateTeaserRetryOwnershipAndSourceBounds(t *testing.T) {
 		t.Fatalf("retry regressed later layout revision: %+v", retryDoc)
 	}
 	selectedLayout := makeArgs("selected-layout")
+	selectedLayout.Segments[0].Start, selectedLayout.Segments[0].End = 21, 29
 	selectedLayout.Layout = &stitch.TeaserLayout{Mode: stitch.TeaserLayoutSingleSpeaker, Crops: []stitch.TeaserCrop{{X: 0, Y: 0, Width: 1, Height: 1}}}
 	selected, _, err := createTeaser(dbc)(auth, nil, selectedLayout)
 	if err != nil {
@@ -131,7 +132,7 @@ func TestCreateTeaserRetryOwnershipAndSourceBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Projects are owner-only: another user's read is a missing project.
+	// The editing store is owner-scoped. Shared readers use ReadShared.
 	if _, err := stitch.NewStore(dbc).Get(foreign, other, projectID); !errors.Is(err, stitch.ErrNotFound) {
 		t.Fatalf("foreign project read error=%v, want ErrNotFound", err)
 	}
@@ -146,15 +147,22 @@ func TestCreateTeaserRetryOwnershipAndSourceBounds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, _, e := createTeaser(dbc)(auth, nil, makeArgs("concurrent-key"))
+			args := makeArgs("concurrent-key")
+			args.Segments[0].Start, args.Segments[0].End = 30, 35
+			r, _, e := createTeaser(dbc)(auth, nil, args)
 			if e != nil {
 				errs <- e
 				return
 			}
 			var out struct {
 				ProjectID string `json:"project_id"`
+				State     string `json:"state"`
 			}
 			decodeTeaserResult(t, r, &out)
+			if out.ProjectID == "" || out.ProjectID == firstOut.ProjectID || out.State != "" {
+				errs <- fmt.Errorf("distinct concurrent cut was not created: %+v", out)
+				return
+			}
 			results <- out.ProjectID
 		}()
 	}

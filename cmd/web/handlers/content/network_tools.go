@@ -164,98 +164,9 @@ func HandleNetworkGroup(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
 			return err
 		}
-		notice := func(message string) error {
-			return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(templates.NetworkIdentityStatus(message))
-		}
-		var in struct {
-			CreatorID  string   `json:"creator_id"`
-			Name       string   `json:"name"`
-			Handles    string   `json:"handles"`
-			ChannelIDs []string `json:"channel_ids"`
-		}
-		if err := c.Bind(&in); err != nil {
-			return notice("Invalid grouping request")
-		}
-		if len(in.ChannelIDs) > 100 || len(in.Handles) > 2000 {
-			return notice("Group up to 100 accounts at a time")
-		}
-		ctx := c.Request().Context()
-		q, tx, err := dbc.NewWithTX(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		// Serialize manual identity changes, including case-insensitive X lookups.
-		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(730215)"); err != nil {
-			return err
-		}
-		var creator pgtype.UUID
-		if in.CreatorID != "" {
-			if err = creator.Scan(in.CreatorID); err != nil {
-				return notice("Choose a valid creator")
-			}
-			if _, err = q.GetCreator(ctx, creator); err != nil {
-				return notice("Creator not found")
-			}
-		} else {
-			name := strings.TrimSpace(in.Name)
-			if name == "" || len(name) > 200 {
-				return notice("Enter a creator name")
-			}
-			existing, lookupErr := q.GetCreatorByNameCI(ctx, name)
-			if lookupErr == nil {
-				creator = existing.ID
-			} else if errors.Is(lookupErr, pgx.ErrNoRows) {
-				created, createErr := q.CreateCreator(ctx, &db.CreateCreatorParams{Name: name})
-				if createErr != nil {
-					return createErr
-				}
-				creator = created.ID
-			} else {
-				return lookupErr
-			}
-		}
-		ids := map[pgtype.UUID]bool{}
-		for _, raw := range in.ChannelIDs {
-			var id pgtype.UUID
-			if err = id.Scan(raw); err != nil || !id.Valid {
-				return notice("Invalid channel")
-			}
-			ids[id] = true
-		}
-		for _, raw := range strings.FieldsFunc(in.Handles, func(r rune) bool { return r == ',' || r == '\n' }) {
-			handle, e := networkXHandle(raw)
-			if e != nil {
-				return notice(e.Error())
-			}
-			ch, lookupErr := q.GetNetworkXChannel(ctx, handle)
-			if errors.Is(lookupErr, pgx.ErrNoRows) {
-				ch, lookupErr = q.UpsertChannel(ctx, &db.UpsertChannelParams{Platform: "twitter", IdentityKey: handle, Uploader: "@" + handle, CanonicalURL: "https://x.com/" + handle})
-			}
-			if lookupErr != nil {
-				return lookupErr
-			}
-			ids[ch.ID] = true
-		}
-		if len(ids) == 0 {
-			return notice("Select an account or enter an X handle")
-		}
-		for id := range ids {
-			ch, e := q.GetChannel(ctx, id)
-			if e != nil {
-				return notice("Channel no longer exists")
-			}
-			if ch.CreatorID.Valid && ch.CreatorID != creator {
-				return notice("An account already belongs to another creator. Ungroup it first to change that assignment.")
-			}
-			if err = q.SetChannelCreator(ctx, &db.SetChannelCreatorParams{ID: id, CreatorID: creator}); err != nil {
-				return err
-			}
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return err
-		}
-		return patchNetworkIdentity(c, dbc, "Grouping saved. Select the creator to inspect all accounts.")
+		return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(
+			templates.NetworkIdentityStatus("Review channel matches in Creators: /creators"),
+		)
 	}
 }
 
@@ -264,24 +175,9 @@ func HandleNetworkUnlink(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
 			return err
 		}
-		var in struct {
-			ChannelID string `json:"channel_id"`
-			CreatorID string `json:"creator_id"`
-		}
-		if err := c.Bind(&in); err != nil {
-			return err
-		}
-		var id, creator pgtype.UUID
-		if err := id.Scan(in.ChannelID); err != nil {
-			return echo.NewHTTPError(400)
-		}
-		if err := creator.Scan(in.CreatorID); err != nil {
-			return echo.NewHTTPError(400)
-		}
-		if err := dbc.Queries(c.Request().Context()).UnlinkChannelFromCreator(c.Request().Context(), &db.UnlinkChannelFromCreatorParams{ID: id, CreatorID: creator}); err != nil {
-			return err
-		}
-		return patchNetworkIdentity(c, dbc, "Account ungrouped. Its archive and evidence are unchanged.")
+		return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(
+			templates.NetworkIdentityStatus("Manage channel membership in Creators: /creators"),
+		)
 	}
 }
 
@@ -372,8 +268,14 @@ func patchNetworkIdentity(c echo.Context, dbc *db.DatabaseConnection, message st
 			channels = scopedChannels
 		}
 	}
-	wikiPages, wikiLinks := loadNetworkWiki(ctx, q)
-	commenters, commenterEdges := loadNetworkCommenters(ctx, dbc, pgtype.UUID{})
+	wikiPages, wikiLinks, err := loadNetworkWiki(ctx, q)
+	if err != nil {
+		return err
+	}
+	commenters, commenterEdges, err := loadNetworkCommenters(ctx, dbc, pgtype.UUID{})
+	if err != nil {
+		return err
+	}
 	sse := datastar.NewSSE(c.Response(), c.Request())
 	if err = sse.PatchElementTempl(templates.NetworkData(edges, channels, wikiPages, wikiLinks, commenters, commenterEdges), datastar.WithModeReplace()); err != nil {
 		return err

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 )
 
@@ -50,53 +51,131 @@ func Network(edges []*db.ListChannelEdgesRow, bundles []*db.ListCreatorBundlesRo
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"flex-1 min-h-0 flex flex-col\" data-network-workspace data-signals=\"{networkNode: '', networkContextQuery: ''}\"><header class=\"p-3 border-b border-white/20 space-y-2\"><div class=\"flex flex-wrap gap-3 items-center\"><h1 class=\"font-bold\">Network</h1><p class=\"text-xs text-white/60\">Explore creators, inspect evidence, and find something to watch.</p></div><div class=\"flex flex-wrap gap-2 items-center\"><label class=\"text-xs\">Creator group <select id=\"network-bundle\" class=\"bg-black border border-white/30 p-2\"><option value=\"\">All groups</option> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"flex-1 min-h-0 flex flex-col\" id=\"network-workspace\" data-network-workspace data-network-deferred=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var3 string
+			templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.ResolveAttributeValue(len(edges) == 0 && len(channels) == 0 && len(wikiPages) == 0 && len(commenters) == 0)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 15, Col: 198}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var3)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\" data-signals=\"{networkNode: '', networkContextQuery: '', networkURL: '', networkLoading: false, networkFailed: false, networkCommenterURL: '', networkCommenterLoading: false, networkCommenterFailed: false}\" data-on:network-refresh=\"@get($networkURL, {retry: 'never', filterSignals: {include: /^$/}})\" data-init=\"el.dataset.networkDatastarReady='true'; window.RewindNetwork?.startDeferred()\"><div id=\"network-commenter-loader\" class=\"hidden\" data-on:network-commenter-refresh=\"@get($networkCommenterURL, {retry: 'never', filterSignals: {include: /^$/}})\"></div><header class=\"network-toolbar\"><div><h1 class=\"font-bold text-lg\">Network</h1><p class=\"text-xs text-muted\">Find a creator or channel. Select a connection to see the source that links them.</p></div><div class=\"network-controls\"><label class=\"rw-field network-search\"><span>Find a creator or channel</span>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.SearchField("network-filter", "Find a creator or channel", "Name, channel, or handle", "", nil).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</label> <label class=\"rw-field\"><span>View</span> <select id=\"network-mode\"><option value=\"graph\">Graph</option><option value=\"list\">List</option></select></label> <details class=\"network-filter-menu\"><summary>Filters</summary><div class=\"network-filter-panel\"><label class=\"text-xs\">Creator group <select id=\"network-bundle\" class=\"bg-black border border-white/30 p-2\"><option value=\"\">All groups</option> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			for _, b := range bundles {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "<option value=\"")
-				if templ_7745c5c3_Err != nil {
-					return templ_7745c5c3_Err
-				}
-				var templ_7745c5c3_Var3 string
-				templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.ResolveAttributeValue(b.ID.String())
-				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 23, Col: 37}
-				}
-				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var3)
-				if templ_7745c5c3_Err != nil {
-					return templ_7745c5c3_Err
-				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\"")
-				if templ_7745c5c3_Err != nil {
-					return templ_7745c5c3_Err
-				}
-				if bundleID == b.ID.String() {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, " selected")
-					if templ_7745c5c3_Err != nil {
-						return templ_7745c5c3_Err
-					}
-				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, ">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<option value=\"")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var4 string
-				templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.JoinStringErrs(b.Name)
+				templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.ResolveAttributeValue(b.ID.String())
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 23, Col: 86}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 39, Col: 39}
 				}
-				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var4))
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var4)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "</option>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "\"")
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				if bundleID == b.ID.String() {
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, " selected")
+					if templ_7745c5c3_Err != nil {
+						return templ_7745c5c3_Err
+					}
+				}
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, ">")
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				var templ_7745c5c3_Var5 string
+				templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.JoinStringErrs(b.Name)
+				if templ_7745c5c3_Err != nil {
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 39, Col: 88}
+				}
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var5))
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "</option>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "</select></label> <label class=\"text-xs\">Find <input id=\"network-filter\" type=\"search\" placeholder=\"Creator, channel, handle, or vault\" class=\"bg-black border border-white/30 p-2\"></label> <label class=\"text-xs\"><input id=\"network-group\" type=\"checkbox\" checked> Group by creator</label> <label class=\"text-xs\">Show <select id=\"network-mode\" class=\"bg-black border border-white/30 p-2\"><option value=\"graph\">Graph</option><option value=\"list\">Connections list</option></select></label> <label class=\"text-xs\">Order <select id=\"network-sort\" class=\"bg-black border border-white/30 p-2\"><option value=\"weight\">Most evidence</option><option value=\"name\">Name</option></select></label> <button id=\"network-reset\" class=\"ghost-btn-sm\">Show all / fit</button> <button id=\"network-expand\" class=\"ghost-btn-sm\">Expand one step</button></div><div class=\"flex flex-wrap gap-3 text-xs\"><label><input type=\"checkbox\" data-network-kind=\"outlink\" checked> Links</label> <label><input type=\"checkbox\" data-network-kind=\"mention\" checked> Mentions</label> <label><input type=\"checkbox\" data-network-kind=\"commented\" checked> Comments</label> <label><input type=\"checkbox\" data-network-kind=\"wiki\" checked> Vault</label> <label><input id=\"network-commenters\" type=\"checkbox\" data-network-commenters> Commenters</label> <label><input id=\"network-hanging\" type=\"checkbox\"> Unarchived URLs</label> <span id=\"network-count\" role=\"status\"></span> <span class=\"text-white/50\">Select a creator to focus. Select a connection to read its evidence. Vault edges are encyclopedia wikilinks, not harvested observations.</span></div></header><div class=\"flex-1 min-h-0 flex flex-col lg:flex-row\"><div class=\"relative flex-1 min-h-0\" style=\"min-height:320px\"><div id=\"network-graph\" class=\"absolute inset-0\"></div><div id=\"network-list\" class=\"absolute inset-0 overflow-auto p-3 hidden\"></div></div><aside id=\"network-inspector-panel\" class=\"hidden fixed inset-x-0 bottom-0 h-[80dvh] z-40 bg-black lg:static lg:h-auto lg:w-96 w-full border-l border-t border-white/20 flex flex-col min-h-0\" style=\"max-height:80dvh\"><div class=\"p-2 flex justify-between\"><h2 class=\"font-bold text-sm\">Connections & evidence</h2><button id=\"network-inspector-close\" aria-label=\"Close details\">Close</button></div><div id=\"network-inspector\" class=\"p-3 overflow-auto\"></div></aside></div><button class=\"hidden\" data-network-inspect data-on:click=\"@get('/api/network/inspect?node=' + encodeURIComponent($networkNode))\"></button>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</select></label> <label class=\"text-xs\"><input id=\"network-group\" type=\"checkbox\" checked> Group by creator</label> <label class=\"text-xs\">Order <select id=\"network-sort\" class=\"bg-black border border-white/30 p-2\"><option value=\"weight\">Most evidence</option><option value=\"name\">Name</option></select></label> <label><input type=\"checkbox\" data-network-kind=\"outlink\" checked> Links</label> <label><input type=\"checkbox\" data-network-kind=\"mention\" checked> Mentions</label> <label><input type=\"checkbox\" data-network-kind=\"commented\" checked> Comments</label> <label><input type=\"checkbox\" data-network-kind=\"wiki\" checked> Wiki links</label> <label><input id=\"network-commenters\" type=\"checkbox\" data-network-commenters> Commenters</label> <span data-show=\"$networkCommenterLoading\" style=\"display:none\" role=\"status\">Loading commenter links…</span> <span data-show=\"$networkCommenterFailed\" style=\"display:none\" role=\"alert\">Could not load commenter links. <button type=\"button\" class=\"ghost-btn-sm\" data-on:click=\"window.RewindNetwork.loadCommenters()\">Retry</button></span> <label><input id=\"network-hanging\" type=\"checkbox\"> Unarchived URLs</label><p class=\"text-muted\">Wiki links come from the wiki. Links, mentions, and comments come from archived sources.</p></div></details> <button type=\"button\" id=\"network-reset\" class=\"ghost-btn-sm\">Clear focus</button> <button type=\"button\" id=\"network-expand\" class=\"ghost-btn-sm\" hidden>Expand connections</button></div><div class=\"flex flex-wrap items-center gap-2 text-xs text-muted\"><span id=\"network-count\" role=\"status\"></span> <span data-show=\"$networkLoading\" style=\"display:none\" role=\"status\">Loading connections…</span> <span data-show=\"$networkFailed\" style=\"display:none\" role=\"alert\">Could not load connections.")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Var6 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+				templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+				if !templ_7745c5c3_IsBuffer {
+					defer func() {
+						templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+						if templ_7745c5c3_Err == nil {
+							templ_7745c5c3_Err = templ_7745c5c3_BufErr
+						}
+					}()
+				}
+				ctx = templ.InitializeContext(ctx)
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "Retry")
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				return nil
+			})
+			templ_7745c5c3_Err = components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-on:click": "window.RewindNetwork.retry()"}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var6), templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "</span></div></header><div class=\"flex-1 min-h-0 flex flex-col lg:flex-row\"><div class=\"relative flex-1 min-h-0\" style=\"min-height:320px\"><div id=\"network-graph\" class=\"absolute inset-0\"></div><div id=\"network-list\" class=\"absolute inset-0 overflow-auto p-3 hidden\"></div></div><aside id=\"network-inspector-panel\" class=\"hidden fixed inset-x-0 bottom-0 h-[80dvh] z-40 bg-black lg:static lg:h-auto lg:w-96 w-full border-l border-t border-white/20 flex flex-col min-h-0\" style=\"max-height:80dvh\"><div class=\"p-2 flex justify-between\"><h2 class=\"font-bold text-sm\">Connections & evidence</h2>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Var7 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+				templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+				if !templ_7745c5c3_IsBuffer {
+					defer func() {
+						templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+						if templ_7745c5c3_Err == nil {
+							templ_7745c5c3_Err = templ_7745c5c3_BufErr
+						}
+					}()
+				}
+				ctx = templ.InitializeContext(ctx)
+				var templ_7745c5c3_Var8 string
+				templ_7745c5c3_Var8, templ_7745c5c3_Err = templ.JoinStringErrs("Close")
+				if templ_7745c5c3_Err != nil {
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 78, Col: 10}
+				}
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var8))
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				return nil
+			})
+			templ_7745c5c3_Err = components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"id": "network-inspector-close", "aria-label": "Close details"}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var7), templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "</div><div id=\"network-inspector\" class=\"p-3 overflow-auto\"></div></aside></div><button class=\"hidden\" data-network-inspect data-on:click=\"@get('/api/network/inspect?node=' + encodeURIComponent($networkNode))\"></button>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -104,20 +183,24 @@ func Network(edges []*db.ListChannelEdgesRow, bundles []*db.ListCreatorBundlesRo
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "<script src=\"")
+			templ_7745c5c3_Err = NetworkCommenterData(nil, nil).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var5 string
-			templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.ResolveAttributeValue(versionedAsset(ctx, "/static/dist/network-page.js"))
-			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 57, Col: 68}
-			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var5)
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "<script src=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "\"></script></div>")
+			var templ_7745c5c3_Var9 string
+			templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.ResolveAttributeValue(versionedAsset(ctx, "/static/dist/network-page.js"))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 87, Col: 68}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var9)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "\"></script></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -129,6 +212,64 @@ func Network(edges []*db.ListChannelEdgesRow, bundles []*db.ListCreatorBundlesRo
 		}
 		return nil
 	})
+}
+
+func NetworkCommenterData(commenters []NetworkCommenter, commenterEdges []NetworkCommenterEdge) templ.Component {
+	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
+			return templ_7745c5c3_CtxErr
+		}
+		templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+		if !templ_7745c5c3_IsBuffer {
+			defer func() {
+				templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err == nil {
+					templ_7745c5c3_Err = templ_7745c5c3_BufErr
+				}
+			}()
+		}
+		ctx = templ.InitializeContext(ctx)
+		templ_7745c5c3_Var10 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var10 == nil {
+			templ_7745c5c3_Var10 = templ.NopComponent
+		}
+		ctx = templ.ClearChildren(ctx)
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<div id=\"network-commenter-graph-data\" class=\"hidden\" data-graph=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var11 string
+		templ_7745c5c3_Var11, templ_7745c5c3_Err = templ.ResolveAttributeValue(networkCommenterGraphJSON(commenters, commenterEdges))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 93, Col: 121}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var11)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "\"></div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		return nil
+	})
+}
+
+func networkCommenterGraphJSON(commenters []NetworkCommenter, edges []NetworkCommenterEdge) string {
+	graph := networkGraph{Nodes: []networkNode{}, Links: []networkLink{}}
+	channels := map[string]bool{}
+	for _, edge := range edges {
+		id := strings.TrimSpace(edge.FromChannelID)
+		if id == "" || channels[id] {
+			continue
+		}
+		channels[id] = true
+		graph.Nodes = append(graph.Nodes, networkNode{ID: id, Label: id, Search: id})
+	}
+	attachCommentersToGraph(&graph, commenters, edges)
+	b, _ := json.Marshal(graph)
+	return string(b)
 }
 
 func NetworkData(edges []*db.ListChannelEdgesRow, channels []*db.ListNetworkChannelsRow, wikiPages []*db.WikiPage, wikiLinks []*db.WikiLink, commenters []NetworkCommenter, commenterEdges []NetworkCommenterEdge) templ.Component {
@@ -147,25 +288,25 @@ func NetworkData(edges []*db.ListChannelEdgesRow, channels []*db.ListNetworkChan
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var6 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var6 == nil {
-			templ_7745c5c3_Var6 = templ.NopComponent
+		templ_7745c5c3_Var12 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var12 == nil {
+			templ_7745c5c3_Var12 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<div id=\"network-graph-data\" class=\"hidden\" data-graph=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<div id=\"network-graph-data\" class=\"hidden\" data-graph=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var7 string
-		templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.ResolveAttributeValue(networkFullGraphJSON(edges, channels, wikiPages, wikiLinks, commenters, commenterEdges))
+		var templ_7745c5c3_Var13 string
+		templ_7745c5c3_Var13, templ_7745c5c3_Err = templ.ResolveAttributeValue(networkFullGraphJSON(edges, channels, wikiPages, wikiLinks, commenters, commenterEdges))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 63, Col: 145}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 113, Col: 145}
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var7)
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var13)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "\"></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "\"></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -226,72 +367,72 @@ func networkChannelLink(uploader, platform string) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var8 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var8 == nil {
-			templ_7745c5c3_Var8 = templ.NopComponent
+		templ_7745c5c3_Var14 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var14 == nil {
+			templ_7745c5c3_Var14 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<div class=\"min-w-0\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "<div class=\"min-w-0\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		if uploader != "" {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "<a href=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<a href=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var9 templ.SafeURL
-			templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL(channelViewURL(uploader)))
+			var templ_7745c5c3_Var15 templ.SafeURL
+			templ_7745c5c3_Var15, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL(channelViewURL(uploader)))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 106, Col: 52}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 156, Col: 52}
 			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "\" class=\"text-white hover:underline truncate block\">")
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var15))
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var10 string
-			templ_7745c5c3_Var10, templ_7745c5c3_Err = templ.JoinStringErrs(uploader)
-			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 106, Col: 115}
-			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var10))
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "\" class=\"text-white hover:underline truncate block\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "</a> ")
+			var templ_7745c5c3_Var16 string
+			templ_7745c5c3_Var16, templ_7745c5c3_Err = templ.JoinStringErrs(uploader)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 156, Col: 115}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var16))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 22, "</a> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		} else {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "<span class=\"text-white/50\">unknown</span> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "<span class=\"text-white/50\">unknown</span> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
 		if platform != "" {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<div class=\"text-xs text-white/30\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "<div class=\"text-xs text-white/30\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var11 string
-			templ_7745c5c3_Var11, templ_7745c5c3_Err = templ.JoinStringErrs(platform)
+			var templ_7745c5c3_Var17 string
+			templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.JoinStringErrs(platform)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 111, Col: 48}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `network.templ`, Line: 161, Col: 48}
 			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var11))
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var17))
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "</div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 25, "</div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "</div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 26, "</div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -332,7 +473,7 @@ type networkLink struct {
 
 func networkGraphJSON(edges []*db.ListChannelEdgesRow) string {
 	nodes := map[string]networkNode{}
-	var links []networkLink
+	links := make([]networkLink, 0)
 	add := func(id, label, platform, creatorID, creatorName string, archived bool) {
 		if id == "" {
 			return

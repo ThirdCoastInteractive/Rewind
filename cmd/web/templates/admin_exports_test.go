@@ -13,7 +13,7 @@ func TestAdminExportsSplitsClipAndStitchQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	for _, want := range []string{"EXPORTS", "kind=clips", "kind=stitch", "Clips (0)", "Stitch (102)", "tab-btn-active"} {
+	for _, want := range []string{"Export queue", "kind=clips", "kind=stitch", "Clips (0)", "Projects (102)", "tab-btn-active"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing %q", want)
 		}

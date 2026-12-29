@@ -24,7 +24,7 @@ SELECT
     $8, $9, $10,
     v.transcript_version, $11, $12
 FROM videos v WHERE v.id = $1
-RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at
+RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason
 `
 
 type CreateContextWindowParams struct {
@@ -56,7 +56,7 @@ type CreateContextWindowParams struct {
 //	    $8, $9, $10,
 //	    v.transcript_version, $11, $12
 //	FROM videos v WHERE v.id = $1
-//	RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at
+//	RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason
 func (q *Queries) CreateContextWindow(ctx context.Context, arg *CreateContextWindowParams) (*ContextWindow, error) {
 	row := q.db.QueryRow(ctx, createContextWindow,
 		arg.VideoID,
@@ -106,6 +106,7 @@ func (q *Queries) CreateContextWindow(ctx context.Context, arg *CreateContextWin
 		&i.ParentID,
 		&i.Hook,
 		&i.TopicResolvedAt,
+		&i.BoundaryReason,
 	)
 	return &i, err
 }
@@ -123,8 +124,15 @@ func (q *Queries) DeleteContextWindow(ctx context.Context, id pgtype.UUID) error
 }
 
 const getContextWindow = `-- name: GetContextWindow :one
-SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM transcript_fingerprint(cw.video_id)
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale
 FROM context_windows cw JOIN videos v ON v.id = cw.video_id
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
 WHERE cw.id = $1
 `
 
@@ -161,13 +169,21 @@ type GetContextWindowRow struct {
 	ParentID              pgtype.UUID        `db:"parent_id" json:"ParentID"`
 	Hook                  string             `db:"hook" json:"Hook"`
 	TopicResolvedAt       pgtype.Timestamptz `db:"topic_resolved_at" json:"TopicResolvedAt"`
+	BoundaryReason        string             `db:"boundary_reason" json:"BoundaryReason"`
 	EvidenceStale         bool               `db:"evidence_stale" json:"EvidenceStale"`
 }
 
 // GetContextWindow
 //
-//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, (
+//	  CASE
+//	    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+//	    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM transcript_fingerprint(cw.video_id)
+//	    ELSE cw.transcript_version <> v.transcript_version
+//	  END
+//	)::boolean AS evidence_stale
 //	FROM context_windows cw JOIN videos v ON v.id = cw.video_id
+//	LEFT JOIN context_window_sets s ON s.id = cw.set_id
 //	WHERE cw.id = $1
 func (q *Queries) GetContextWindow(ctx context.Context, id pgtype.UUID) (*GetContextWindowRow, error) {
 	row := q.db.QueryRow(ctx, getContextWindow, id)
@@ -205,14 +221,48 @@ func (q *Queries) GetContextWindow(ctx context.Context, id pgtype.UUID) (*GetCon
 		&i.ParentID,
 		&i.Hook,
 		&i.TopicResolvedAt,
+		&i.BoundaryReason,
 		&i.EvidenceStale,
 	)
 	return &i, err
 }
 
 const listContextWindowsForVideo = `-- name: ListContextWindowsForVideo :many
-SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+WITH fingerprint AS MATERIALIZED (
+    SELECT transcript_fingerprint($1::uuid) AS transcript_hash
+    WHERE EXISTS (
+        SELECT 1 FROM context_windows candidate
+        WHERE candidate.video_id = $1
+          AND NOT candidate.stale
+          AND ($2::float8 IS NULL OR candidate.end_ts >= $2)
+          AND ($3::float8 IS NULL OR candidate.start_ts <= $3)
+    )
+)
+SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM f.transcript_hash
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale,
+       COALESCE(a.status, 'pending') AS clip_judgment_status,
+       COALESCE(a.provider, '') AS clip_judgment_provider,
+       COALESCE(a.rank, 0)::float8 AS clip_judgment_rank,
+       COALESCE(a.judgments, '{}'::jsonb) AS clip_judgment_judgments,
+       COALESCE(a.features, '{}'::jsonb) AS clip_judgment_features
 FROM context_windows cw JOIN videos v ON v.id = cw.video_id
+CROSS JOIN fingerprint f
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
+LEFT JOIN LATERAL (
+    SELECT ca.status, ca.provider, ca.rank, ca.judgments, ca.features
+    FROM context_window_analyses ca
+    WHERE ca.window_id = cw.id
+      AND ca.status = 'succeeded'
+      AND ca.start_ts = cw.start_ts AND ca.end_ts = cw.end_ts
+      AND ca.transcript_hash = CASE WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN s.transcript_hash ELSE f.transcript_hash END
+    ORDER BY ca.updated_at DESC
+    LIMIT 1
+) a ON TRUE
 WHERE cw.video_id = $1
   AND cw.stale = FALSE
   AND ($2::float8 IS NULL OR cw.end_ts >= $2)
@@ -259,13 +309,52 @@ type ListContextWindowsForVideoRow struct {
 	ParentID              pgtype.UUID        `db:"parent_id" json:"ParentID"`
 	Hook                  string             `db:"hook" json:"Hook"`
 	TopicResolvedAt       pgtype.Timestamptz `db:"topic_resolved_at" json:"TopicResolvedAt"`
+	BoundaryReason        string             `db:"boundary_reason" json:"BoundaryReason"`
 	EvidenceStale         bool               `db:"evidence_stale" json:"EvidenceStale"`
+	ClipJudgmentStatus    string             `db:"clip_judgment_status" json:"ClipJudgmentStatus"`
+	ClipJudgmentProvider  string             `db:"clip_judgment_provider" json:"ClipJudgmentProvider"`
+	ClipJudgmentRank      float64            `db:"clip_judgment_rank" json:"ClipJudgmentRank"`
+	ClipJudgmentJudgments []byte             `db:"clip_judgment_judgments" json:"ClipJudgmentJudgments"`
+	ClipJudgmentFeatures  []byte             `db:"clip_judgment_features" json:"ClipJudgmentFeatures"`
 }
 
 // ListContextWindowsForVideo
 //
-//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+//	WITH fingerprint AS MATERIALIZED (
+//	    SELECT transcript_fingerprint($1::uuid) AS transcript_hash
+//	    WHERE EXISTS (
+//	        SELECT 1 FROM context_windows candidate
+//	        WHERE candidate.video_id = $1
+//	          AND NOT candidate.stale
+//	          AND ($2::float8 IS NULL OR candidate.end_ts >= $2)
+//	          AND ($3::float8 IS NULL OR candidate.start_ts <= $3)
+//	    )
+//	)
+//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, (
+//	  CASE
+//	    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+//	    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM f.transcript_hash
+//	    ELSE cw.transcript_version <> v.transcript_version
+//	  END
+//	)::boolean AS evidence_stale,
+//	       COALESCE(a.status, 'pending') AS clip_judgment_status,
+//	       COALESCE(a.provider, '') AS clip_judgment_provider,
+//	       COALESCE(a.rank, 0)::float8 AS clip_judgment_rank,
+//	       COALESCE(a.judgments, '{}'::jsonb) AS clip_judgment_judgments,
+//	       COALESCE(a.features, '{}'::jsonb) AS clip_judgment_features
 //	FROM context_windows cw JOIN videos v ON v.id = cw.video_id
+//	CROSS JOIN fingerprint f
+//	LEFT JOIN context_window_sets s ON s.id = cw.set_id
+//	LEFT JOIN LATERAL (
+//	    SELECT ca.status, ca.provider, ca.rank, ca.judgments, ca.features
+//	    FROM context_window_analyses ca
+//	    WHERE ca.window_id = cw.id
+//	      AND ca.status = 'succeeded'
+//	      AND ca.start_ts = cw.start_ts AND ca.end_ts = cw.end_ts
+//	      AND ca.transcript_hash = CASE WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN s.transcript_hash ELSE f.transcript_hash END
+//	    ORDER BY ca.updated_at DESC
+//	    LIMIT 1
+//	) a ON TRUE
 //	WHERE cw.video_id = $1
 //	  AND cw.stale = FALSE
 //	  AND ($2::float8 IS NULL OR cw.end_ts >= $2)
@@ -313,7 +402,13 @@ func (q *Queries) ListContextWindowsForVideo(ctx context.Context, arg *ListConte
 			&i.ParentID,
 			&i.Hook,
 			&i.TopicResolvedAt,
+			&i.BoundaryReason,
 			&i.EvidenceStale,
+			&i.ClipJudgmentStatus,
+			&i.ClipJudgmentProvider,
+			&i.ClipJudgmentRank,
+			&i.ClipJudgmentJudgments,
+			&i.ClipJudgmentFeatures,
 		); err != nil {
 			return nil, err
 		}
@@ -326,8 +421,42 @@ func (q *Queries) ListContextWindowsForVideo(ctx context.Context, arg *ListConte
 }
 
 const listContextWindowsForVideos = `-- name: ListContextWindowsForVideos :many
-SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+WITH requested_videos AS MATERIALIZED (
+    SELECT DISTINCT video_id
+    FROM unnest($1::uuid[]) AS requested(video_id)
+), fingerprints AS MATERIALIZED (
+    SELECT rv.video_id, transcript_fingerprint(rv.video_id) AS transcript_hash
+    FROM requested_videos rv
+    WHERE EXISTS (
+        SELECT 1 FROM context_windows candidate
+        WHERE candidate.video_id = rv.video_id AND NOT candidate.stale
+    )
+)
+SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM f.transcript_hash
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale,
+       COALESCE(a.status, 'pending') AS clip_judgment_status,
+       COALESCE(a.provider, '') AS clip_judgment_provider,
+       COALESCE(a.rank, 0)::float8 AS clip_judgment_rank,
+       COALESCE(a.judgments, '{}'::jsonb) AS clip_judgment_judgments,
+       COALESCE(a.features, '{}'::jsonb) AS clip_judgment_features
 FROM context_windows cw JOIN videos v ON v.id=cw.video_id
+LEFT JOIN fingerprints f ON f.video_id = cw.video_id
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
+LEFT JOIN LATERAL (
+    SELECT ca.status, ca.provider, ca.rank, ca.judgments, ca.features
+    FROM context_window_analyses ca
+    WHERE ca.window_id = cw.id
+      AND ca.status = 'succeeded'
+      AND ca.start_ts = cw.start_ts AND ca.end_ts = cw.end_ts
+      AND ca.transcript_hash = CASE WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN s.transcript_hash ELSE f.transcript_hash END
+    ORDER BY ca.updated_at DESC
+    LIMIT 1
+) a ON TRUE
 WHERE cw.video_id=ANY($1::uuid[]) AND NOT cw.stale
 ORDER BY cw.video_id,cw.start_ts
 `
@@ -365,13 +494,53 @@ type ListContextWindowsForVideosRow struct {
 	ParentID              pgtype.UUID        `db:"parent_id" json:"ParentID"`
 	Hook                  string             `db:"hook" json:"Hook"`
 	TopicResolvedAt       pgtype.Timestamptz `db:"topic_resolved_at" json:"TopicResolvedAt"`
+	BoundaryReason        string             `db:"boundary_reason" json:"BoundaryReason"`
 	EvidenceStale         bool               `db:"evidence_stale" json:"EvidenceStale"`
+	ClipJudgmentStatus    string             `db:"clip_judgment_status" json:"ClipJudgmentStatus"`
+	ClipJudgmentProvider  string             `db:"clip_judgment_provider" json:"ClipJudgmentProvider"`
+	ClipJudgmentRank      float64            `db:"clip_judgment_rank" json:"ClipJudgmentRank"`
+	ClipJudgmentJudgments []byte             `db:"clip_judgment_judgments" json:"ClipJudgmentJudgments"`
+	ClipJudgmentFeatures  []byte             `db:"clip_judgment_features" json:"ClipJudgmentFeatures"`
 }
 
 // ListContextWindowsForVideos
 //
-//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+//	WITH requested_videos AS MATERIALIZED (
+//	    SELECT DISTINCT video_id
+//	    FROM unnest($1::uuid[]) AS requested(video_id)
+//	), fingerprints AS MATERIALIZED (
+//	    SELECT rv.video_id, transcript_fingerprint(rv.video_id) AS transcript_hash
+//	    FROM requested_videos rv
+//	    WHERE EXISTS (
+//	        SELECT 1 FROM context_windows candidate
+//	        WHERE candidate.video_id = rv.video_id AND NOT candidate.stale
+//	    )
+//	)
+//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, (
+//	  CASE
+//	    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+//	    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM f.transcript_hash
+//	    ELSE cw.transcript_version <> v.transcript_version
+//	  END
+//	)::boolean AS evidence_stale,
+//	       COALESCE(a.status, 'pending') AS clip_judgment_status,
+//	       COALESCE(a.provider, '') AS clip_judgment_provider,
+//	       COALESCE(a.rank, 0)::float8 AS clip_judgment_rank,
+//	       COALESCE(a.judgments, '{}'::jsonb) AS clip_judgment_judgments,
+//	       COALESCE(a.features, '{}'::jsonb) AS clip_judgment_features
 //	FROM context_windows cw JOIN videos v ON v.id=cw.video_id
+//	LEFT JOIN fingerprints f ON f.video_id = cw.video_id
+//	LEFT JOIN context_window_sets s ON s.id = cw.set_id
+//	LEFT JOIN LATERAL (
+//	    SELECT ca.status, ca.provider, ca.rank, ca.judgments, ca.features
+//	    FROM context_window_analyses ca
+//	    WHERE ca.window_id = cw.id
+//	      AND ca.status = 'succeeded'
+//	      AND ca.start_ts = cw.start_ts AND ca.end_ts = cw.end_ts
+//	      AND ca.transcript_hash = CASE WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN s.transcript_hash ELSE f.transcript_hash END
+//	    ORDER BY ca.updated_at DESC
+//	    LIMIT 1
+//	) a ON TRUE
 //	WHERE cw.video_id=ANY($1::uuid[]) AND NOT cw.stale
 //	ORDER BY cw.video_id,cw.start_ts
 func (q *Queries) ListContextWindowsForVideos(ctx context.Context, videoIds []pgtype.UUID) ([]*ListContextWindowsForVideosRow, error) {
@@ -416,7 +585,13 @@ func (q *Queries) ListContextWindowsForVideos(ctx context.Context, videoIds []pg
 			&i.ParentID,
 			&i.Hook,
 			&i.TopicResolvedAt,
+			&i.BoundaryReason,
 			&i.EvidenceStale,
+			&i.ClipJudgmentStatus,
+			&i.ClipJudgmentProvider,
+			&i.ClipJudgmentRank,
+			&i.ClipJudgmentJudgments,
+			&i.ClipJudgmentFeatures,
 		); err != nil {
 			return nil, err
 		}
@@ -443,11 +618,18 @@ func (q *Queries) LockContextWindow(ctx context.Context, id pgtype.UUID) (pgtype
 }
 
 const searchContextWindows = `-- name: SearchContextWindows :many
-SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, v.title AS video_title, v.uploader, v.media,
-       (cw.transcript_version <> v.transcript_version) AS evidence_stale,
+SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, v.title AS video_title, v.uploader, v.media,
+       (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM transcript_fingerprint(cw.video_id)
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale,
        ts_rank_cd(cw.search, to_tsquery('simple', $1)) AS rank
 FROM context_windows cw
 JOIN videos v ON v.id = cw.video_id
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
 LEFT JOIN channels ch ON ch.id = v.channel_row_id
 WHERE cw.search @@ to_tsquery('simple', $1)
   AND cw.stale = FALSE
@@ -497,6 +679,7 @@ type SearchContextWindowsRow struct {
 	ParentID              pgtype.UUID        `db:"parent_id" json:"ParentID"`
 	Hook                  string             `db:"hook" json:"Hook"`
 	TopicResolvedAt       pgtype.Timestamptz `db:"topic_resolved_at" json:"TopicResolvedAt"`
+	BoundaryReason        string             `db:"boundary_reason" json:"BoundaryReason"`
 	VideoTitle            string             `db:"video_title" json:"VideoTitle"`
 	Uploader              string             `db:"uploader" json:"Uploader"`
 	Media                 string             `db:"media" json:"Media"`
@@ -506,11 +689,18 @@ type SearchContextWindowsRow struct {
 
 // SearchContextWindows
 //
-//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, v.title AS video_title, v.uploader, v.media,
-//	       (cw.transcript_version <> v.transcript_version) AS evidence_stale,
+//	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary, cw.topics, cw.entities, cw.search, cw.origin, cw.source_query, cw.transcript_cue_evidence, cw.transcript_version, cw.boundary_quality, cw.created_by, cw.created_at, cw.updated_at, cw.set_id, cw.ordinal, cw.cue_start, cw.cue_end, cw.generated_start_ts, cw.generated_end_ts, cw.confidence, cw.override_title, cw.override_summary, cw.override_bounds, cw.stale, cw.kind, cw.parent_id, cw.hook, cw.topic_resolved_at, cw.boundary_reason, v.title AS video_title, v.uploader, v.media,
+//	       (
+//	  CASE
+//	    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+//	    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM transcript_fingerprint(cw.video_id)
+//	    ELSE cw.transcript_version <> v.transcript_version
+//	  END
+//	)::boolean AS evidence_stale,
 //	       ts_rank_cd(cw.search, to_tsquery('simple', $1)) AS rank
 //	FROM context_windows cw
 //	JOIN videos v ON v.id = cw.video_id
+//	LEFT JOIN context_window_sets s ON s.id = cw.set_id
 //	LEFT JOIN channels ch ON ch.id = v.channel_row_id
 //	WHERE cw.search @@ to_tsquery('simple', $1)
 //	  AND cw.stale = FALSE
@@ -565,6 +755,7 @@ func (q *Queries) SearchContextWindows(ctx context.Context, arg *SearchContextWi
 			&i.ParentID,
 			&i.Hook,
 			&i.TopicResolvedAt,
+			&i.BoundaryReason,
 			&i.VideoTitle,
 			&i.Uploader,
 			&i.Media,
@@ -591,7 +782,7 @@ UPDATE context_windows SET
     search = context_window_search_vector($1, $2, $3, $4),
     boundary_quality = $7, updated_at = NOW()
 WHERE id = $8
-RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at
+RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason
 `
 
 type UpdateContextWindowParams struct {
@@ -616,7 +807,7 @@ type UpdateContextWindowParams struct {
 //	    search = context_window_search_vector($1, $2, $3, $4),
 //	    boundary_quality = $7, updated_at = NOW()
 //	WHERE id = $8
-//	RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at
+//	RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason
 func (q *Queries) UpdateContextWindow(ctx context.Context, arg *UpdateContextWindowParams) (*ContextWindow, error) {
 	row := q.db.QueryRow(ctx, updateContextWindow,
 		arg.Title,
@@ -662,6 +853,7 @@ func (q *Queries) UpdateContextWindow(ctx context.Context, arg *UpdateContextWin
 		&i.ParentID,
 		&i.Hook,
 		&i.TopicResolvedAt,
+		&i.BoundaryReason,
 	)
 	return &i, err
 }

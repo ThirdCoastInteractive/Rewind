@@ -1,0 +1,382 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+import "thirdcoast.systems/rewind/internal/stitch"
+
+// StitchReviewGalleryChip is one format or sort choice on a review gallery.
+type StitchReviewGalleryChip struct {
+	Label   string
+	Href    string
+	Current bool
+}
+
+// StitchReviewGalleryLink is a page next to the gallery title.
+type StitchReviewGalleryLink struct {
+	Label string
+	Href  string
+}
+
+// StitchReviewGalleryCard is one waiting or approved cut in the gallery.
+// VideoURL is the ready export. Empty cards stay ordinary links.
+// Reconcile adds the person-only attach and authorize forms.
+// ReturnURL sends the project back to working. DropURL archives it.
+// Only the approved gallery sets them.
+type StitchReviewGalleryCard struct {
+	Title         string
+	Href          string
+	Show          string
+	Meta          string
+	Duration      string
+	ThumbnailURL  string
+	VideoURL      string
+	PublishState  string
+	SourceLine    string
+	VideoIDHint   string
+	AttachURL     string
+	AuthorizeURL  string
+	ProjectID     string
+	ReviewVersion string
+	ReturnURL     string
+	DropURL       string
+	Reconcile     bool
+}
+
+// StitchReviewGalleryShelf is the landscape video grid or the portrait shorts grid.
+type StitchReviewGalleryShelf struct {
+	Title string
+	Kind  string
+	Count string
+	Cards []StitchReviewGalleryCard
+}
+
+// StitchReviewGalleryView is a thumbnail gallery of review cuts.
+// Empty means the set has no cuts. Miss means the current filters match nothing.
+type StitchReviewGalleryView struct {
+	Title           string
+	Action          string
+	SearchLabel     string
+	EmptyText       string
+	Links           []StitchReviewGalleryLink
+	Query           string
+	Show            string
+	Shows           []string
+	Format          string
+	Sort            string
+	Summary         string
+	Notice          string
+	Issues          []StitchReviewIssue
+	SelectionResult string
+	Formats         []StitchReviewGalleryChip
+	Sorts           []StitchReviewGalleryChip
+	Shelves         []StitchReviewGalleryShelf
+	Shown           int
+	Loaded          int
+	Empty           bool
+	Miss            bool
+	// ApprovedPlayer is the on-page export dialog. Only the approved gallery sets it.
+	ApprovedPlayer bool
+}
+
+const approvedPlayerOpen = `const d=document.getElementById('approved-player'); if(!d) return; const v=d.querySelector('video'); if(v){ v.pause(); v.poster=el.dataset.poster||''; v.src=el.dataset.video||''; } const title=d.querySelector('[data-approved-title]'); if(title) title.textContent=el.dataset.title||''; const open=d.querySelector('[data-approved-stitch]'); if(open) open.href=el.dataset.href||'#'; d.classList.toggle('is-portrait', el.dataset.portrait==='shorts'); d.showModal();`
+
+// approvedGalleryPost patches this gallery. It does not navigate the document.
+const approvedGalleryPost = "@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"
+
+var reviewSelection = components.PageSelection{
+	ID: "review-select-mode", Mode: "$reviewSelecting", IDs: "$reviewSelected",
+}
+
+templ StitchReviewGalleryPage(username string, view StitchReviewGalleryView) {
+	@Layout(view.Title, username) {
+		if view.ApprovedPlayer {
+			<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/stitch-workspace.css") }/>
+		}
+		<script src={ versionedAsset(ctx, "/static/dist/stitch-review.js") }></script>
+		@Container("ultra") {
+			@StitchReviewGallery(view)
+		}
+	}
+}
+
+templ StitchReviewGallery(view StitchReviewGalleryView) {
+	{{ selectable := !view.ApprovedPlayer && len(view.Issues) > 0 }}
+	<div
+		class="approved-gallery"
+		id="approved-gallery"
+		if selectable {
+			data-signals="{reviewSelecting:false,reviewSelected:[],reviewDropping:false,reviewSending:false}"
+		}
+	>
+		<header class="approved-gallery-head">
+			<div>
+				<h1>{ view.Title }</h1>
+				<p>{ view.Summary }</p>
+			</div>
+			if len(view.Links) > 0 || selectable {
+				<div class="approved-gallery-links">
+					if selectable {
+						@components.SelectionToggle(reviewSelection, "Select videos")
+					}
+					for _, link := range view.Links {
+						<a href={ templ.SafeURL(link.Href) }>{ link.Label }</a>
+					}
+				</div>
+			}
+		</header>
+		if view.SelectionResult != "" {
+			@components.ActionFeedback("review-selection-result", view.SelectionResult, false, templ.Attributes{"class": "review-selection-result", "data-init": "setTimeout(() => el.remove(), 6000)"}) {
+				<button type="button" class="ghost-btn-sm" data-on:click="el.parentElement.remove()">Dismiss</button>
+			}
+		}
+		if selectable {
+			@reviewSelectionControls(view)
+		}
+		if !view.Empty {
+			<form class="approved-gallery-filters" method="get" action={ templ.SafeURL(view.Action) }>
+				@components.SearchField("approved-q", view.SearchLabel, "Search titles, shows, owners", view.Query, templ.Attributes{"name": "q", "autocomplete": "off"})
+				<label class="sr-only" for="approved-show">Show</label>
+				<select id="approved-show" name="show" aria-label="Filter by show" onchange="this.form.requestSubmit()">
+					<option value="" selected?={ view.Show == "" }>All shows</option>
+					if view.Show != "" && !reviewShowListed(view.Shows, view.Show) {
+						<option value={ view.Show } selected>{ view.Show }</option>
+					}
+					for _, show := range view.Shows {
+						<option value={ show } selected?={ show == view.Show }>{ show }</option>
+					}
+				</select>
+				if view.Format != "" && view.Format != "all" {
+					<input type="hidden" name="format" value={ view.Format }/>
+				}
+				if view.Sort != "" && view.Sort != "latest" {
+					<input type="hidden" name="sort" value={ view.Sort }/>
+				}
+				<button type="submit">Search</button>
+			</form>
+			<div class="approved-gallery-bars">
+				<nav aria-label="Format">
+					for _, chip := range view.Formats {
+						<a
+							href={ templ.SafeURL(chip.Href) }
+							class={ "approved-chip", templ.KV("is-current", chip.Current) }
+							if chip.Current {
+								aria-current="page"
+							}
+						>{ chip.Label }</a>
+					}
+				</nav>
+				<nav aria-label="Sort">
+					for _, chip := range view.Sorts {
+						<a
+							href={ templ.SafeURL(chip.Href) }
+							class={ "approved-chip", templ.KV("is-current", chip.Current) }
+							if chip.Current {
+								aria-current="page"
+							}
+						>{ chip.Label }</a>
+					}
+				</nav>
+			</div>
+		}
+		if view.Empty {
+			<p class="studio-empty">{ view.EmptyText }</p>
+		} else if view.Miss {
+			<p class="studio-empty">Nothing matches these filters.</p>
+		} else {
+			for _, shelf := range view.Shelves {
+				<section class={ "approved-shelf", "is-" + shelf.Kind } aria-label={ shelf.Title }>
+					<h2>{ shelf.Title } <span>{ shelf.Count }</span></h2>
+					<div class="approved-grid">
+						for _, card := range shelf.Cards {
+							if selectable && card.ReviewVersion != "" {
+								{{ value := card.ProjectID + ":" + card.ReviewVersion }}
+								<div class="approved-send-back">
+									<div class="review-select-card">
+										@approvedGalleryPlay(card, shelf.Kind)
+										@components.CardSelection(reviewSelection, value, card.Title)
+									</div>
+									<button
+										type="button"
+										class="review-send-back"
+										value={ value }
+										data-on:click="$reviewSelected = [el.value]; $reviewDropping = false; document.getElementById('review-feedback').showModal()"
+										aria-label={ "Send back " + card.Title }
+									>
+										<i class="fa-sharp fa-solid fa-rotate-left" aria-hidden="true"></i> Send back
+									</button>
+								</div>
+							} else if card.Reconcile {
+								<div class="approved-reconcile">
+									@approvedGalleryPlay(card, shelf.Kind)
+									if card.PublishState != "" {
+										<p class="approved-reconcile-note">{ card.PublishState }</p>
+									}
+									if card.SourceLine != "" {
+										<p class="approved-reconcile-note">{ card.SourceLine }</p>
+									}
+									<form id={ "approved-attach-" + card.ProjectID } class="approved-reconcile-form" method="post" action={ templ.SafeURL(card.AttachURL) } data-on:submit__prevent={ approvedGalleryPost }>
+										<input name="youtube_video_id" maxlength="64" required value={ card.VideoIDHint } placeholder="YouTube video id" aria-label="YouTube video id"/>
+										<button type="submit">Attach id</button>
+									</form>
+									<form id={ "approved-authorize-" + card.ProjectID } class="approved-reconcile-form" method="post" action={ templ.SafeURL(card.AuthorizeURL) } data-on:submit__prevent={ approvedGalleryPost }>
+										<input name="reason" maxlength="4000" required placeholder="Why one more upload is safe" aria-label="Reason for one new upload"/>
+										<button type="submit">Upload newest version</button>
+									</form>
+									@approvedSendBack(card, view)
+								</div>
+							} else if view.ApprovedPlayer && card.ReturnURL != "" {
+								<div class="approved-send-back">
+									@approvedGalleryPlay(card, shelf.Kind)
+									@approvedSendBack(card, view)
+								</div>
+							} else {
+								@approvedGalleryPlay(card, shelf.Kind)
+							}
+						}
+					</div>
+				</section>
+			}
+		}
+		if view.Notice != "" {
+			@components.ActionFeedback("approved-notice", view.Notice, false, templ.Attributes{"class": "approved-notice"})
+		}
+		if view.ApprovedPlayer {
+			<dialog
+				id="approved-player"
+				data-stitch-live-stage
+				data-init="window.mountStitchLiveStages?.()"
+				class="approved-player"
+				aria-labelledby="approved-player-title"
+				onclose="const v=this.querySelector('video'); if(v){ v.pause(); v.removeAttribute('src'); v.load(); }"
+				oncancel="const v=this.querySelector('video'); if(v){ v.pause(); v.removeAttribute('src'); v.load(); }"
+			>
+				<div class="approved-player-bar">
+					<h2 id="approved-player-title" data-approved-title></h2>
+					<a data-approved-stitch href="#">Open in Stitch</a>
+					<button type="button" data-on:click="el.closest('dialog').close()">Close</button>
+				</div>
+				<video class="stitch-review-player" controls playsinline preload="metadata"></video>
+				@StitchLiveTransport(stitch.Timeline{})
+			</dialog>
+		}
+	</div>
+}
+
+templ reviewSelectionControls(view StitchReviewGalleryView) {
+	@components.PageSelectionBar(reviewSelection) {
+		<button type="button" class="btn-primary btn-sm" data-attr:disabled="!$reviewSelected.length" data-on:click="$reviewDropping = false; document.getElementById('review-feedback').showModal()">
+			<i class="fa-sharp fa-solid fa-rotate-left" aria-hidden="true"></i> Send back
+		</button>
+		<button type="button" class="ghost-btn-sm" data-attr:disabled="!$reviewSelected.length" data-on:click="$reviewDropping = true; document.getElementById('review-feedback').showModal()">
+			<i class="fa-sharp fa-solid fa-trash" aria-hidden="true"></i> Drop
+		</button>
+	}
+	@components.DialogShell("review-feedback", "Review selection", templ.Attributes{
+		"data-on:close":  "el.querySelector('form').reset(); el.querySelector('#review-selection-error').replaceChildren(); if (!$reviewSelecting) $reviewSelected = []",
+		"data-on:cancel": "if ($reviewSending) evt.preventDefault()",
+	}) {
+		<form
+			id="review-feedback-form"
+			class="stitch-review-note"
+			method="post"
+			action="/api/stitch/review/selection"
+			data-indicator:review-sending
+			data-on:submit__prevent={ approvedGalleryPost }
+		>
+			@approvedGalleryFilters(view)
+			<input type="hidden" name="selection" data-attr:value="$reviewSelected.join(',')"/>
+			<input type="hidden" name="decision" data-attr:value="$reviewDropping ? 'drop' : 'clear'"/>
+			<p data-text="$reviewSelected.length + ($reviewSelected.length === 1 ? ' cut selected' : ' cuts selected')"></p>
+			<p data-show="$reviewDropping">Drop and archive the selection? These cuts will leave review without a request for fixes.</p>
+			<fieldset class="review-feedback-fields" data-show="!$reviewDropping" data-attr:disabled="$reviewDropping">
+				@reviewNoteFields("review-selection-note", view.Issues) {
+					<p class="stitch-review-shortcuts">Choose issues or write a note. Every selected cut will receive the same feedback.</p>
+				}
+			</fieldset>
+			@components.ActionFeedback("review-selection-error", "", true, nil)
+			<div class="stitch-review-decide">
+				<button type="button" class="ghost-btn-sm" data-attr:disabled="$reviewSending" data-on:click="el.closest('dialog').close()">Cancel</button>
+				<button type="submit" class="btn-primary btn-sm" data-attr:disabled="$reviewSending || !$reviewSelected.length" data-text="$reviewSending ? 'Saving…' : ($reviewDropping ? 'Drop and archive' : 'Send back with feedback')">Send back with feedback</button>
+			</div>
+		</form>
+	}
+}
+
+templ approvedSendBack(card StitchReviewGalleryCard, view StitchReviewGalleryView) {
+	if view.ApprovedPlayer && card.ReturnURL != "" {
+		<details class="approved-send-menu">
+			<summary><i class="fa-sharp fa-solid fa-rotate-left" aria-hidden="true"></i> Send back</summary>
+			<div class="approved-send-panel">
+				<form id={ "approved-return-" + card.ProjectID } method="post" action={ templ.SafeURL(card.ReturnURL) } data-on:submit__prevent={ approvedGalleryPost }>
+					@approvedGalleryFilters(view)
+					<button type="submit" name="reason" value="Wrong cut">Wrong cut</button>
+					<button type="submit" name="reason" value="Wrong title">Wrong title</button>
+					<button type="submit" name="reason" value="Duplicate">Duplicate</button>
+					<button type="submit" name="reason" value="Not ready">Not ready</button>
+					<button type="submit" name="reason" value="Bad thumbnail">Bad thumbnail</button>
+					<input name="note" maxlength="4000" placeholder="Or write a reason" aria-label="Reason"/>
+					<button type="submit">Send back</button>
+				</form>
+				if card.DropURL != "" {
+					<form id={ "approved-drop-" + card.ProjectID } method="post" action={ templ.SafeURL(card.DropURL) } data-on:submit__prevent={ approvedGalleryPost }>
+						@approvedGalleryFilters(view)
+						<button type="submit"><i class="fa-sharp fa-solid fa-trash" aria-hidden="true"></i> Drop</button>
+					</form>
+				}
+			</div>
+		</details>
+	}
+}
+
+templ approvedGalleryFilters(view StitchReviewGalleryView) {
+	<input type="hidden" name="q" value={ view.Query }/>
+	<input type="hidden" name="show" value={ view.Show }/>
+	<input type="hidden" name="format" value={ view.Format }/>
+	<input type="hidden" name="sort" value={ view.Sort }/>
+}
+
+templ approvedGalleryPlay(card StitchReviewGalleryCard, kind string) {
+	if card.VideoURL != "" {
+		<button
+			type="button"
+			class="approved-card"
+			data-video={ card.VideoURL }
+			data-poster={ card.ThumbnailURL }
+			data-title={ card.Title }
+			data-href={ card.Href }
+			data-portrait={ kind }
+			data-on:click={ approvedPlayerOpen }
+		>
+			@approvedGalleryFace(card)
+		</button>
+	} else {
+		<a
+			class="approved-card"
+			href={ templ.SafeURL(card.Href) }
+			if card.ReviewVersion != "" {
+				data-attr:inert="$reviewSelecting"
+			}
+		>
+			@approvedGalleryFace(card)
+		</a>
+	}
+}
+
+templ approvedGalleryFace(card StitchReviewGalleryCard) {
+	<span class="approved-thumb">
+		if card.ThumbnailURL != "" {
+			<img src={ templ.SafeURL(card.ThumbnailURL) } alt="" loading="lazy" decoding="async"/>
+		} else {
+			<i class="fa-sharp fa-solid fa-film" aria-hidden="true"></i>
+		}
+		if card.Duration != "" {
+			<span class="approved-duration">{ card.Duration }</span>
+		}
+	</span>
+	<span class="approved-title">{ card.Title }</span>
+	if card.Show != "" {
+		<span class="approved-show">{ card.Show }</span>
+	}
+	if card.Meta != "" {
+		<span class="approved-meta">{ card.Meta }</span>
+	}
+}

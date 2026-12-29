@@ -1,0 +1,1181 @@
+package templates
+
+import (
+	"strings"
+
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+// CadenceBoard is the cadence editor for the channel the calendar is showing.
+type CadenceBoard struct {
+	Notice, ChannelID, ChannelName, Date, SeriesID string
+	Rules                                          []CadenceRuleRow
+	CanSave                                        bool
+}
+
+// CadenceRuleRow is one short interval or one long fixed-time rule.
+type CadenceRuleRow struct {
+	Index, ID, Kind, Start, End, Interval, IntervalMax, Fixed string
+	Days                                                      []int
+	Enabled                                                   bool
+}
+
+// CadenceWeekday is one ISO weekday checkbox, Monday 1 through Sunday 7.
+type CadenceWeekday struct {
+	N     int
+	Value string
+	Label string
+}
+
+// Field is the posted input name for this row.
+func (row CadenceRuleRow) Field(name string) string {
+	return "rule_" + name + "_" + row.Index
+}
+
+// Long reports a fixed-time rule.
+func (row CadenceRuleRow) Long() bool { return row.Kind == "long" }
+
+// Legend is the fieldset label.
+func (row CadenceRuleRow) Legend() string {
+	if row.Long() {
+		return "Long fixed times"
+	}
+	return "Short interval"
+}
+
+// OnDay reports whether the row includes that ISO weekday.
+func (row CadenceRuleRow) OnDay(day int) bool {
+	for _, n := range row.Days {
+		if n == day {
+			return true
+		}
+	}
+	return false
+}
+
+// CadenceWeekdays is Monday through Sunday.
+func CadenceWeekdays() []CadenceWeekday {
+	return []CadenceWeekday{
+		{1, "1", "Mon"},
+		{2, "2", "Tue"},
+		{3, "3", "Wed"},
+		{4, "4", "Thu"},
+		{5, "5", "Fri"},
+		{6, "6", "Sat"},
+		{7, "7", "Sun"},
+	}
+}
+
+// CadenceWorkspaceURL is the series workspace with the cadence section targeted.
+func CadenceWorkspaceURL(seriesURL string) string {
+	seriesURL = strings.TrimSpace(seriesURL)
+	if i := strings.IndexByte(seriesURL, '#'); i >= 0 {
+		seriesURL = seriesURL[:i]
+	}
+	if seriesURL == "" {
+		return "/calendar/series#cadence-rules"
+	}
+	return seriesURL + "#cadence-rules"
+}
+
+// CalendarPage renders the channel calendar.
+templ CalendarPage(username string, screen CalendarScreen) {
+	@Layout("Calendar", username) {
+		@Container("wide") {
+			<div id="calendar-workspace" class="bg-canvas text-ink" data-signals="{calTab:'queue',calActor:'all',calShowAirtimes:false}">
+				<div class="grid gap-4">
+					@CalendarBoard(screen)
+					@CalendarSide(screen)
+				</div>
+			</div>
+		}
+	}
+}
+
+// CalendarBoard is the day, week, or month grid. Mutations replace this element.
+templ CalendarBoard(screen CalendarScreen) {
+	<div id="calendar-board" class="min-w-0">
+		@calendarStyles()
+		if screen.Notice != "" {
+			<p role="status" class="rw-panel rounded-none border border-line bg-surface text-ink p-3 mb-4">{ screen.Notice }</p>
+		}
+		<header class="flex flex-wrap items-center justify-between gap-3 mb-4">
+			<div class="flex flex-wrap items-center gap-2">
+				<a class="rw-button" href={ templ.SafeURL(screen.TodayURL) }>Today</a>
+				<a class="rw-button" href={ templ.SafeURL(screen.PrevURL) } aria-label="Previous">‹</a>
+				<a class="rw-button" href={ templ.SafeURL(screen.NextURL) } aria-label="Next">›</a>
+				<h1 class="text-2xl ml-2">{ screen.DateLabel }</h1>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<div class="cal-switch" role="group" aria-label="Calendar view">
+					<a
+						href={ templ.SafeURL(screen.DayURL) }
+						if screen.View == "day" {
+							aria-current="page"
+						}
+					>Day</a>
+					<a
+						href={ templ.SafeURL(screen.WeekURL) }
+						if screen.View == "week" {
+							aria-current="page"
+						}
+					>Week</a>
+					<a
+						href={ templ.SafeURL(screen.MonthURL) }
+						if screen.View == "month" {
+							aria-current="page"
+						}
+					>Month</a>
+				</div>
+				<a class="rw-button" href={ templ.SafeURL(screen.SeriesURL) }>Recurring series</a>
+				<a class="rw-button" href={ templ.SafeURL(CadenceWorkspaceURL(screen.SeriesURL)) }>Posting times</a>
+				<a class="rw-button" href={ templ.SafeURL("/calendar/clear?channel=" + screen.ChannelID) }>Clear future calendar…</a>
+			</div>
+		</header>
+		<form method="get" action="/calendar" class="flex flex-wrap items-end gap-2 mb-4">
+			<input type="hidden" name="view" value={ screen.View }/>
+			<input type="hidden" name="date" value={ screen.Date }/>
+			<label class="rw-field text-sm">
+				Channel
+				<select name="channel">
+					for _, ch := range screen.Channels {
+						<option value={ ch.ID } selected?={ ch.ID == screen.ChannelID }>{ ch.Name }</option>
+					}
+				</select>
+			</label>
+			<button class="rw-button" type="submit">Show</button>
+		</form>
+		if screen.ScheduleSummary != "" {
+			<p class="text-sm text-muted mb-4">{ screen.ScheduleSummary }. Recurring series and posting times both create empty slots.</p>
+		}
+		<label class="flex items-center gap-2 text-sm text-muted mb-4"><input type="checkbox" data-bind="calShowAirtimes"/> Show source airtimes</label>
+		if screen.Quota != "" {
+			<p class="rw-panel rounded-none border border-line bg-surface p-3 mb-4 text-sm" role="status">{ screen.Quota }</p>
+		}
+		@calendarNeeds(screen.Needs)
+		if screen.View == "month" {
+			@calendarMonth(screen)
+		} else if screen.View == "day" {
+			@calendarDayList(screen)
+		} else {
+			@calendarWeek(screen)
+		}
+	</div>
+}
+
+// CalendarSide is the unscheduled queue and the collaboration tabs.
+templ CalendarSide(screen CalendarScreen) {
+	<div id="calendar-side" class="rw-panel rounded-none border border-line bg-surface text-ink p-3">
+		if screen.SideLoadID == "" {
+			@CalendarSideContent(screen)
+		} else {
+			@components.DeferredRegion(components.DeferredRegionProps{
+				ID: screen.SideLoadID, Trigger: "intersect", Action: screen.SideLoadAction, Status: "Loading calendar details…",
+			}) {
+				<noscript><a class="rw-button" href={ templ.SafeURL(screen.SideFullURL) }>Load calendar details</a></noscript>
+			}
+		}
+	</div>
+}
+
+// CalendarSideContent renders the deferred queue and collaboration panels.
+templ CalendarSideContent(screen CalendarScreen) {
+	<div id="calendar-side-content">
+		if screen.ChannelID != "" {
+			<div id="calendar-events" hidden data-init={ screen.EventsInit }></div>
+		}
+		<div class="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="Calendar details">
+			<button type="button" class="rw-button" data-on:click="$calTab = 'queue'" data-attr:aria-selected="$calTab === 'queue'">Unscheduled</button>
+			<button type="button" class="rw-button" data-on:click="$calTab = 'feedback'" data-attr:aria-selected="$calTab === 'feedback'">Feedback</button>
+			<button type="button" class="rw-button" data-on:click="$calTab = 'flags'" data-attr:aria-selected="$calTab === 'flags'">Flags</button>
+			<button type="button" class="rw-button" data-on:click="$calTab = 'activity'" data-attr:aria-selected="$calTab === 'activity'">Activity</button>
+		</div>
+		<div data-show="$calTab === 'queue'">
+			<label class="flex items-center gap-2 text-sm mb-3"><input id="calendar-force" type="checkbox"/> Assign even if it looks like a duplicate</label>
+			if len(screen.Queue) == 0 {
+				<p class="text-sm text-muted">No approved projects are waiting for a slot.</p>
+			}
+			<ul class="grid gap-2">
+				for _, item := range screen.Queue {
+					<li>
+						<article class="rw-panel rounded-none border border-dashed border-line bg-canvas p-2" draggable="true" data-on:dragstart={ item.DragStart }>
+							<p class="text-sm">{ item.Title }</p>
+							<p class="text-xs text-muted">{ item.Kind }{ item.Show }{ item.Duration }</p>
+							if item.DuplicateHref != "" {
+								<a class={ item.DuplicateClass } href={ templ.SafeURL(item.DuplicateHref) }>{ item.DuplicateLabel }</a>
+							}
+							if item.ParentTitle != "" {
+								<p class="text-xs">Cut from { item.ParentTitle }</p>
+							}
+						</article>
+						<details class="mt-1" data-preserve-attr="open">
+							<summary class="text-xs">Place on a time</summary>
+							<form id={ "queue-" + item.ProjectID } method="post" action="/calendar/assign" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+								@calendarScope(screen, "calendar")
+								<input type="hidden" name="project_id" value={ item.ProjectID }/>
+								<label class="rw-field text-xs">Publish time <input type="datetime-local" name="publish_at" required/></label>
+								<label class="text-xs"><input type="checkbox" name="force" value="true"/> Force past a duplicate</label>
+								<button class="rw-button" type="submit">Assign</button>
+							</form>
+						</details>
+					</li>
+				}
+			</ul>
+		</div>
+		<div data-show="$calTab === 'feedback'">
+			if len(screen.Threads) == 0 {
+				<p class="text-sm text-muted">No comments yet.</p>
+			}
+			<ul class="grid gap-3">
+				for _, thread := range screen.Threads {
+					<li class="border border-line p-2">
+						<p class="text-xs text-muted">{ thread.Target } · { thread.Author } · { thread.When } · { thread.Status }</p>
+						<p class="text-sm">{ thread.Body }</p>
+						if len(thread.Replies) > 0 {
+							<ul class="grid gap-1 mt-2">
+								for _, reply := range thread.Replies {
+									<li class="text-sm"><span class="text-muted">{ reply.Author } · { reply.When }</span> { reply.Body }</li>
+								}
+							</ul>
+						}
+						<form id={ "reply-" + thread.ID } method="post" action="/calendar/feedback/reply" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+							@calendarScope(screen, "calendar")
+							<input type="hidden" name="feedback_id" value={ thread.ID }/>
+							<label class="rw-field text-xs">Reply <input name="body" required/></label>
+							<button class="rw-button" type="submit">Reply</button>
+						</form>
+						<form id={ "resolve-" + thread.ID } method="post" action="/calendar/feedback/resolve" class="flex flex-wrap gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+							@calendarScope(screen, "calendar")
+							<input type="hidden" name="feedback_id" value={ thread.ID }/>
+							<input type="hidden" name="target_type" value={ thread.TargetType }/>
+							<input type="hidden" name="target_ref" value={ thread.TargetRef }/>
+							<label class="rw-field text-xs">Note <input name="note"/></label>
+							<button class="rw-button" type="submit" name="reopen" value="">Resolve</button>
+							<button class="rw-button" type="submit" name="reopen" value="1">Reopen</button>
+						</form>
+					</li>
+				}
+			</ul>
+		</div>
+		<div data-show="$calTab === 'flags'">
+			if len(screen.Flags) == 0 {
+				<p class="text-sm text-muted">No flags.</p>
+			}
+			<ul class="grid gap-3">
+				for _, flag := range screen.Flags {
+					<li class="border border-line p-2">
+						<p class="text-sm">{ flag.Title }</p>
+						<p class="text-xs text-muted">{ flag.Status } · { flag.Who } · { flag.When }</p>
+						if flag.Reason != "" {
+							<p class="text-sm">{ flag.Reason }</p>
+						}
+						if flag.Window != "" {
+							<p class="text-xs text-muted">Window { flag.Window }</p>
+						}
+						if flag.Note != "" {
+							<p class="text-sm">Resolved · { flag.Note }</p>
+						}
+						if flag.Status == "open" || flag.Status == "claimed" {
+							<form id={ "flag-resolve-" + flag.ID } method="post" action="/calendar/flag/resolve" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+								@calendarScope(screen, "calendar")
+								<input type="hidden" name="flag_id" value={ flag.ID }/>
+								<label class="rw-field text-xs">New time <input type="datetime-local" name="publish_at"/></label>
+								<label class="rw-field text-xs">Note <input name="resolution_note"/></label>
+								<button class="rw-button" type="submit">Resolve</button>
+							</form>
+							<form id={ "flag-dismiss-" + flag.ID } method="post" action="/calendar/flag/dismiss" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+								@calendarScope(screen, "calendar")
+								<input type="hidden" name="flag_id" value={ flag.ID }/>
+								<label class="rw-field text-xs">Why it stays <input name="reason" required/></label>
+								<button class="rw-button" type="submit">Dismiss</button>
+							</form>
+						}
+					</li>
+				}
+			</ul>
+		</div>
+		<div data-show="$calTab === 'activity'">
+			<div class="flex flex-wrap gap-2 mb-3" role="group" aria-label="Activity actor">
+				<button type="button" class="rw-button" data-on:click="$calActor = 'all'" data-attr:aria-pressed="$calActor === 'all'">All</button>
+				<button type="button" class="rw-button" data-on:click="$calActor = 'human'" data-attr:aria-pressed="$calActor === 'human'">Human</button>
+				<button type="button" class="rw-button" data-on:click="$calActor = 'agent'" data-attr:aria-pressed="$calActor === 'agent'">Agent</button>
+			</div>
+			@CalendarActivityLive(nil)
+			if len(screen.Activity) == 0 {
+				<p class="text-sm text-muted">No activity in this range.</p>
+			}
+			<ul class="grid gap-2">
+				for _, row := range screen.Activity {
+					<li data-show={ "$calActor === 'all' || $calActor === '" + row.Kind + "'" }>
+						@calendarActivity(row)
+					</li>
+				}
+			</ul>
+		</div>
+	</div>
+}
+
+// CalendarActivityLive is the push list for rows that arrive after the page opens.
+templ CalendarActivityLive(rows []CalendarActivityRow) {
+	<div id="calendar-activity-live" class="grid gap-2 mb-3">
+		for _, row := range rows {
+			@calendarActivity(row)
+		}
+	</div>
+}
+
+templ calendarActivity(row CalendarActivityRow) {
+	<div class="border border-line p-2">
+		<p class="text-xs text-muted">{ row.When } · { row.Actor }</p>
+		<p class="text-sm">{ row.Action } { row.Target }</p>
+		if row.Note != "" {
+			<p class="text-sm">{ row.Note }</p>
+		}
+		if row.Before != "" || row.After != "" {
+			<pre class="text-xs whitespace-pre-wrap">{ row.Before } → { row.After }</pre>
+		}
+	</div>
+}
+
+templ calendarNeeds(needs []CalendarNeed) {
+	if len(needs) > 0 {
+		<section class="rw-panel rounded-none border border-line bg-surface p-3 mb-4" aria-label="Series needs">
+			<h2 class="text-sm mb-2">Needs</h2>
+			<ul class="grid gap-1">
+				for _, need := range needs {
+					<li class="text-sm">
+						if need.Href != "" {
+							<a class="underline" href={ templ.SafeURL(need.Href) }>{ need.Summary }</a>
+						} else {
+							{ need.Summary }
+						}
+					</li>
+				}
+			</ul>
+		</section>
+	}
+}
+
+templ calendarScope(screen CalendarScreen, surface string) {
+	<input type="hidden" name="view" value={ screen.View }/>
+	<input type="hidden" name="date" value={ screen.Date }/>
+	<input type="hidden" name="channel" value={ screen.ChannelID }/>
+	<input type="hidden" name="surface" value={ surface }/>
+}
+
+templ calendarStyles() {
+	<style>
+		.cal-time{color:var(--rw-ink);background:var(--rw-surface);border:1px solid var(--rw-line);--cal-cols:7;--cal-hours:24}
+		.cal-time.is-day{--cal-cols:1}
+		.cal-time,.cal-time *{box-sizing:border-box}
+		.cal-scroll{max-height:70vh;overflow:auto}
+		.cal-head,.cal-allday,.cal-canvas{display:grid;grid-template-columns:4.5rem repeat(var(--cal-cols),minmax(0,1fr));min-width:64rem}
+		.cal-time.is-day .cal-head,.cal-time.is-day .cal-allday,.cal-time.is-day .cal-canvas{min-width:0}
+		.cal-head{position:sticky;top:0;z-index:4;background:var(--rw-surface);border-bottom:1px solid var(--rw-line)}
+		.cal-allday{position:sticky;top:3.25rem;z-index:4;background:var(--rw-surface);border-bottom:1px solid var(--rw-line)}
+		.cal-canvas{position:relative;height:calc(var(--cal-hours) * 3.25rem)}
+		.cal-dayhead{display:flex;flex-direction:column;align-items:center;justify-content:center;height:3.25rem;text-decoration:none;color:inherit;border-left:1px solid var(--rw-line)}
+		.cal-daynum{font-size:1.25rem;line-height:1.1}
+		.cal-weekday{font-size:.75rem;color:var(--rw-muted)}
+		.cal-dayhead.is-today{box-shadow:inset 0 2px 0 var(--rw-accent)}
+		.cal-dayhead.is-today .cal-daynum,.cal-month-cell.is-today .cal-month-num{color:var(--rw-accent)}
+		.cal-allday-label{font-size:.75rem;color:var(--rw-muted);text-align:right;padding:.35rem .35rem 0 0}
+		.cal-allday-cell{border-left:1px solid var(--rw-line);padding:.25rem .35rem;min-height:2.75rem;font-size:.75rem}
+		.cal-allday-cell p{margin:0 0 .15rem}
+		.cal-gutter{position:relative}
+		.cal-hour-label{position:absolute;left:0;right:.35rem;height:auto !important;transform:translateY(-50%);text-align:right;font-size:.75rem;color:var(--rw-muted);pointer-events:none}
+		.cal-hour-label.is-first{transform:none}
+		.cal-col{position:relative;border-left:1px solid var(--rw-line);background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(1.625rem - 1px),rgb(var(--rw-line-rgb) / .35) calc(1.625rem - 1px),rgb(var(--rw-line-rgb) / .35) 1.625rem,transparent 1.625rem,transparent calc(3.25rem - 1px),var(--rw-line) calc(3.25rem - 1px),var(--rw-line) 3.25rem)}
+		.cal-col.is-today{box-shadow:inset 0 2px 0 var(--rw-accent)}
+		.cal-band{position:absolute;left:0;right:0;z-index:0;pointer-events:none;background:rgb(var(--rw-accent-rgb) / .12)}
+		.cal-hour{position:absolute;left:0;right:0;z-index:1;margin:0;padding:0;border:0;background:transparent}
+		.cal-hour-lock{position:absolute;top:0;right:0;width:1.25rem;height:1.25rem;opacity:0;border:0;background:transparent;color:var(--rw-muted);cursor:pointer;font-size:.75rem}
+		.cal-hour:hover .cal-hour-lock,.cal-hour:focus-within .cal-hour-lock{opacity:1}
+		.cal-hour-locked{position:absolute;left:.2rem;top:0;font-size:.75rem;color:var(--rw-muted);pointer-events:none}
+		.cal-event{position:absolute;z-index:2;overflow:hidden;display:flex;align-items:center;gap:.3rem;border-radius:0;border:1px solid var(--rw-line);background:var(--rw-surface);color:var(--rw-ink);font-size:.75rem;line-height:1.25;padding:.1rem .3rem;margin:0;text-align:left}
+		.cal-event.is-planned{background:rgb(var(--rw-accent-rgb) / .2);border-color:var(--rw-accent)}
+		.cal-event.is-ghost{background:var(--rw-canvas);border-style:dashed;padding-right:1rem}
+		.cal-event.is-urgent{border-color:rgb(239 68 68)}
+		.cal-event.is-grab{cursor:grab}
+		.cal-event-open{display:flex;align-items:baseline;gap:.35rem;width:100%;height:100%;min-width:0;margin:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:inherit}
+		.cal-event-time{flex:none;font-weight:600;white-space:nowrap}
+		.cal-more-event{display:flex;align-items:center;background:var(--rw-surface);color:var(--rw-muted);text-decoration:none;z-index:3}
+		.cal-event-title{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+		.cal-event-more{position:absolute;top:0;right:0;border:0;background:transparent;color:inherit;font-size:.75rem;line-height:1;padding:0 .2rem;cursor:pointer}
+		.cal-popover{border:1px solid var(--rw-line);background:var(--rw-surface);color:var(--rw-ink);padding:.75rem;width:min(22rem,90vw);max-height:70vh;overflow:auto;border-radius:0}
+		.cal-switch{display:flex;border:1px solid var(--rw-line)}
+		.cal-switch a{padding:.4rem .75rem;color:var(--rw-ink);text-decoration:none;background:var(--rw-canvas)}
+		.cal-switch a[aria-current="page"]{background:var(--rw-surface-raised)}
+		.cal-month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--rw-line);border-left:1px solid var(--rw-line)}
+		.cal-month-head,.cal-month-cell{border-right:1px solid var(--rw-line);border-bottom:1px solid var(--rw-line);min-width:0;padding:.35rem;background:var(--rw-canvas)}
+		.cal-month-head{font-size:.75rem;color:var(--rw-muted);background:var(--rw-surface)}
+		.cal-month-cell{min-height:6.5rem}
+		.cal-month-cell.is-blank{background:var(--rw-surface)}
+		.cal-month-cell.is-today{box-shadow:inset 0 2px 0 var(--rw-accent)}
+		.cal-month-num{font-size:.875rem;color:var(--rw-ink);text-decoration:none}
+		.cal-month-meta{margin:.1rem 0 0;font-size:.75rem;color:var(--rw-muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+		.cal-month-chip{display:block;width:100%;margin-top:.2rem;border:1px solid var(--rw-line);background:var(--rw-surface);color:var(--rw-ink);font-size:.75rem;text-align:left;padding:.1rem .25rem;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:0}
+		.cal-month-chip.is-planned{background:rgb(var(--rw-accent-rgb) / .2);border-color:var(--rw-accent)}
+		.cal-month-chip.is-ghost{background:var(--rw-canvas);border-style:dashed}
+		.cal-month-chip.is-urgent{border-color:rgb(239 68 68)}
+		.cal-more{display:inline-block;margin-top:.25rem;font-size:.75rem;color:var(--rw-muted)}
+		.cal-day-btn{border:0;background:transparent;color:var(--rw-muted);font-size:.75rem;padding:0;cursor:pointer;text-decoration:underline}
+		.cal-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+		.cal-time a:focus-visible,.cal-time button:focus-visible,.cal-time summary:focus-visible,.cal-switch a:focus-visible,.cal-month a:focus-visible,.cal-month button:focus-visible{outline:3px solid var(--rw-accent);outline-offset:2px}
+	</style>
+}
+
+templ calendarWeek(screen CalendarScreen) {
+	@calendarTimeGrid(screen)
+}
+
+templ calendarDayList(screen CalendarScreen) {
+	if len(screen.Days) == 0 {
+		<p class="text-sm text-muted">Nothing on this day.</p>
+	} else {
+		@calendarTimeGrid(screen)
+	}
+}
+
+templ calendarTimeGrid(screen CalendarScreen) {
+	<div class={ "cal-time", templ.KV("is-day", screen.View == "day") }>
+		<div id="cal-scroll" class="cal-scroll" data-init="const h=document.getElementById('cal-hour-8');if(h){el.scrollTop=h.offsetTop;}">
+			<div class="cal-head">
+				<div></div>
+				for _, day := range screen.Days {
+					<a class={ "cal-dayhead", templ.KV("is-today", day.IsToday) } href={ templ.SafeURL(day.DayURL) }>
+						<span class="cal-daynum">{ day.DayNum }</span>
+						<span class="cal-weekday">{ day.Weekday }</span>
+					</a>
+				}
+			</div>
+			<div class="cal-allday">
+				<div class="cal-allday-label">Day actions</div>
+				for _, day := range screen.Days {
+					<div class="cal-allday-cell">
+						if day.Air != "" {
+							<p data-show="$calShowAirtimes" style="display:none">{ day.Air }</p>
+						}
+						if day.Clip {
+							<p class="text-muted" data-show="$calShowAirtimes" style="display:none">Clip day</p>
+						}
+						if day.Key != "" {
+							<button type="button" class="cal-day-btn" popovertarget={ "daypop-" + day.Key }>Day</button>
+							<div id={ "daypop-" + day.Key } popover="auto" class="cal-popover">
+								<p class="text-sm">{ day.Heading }</p>
+								@calendarWindowForms(screen, "day-"+day.Key, "day", day.Key, day.Start, day.End)
+							</div>
+						}
+					</div>
+				}
+			</div>
+			<div class="cal-canvas">
+				<div class="cal-gutter" aria-hidden="true">
+					if len(screen.Days) > 0 {
+						for _, hour := range screen.Days[0].Hours {
+							<div
+								class={ "cal-hour-label", templ.KV("is-first", hour.Hour == 0) }
+								style={ templ.SafeCSS(hour.Style) }
+								if hour.Hour == 8 {
+									id="cal-hour-8"
+								}
+							>{ hour.Label }</div>
+						}
+					}
+				</div>
+				for _, day := range screen.Days {
+					<div class={ "cal-col", templ.KV("is-today", day.IsToday) }>
+						for _, band := range day.Bands {
+							<div class="cal-band" data-show="$calShowAirtimes" style={ templ.SafeCSS(band.Style + ";display:none") } title={ band.Label }></div>
+						}
+						for _, hour := range day.Hours {
+							@calendarHourDrop(screen, hour)
+						}
+						for _, block := range day.Blocks {
+							@calendarGridEvent(screen, block)
+						}
+					</div>
+				}
+			</div>
+		</div>
+	</div>
+}
+
+templ calendarHourDrop(screen CalendarScreen, hour CalendarHour) {
+	<form
+		id={ "drop-" + hour.Start }
+		method="post"
+		action="/calendar/assign"
+		class="cal-hour"
+		style={ templ.SafeCSS(hour.Style) }
+		data-on:dragover__prevent={ CalendarDragOver }
+		data-on:drop__prevent={ CalendarDropScript }
+	>
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="project_id" value=""/>
+		<input type="hidden" name="item_id" value=""/>
+		<input type="hidden" name="version" value=""/>
+		<input type="hidden" name="force" value="false"/>
+		<input type="hidden" name="publish_at" value={ hour.Start }/>
+		<input type="hidden" name="occurrence_id" value=""/>
+		<button type="button" class="cal-hour-lock" popovertarget={ "lockpop-" + hour.Start } aria-label={ "Lock " + hour.Label }><i class="fa-sharp fa-solid fa-lock" aria-hidden="true"></i></button>
+		if hour.Lock != "" {
+			<span class="cal-hour-locked">Locked</span>
+		}
+	</form>
+	<div id={ "lockpop-" + hour.Start } popover="auto" class="cal-popover">
+		<p class="text-sm">{ hour.Label }</p>
+		if hour.Lock != "" {
+			<p class="text-xs text-muted">Locked · { hour.Lock }</p>
+		}
+		@calendarWindowForms(screen, "slot-"+hour.Start, "slot", hour.Start, hour.Start, hour.End)
+	</div>
+}
+
+templ calendarMonth(screen CalendarScreen) {
+	<div class="cal-month">
+		for _, label := range []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"} {
+			<div class="cal-month-head">{ label }</div>
+		}
+		for _, day := range screen.Days {
+			<div class={ "cal-month-cell", templ.KV("is-blank", day.Blank), templ.KV("is-today", day.IsToday) }>
+				<a class="cal-month-num" href={ templ.SafeURL(day.DayURL) }>{ day.DayNum }</a>
+				if !day.Blank && day.Air != "" {
+					<p class="cal-month-meta" data-show="$calShowAirtimes" style="display:none">{ day.Air }</p>
+				}
+				if !day.Blank && day.Clip {
+					<p class="cal-month-meta" data-show="$calShowAirtimes" style="display:none">Clip day</p>
+				}
+				if !day.Blank {
+					for _, block := range day.Blocks {
+						@calendarMonthChip(screen, block)
+					}
+					if day.MoreText() != "" {
+						<a class="cal-more" href={ templ.SafeURL(day.DayURL) }>{ day.MoreText() }</a>
+					}
+				}
+			</div>
+		}
+	</div>
+}
+
+templ calendarWindowForms(screen CalendarScreen, formKey, targetType, targetRef, start, end string) {
+	<form id={ "lock-" + formKey } method="post" action="/calendar/slot-lock" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="start" value={ start }/>
+		<input type="hidden" name="end" value={ end }/>
+		<input type="hidden" name="locked" value="true"/>
+		<label class="rw-field text-xs">
+			Kind
+			<select name="kind"><option value="">Any</option><option value="short">Short</option><option value="long">Long</option></select>
+		</label>
+		<label class="rw-field text-xs">Reason <input name="reason"/></label>
+		<button class="rw-button" type="submit">Lock window</button>
+	</form>
+	<form id={ "unlock-" + formKey } method="post" action="/calendar/slot-lock" class="mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="start" value={ start }/>
+		<input type="hidden" name="end" value={ end }/>
+		<input type="hidden" name="locked" value="false"/>
+		<button class="rw-button" type="submit">Unlock window</button>
+	</form>
+	@calendarComment(screen, "note-"+formKey, targetType, targetRef)
+}
+
+templ calendarGridEvent(screen CalendarScreen, block CalendarBlock) {
+	if block.MoreHref != "" {
+		<a class="cal-event cal-more-event" style={ templ.SafeCSS(block.Style) } href={ templ.SafeURL(block.MoreHref) }>{ block.Title }</a>
+	} else if block.Ghost {
+		<form
+			id={ block.FormID }
+			method="post"
+			action="/calendar/assign"
+			data-fill={ block.FillAction }
+			class={ "cal-event", "is-ghost", templ.KV("is-urgent", block.Urgent) }
+			style={ templ.SafeCSS(block.Style) }
+			data-on:dragover__prevent={ CalendarDragOver }
+			data-on:drop__prevent={ CalendarDropScript }
+		>
+			@calendarDropFields(screen, block)
+			<span class="cal-event-time">{ block.When }</span>
+			<span class="cal-event-title">{ block.Title }</span>
+			<button type="button" class="cal-event-more" popovertarget={ "pop-" + block.FormID } aria-label={ "Actions for " + block.Title }>…</button>
+		</form>
+	} else {
+		<article
+			class={ "cal-event", templ.KV("is-planned", block.Planned && !block.Locked), templ.KV("is-grab", block.Draggable) }
+			style={ templ.SafeCSS(block.Style) }
+			draggable={ block.DraggableAttr }
+			if block.Locked {
+				title="Published/scheduled — locked."
+			}
+			if block.Draggable {
+				data-on:dragstart={ block.DragStart }
+			}
+		>
+			<button type="button" class="cal-event-open" popovertarget={ "pop-" + block.FormID }>
+				<span class="cal-event-time">{ block.When }</span>
+				<span class="cal-event-title">{ block.Title }</span>
+				if block.Locked {
+					<span class="cal-sr">Published/scheduled — locked.</span>
+				}
+			</button>
+		</article>
+	}
+	if block.MoreHref == "" {
+		@calendarPopover(screen, block)
+	}
+}
+
+templ calendarMonthChip(screen CalendarScreen, block CalendarBlock) {
+	if block.Ghost {
+		<form
+			id={ block.FormID }
+			method="post"
+			action="/calendar/assign"
+			data-fill={ block.FillAction }
+			class={ "cal-month-chip", "is-ghost", templ.KV("is-urgent", block.Urgent) }
+			data-on:dragover__prevent={ CalendarDragOver }
+			data-on:drop__prevent={ CalendarDropScript }
+		>
+			@calendarDropFields(screen, block)
+			<button type="button" class="cal-event-open" popovertarget={ "pop-" + block.FormID }>{ block.When } { block.Title }</button>
+		</form>
+	} else {
+		<button
+			type="button"
+			class={ "cal-month-chip", templ.KV("is-planned", block.Planned && !block.Locked), templ.KV("is-grab", block.Draggable) }
+			popovertarget={ "pop-" + block.FormID }
+			draggable={ block.DraggableAttr }
+			if block.Locked {
+				title="Published/scheduled — locked."
+			}
+			if block.Draggable {
+				data-on:dragstart={ block.DragStart }
+			}
+		>{ block.When } { block.Title }</button>
+	}
+	@calendarPopover(screen, block)
+}
+
+templ calendarDropFields(screen CalendarScreen, block CalendarBlock) {
+	@calendarScope(screen, "calendar")
+	<input type="hidden" name="project_id" value=""/>
+	<input type="hidden" name="item_id" value=""/>
+	<input type="hidden" name="version" value=""/>
+	<input type="hidden" name="force" value="false"/>
+	<input type="hidden" name="publish_at" value={ block.PublishAt }/>
+	<input type="hidden" name="occurrence_id" value={ block.OccurrenceID }/>
+}
+
+templ calendarPopover(screen CalendarScreen, block CalendarBlock) {
+	<div id={ "pop-" + block.FormID } popover="auto" class="cal-popover">
+		if block.Ghost {
+			<p class="text-sm">{ block.Title }</p>
+			<p class="text-xs text-muted">{ block.Kind } { block.When }</p>
+			if block.Hint == "kino_priority" {
+				<p class="text-xs">Kino priority</p>
+			}
+			if block.OccurrenceID != "" {
+				@occurrenceForms(screen, block)
+			}
+		} else {
+			if block.Thumbnail != "" {
+				<img class="w-12 h-12 object-cover mb-1" src={ block.Thumbnail } alt="" draggable="false"/>
+			}
+			if block.ProjectID != "" {
+				<a class="text-sm underline" href={ templ.SafeURL("/stitch/" + block.ProjectID) }>{ block.Title }</a>
+			} else {
+				<p class="text-sm">{ block.Title }</p>
+			}
+			<p class="text-xs text-muted">{ block.Kind } · { block.Show } · { block.When }</p>
+			<p class="text-xs"><span class="rw-badge">{ block.Status }</span></p>
+			if block.PublishError != "" {
+				<p class="text-xs" role="status">
+					if block.PublishBlocked {
+						<strong>Automatic upload needs attention.</strong>
+					} else {
+						<strong>Automatic upload will retry.</strong>
+					}
+					{ block.PublishError }
+				</p>
+			}
+			if block.Series != "" {
+				<p class="text-xs">{ block.Series }</p>
+			}
+			if block.Locked {
+				<p class="text-xs"><i class="fa-sharp fa-solid fa-lock" aria-hidden="true"></i> Published/scheduled — locked.</p>
+			}
+			if block.HumanLocked {
+				<p class="text-xs">Human lock{ block.LockReason }</p>
+			}
+			if block.OpenFlag {
+				<p class="text-xs">Open flag</p>
+			}
+			if block.ResolvedFlag != "" {
+				<p class="text-xs">Resolved · { block.ResolvedFlag }</p>
+			}
+			if block.Comments > 0 {
+				<p class="text-xs">{ block.Comments } comments</p>
+			}
+			if block.MovedByHenry {
+				<p class="text-xs">moved by Henry</p>
+			}
+			if block.DuplicateHref != "" {
+				<a class={ block.DuplicateClass } href={ templ.SafeURL(block.DuplicateHref) }>{ block.DuplicateLabel }</a>
+			}
+			if block.ParentTitle != "" {
+				<p class="text-xs">Cut from { block.ParentTitle }</p>
+			}
+			if block.RelatedStudioHref != "" {
+				<a class="text-xs underline" href={ templ.SafeURL(block.RelatedStudioHref) }>YouTube Studio</a>
+			}
+			if block.CanMutate {
+				<form id={ "unassign-" + block.FormID } method="post" action="/calendar/unassign" class="mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+					@calendarScope(screen, "calendar")
+					<input type="hidden" name="item_id" value={ block.ItemID }/>
+					<input type="hidden" name="version" value={ block.Version }/>
+					<button class="rw-button" type="submit">Unassign</button>
+				</form>
+				<form id={ "lock-item-" + block.FormID } method="post" action="/calendar/lock" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+					@calendarScope(screen, "calendar")
+					<input type="hidden" name="item_id" value={ block.ItemID }/>
+					if block.HumanLocked {
+						<input type="hidden" name="locked" value="false"/>
+						<button class="rw-button" type="submit">Unlock</button>
+					} else {
+						<input type="hidden" name="locked" value="true"/>
+						<label class="rw-field text-xs">Reason <input name="reason"/></label>
+						<button class="rw-button" type="submit">Lock</button>
+					}
+				</form>
+			}
+			<form id={ "flag-" + block.FormID } method="post" action="/calendar/flag" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+				@calendarScope(screen, "calendar")
+				<input type="hidden" name="item_id" value={ block.ItemID }/>
+				<label class="rw-field text-xs">Needs to move <input name="reason"/></label>
+				<label class="rw-field text-xs">Window from <input type="datetime-local" name="target_from"/></label>
+				<label class="rw-field text-xs">Window to <input type="datetime-local" name="target_to"/></label>
+				<button class="rw-button" type="submit">Flag</button>
+			</form>
+			@calendarComment(screen, "item-note-"+block.FormID, "item", block.ItemID)
+		}
+	</div>
+}
+
+templ occurrenceForms(screen CalendarScreen, block CalendarBlock) {
+	<form id={ "occ-edit-" + block.FormID } method="post" action="/calendar/occurrence/edit" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="occurrence_id" value={ block.OccurrenceID }/>
+		<input type="hidden" name="version" value={ block.Version }/>
+		<label class="rw-field text-xs">When <input type="datetime-local" name="scheduled_at" value={ block.PublishAt }/></label>
+		<button class="rw-button" type="submit">Edit this occurrence</button>
+	</form>
+	<form id={ "occ-skip-" + block.FormID } method="post" action="/calendar/occurrence/skip" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="occurrence_id" value={ block.OccurrenceID }/>
+		<label class="rw-field text-xs">Skip reason <input name="reason" required/></label>
+		<button class="rw-button" type="submit">Skip</button>
+	</form>
+	if block.ProjectID != "" {
+		<form id={ "occ-unfill-" + block.FormID } method="post" action="/calendar/occurrence/unfill" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+			@calendarScope(screen, "calendar")
+			<input type="hidden" name="occurrence_id" value={ block.OccurrenceID }/>
+			<label class="rw-field text-xs">Unfill reason <input name="reason"/></label>
+			<button class="rw-button" type="submit">Unfill</button>
+		</form>
+	}
+	<form id={ "occ-flag-" + block.FormID } method="post" action="/calendar/flag" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="occurrence_id" value={ block.OccurrenceID }/>
+		<label class="rw-field text-xs">Needs to move <input name="reason"/></label>
+		<label class="rw-field text-xs">Window from <input type="datetime-local" name="target_from"/></label>
+		<label class="rw-field text-xs">Window to <input type="datetime-local" name="target_to"/></label>
+		<button class="rw-button" type="submit">Flag</button>
+	</form>
+	@calendarComment(screen, "occ-note-"+block.FormID, "occurrence", block.OccurrenceID)
+}
+
+templ calendarComment(screen CalendarScreen, formID, targetType, targetRef string) {
+	<form id={ formID } method="post" action="/calendar/comment" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@calendarScope(screen, "calendar")
+		<input type="hidden" name="target_type" value={ targetType }/>
+		<input type="hidden" name="target_ref" value={ targetRef }/>
+		<label class="rw-field text-xs">Comment <input name="body" required/></label>
+		<button class="rw-button" type="submit">Comment</button>
+	</form>
+}
+
+// SeriesPage renders the series manager and the channel cadence rules.
+templ SeriesPage(username string, screen SeriesScreen, cadence CadenceBoard) {
+	@Layout("Series", username) {
+		@Container("wide") {
+			<div class="bg-canvas text-ink">
+				<header class="flex flex-wrap items-end justify-between gap-3 mb-4">
+					<div>
+						<h1 class="text-xl">Recurring schedule</h1>
+						<p class="text-sm text-muted">Posting times create general slots. Series create slots for specific shows or topics. Manage both here.</p>
+					</div>
+					<div class="flex flex-wrap gap-2">
+						<a class="rw-button" href={ templ.SafeURL(screen.CalendarURL) }>Calendar</a>
+						<a class="rw-button" href={ templ.SafeURL("/calendar/clear?channel=" + screen.ChannelID) }>Clear future calendar…</a>
+					</div>
+				</header>
+				@SeriesManager(screen, cadence)
+			</div>
+		}
+	}
+}
+
+// SeriesManager is the proposed inbox, editor, occurrence list, and cadence rules.
+templ SeriesManager(screen SeriesScreen, cadence CadenceBoard) {
+	<div id="series-manager">
+		if screen.Notice != "" {
+			<p role="status" class="rw-panel rounded-none border border-line bg-surface p-3 mb-4">{ screen.Notice }</p>
+		}
+		<form method="get" action="/calendar/series" class="flex flex-wrap items-end gap-2 mb-4">
+			<label class="rw-field text-sm">
+				Channel
+				<select name="channel">
+					for _, ch := range screen.Channels {
+						<option value={ ch.ID } selected?={ ch.ID == screen.ChannelID }>{ ch.Name }</option>
+					}
+				</select>
+			</label>
+			<button class="rw-button" type="submit">Show</button>
+		</form>
+		@calendarNeeds(screen.Needs)
+		@CadenceRules(cadence)
+		<section class="rw-panel rounded-none border border-line bg-surface p-3 mb-4" aria-label="Proposed by agent">
+			<h2 class="text-sm mb-2">Proposed by agent</h2>
+			if len(screen.Proposed) == 0 {
+				<p class="text-sm text-muted">No proposals.</p>
+			}
+			<ul class="grid gap-3">
+				for _, row := range screen.Proposed {
+					<li class="border border-line p-2">
+						<p class="text-sm">{ row.Name }</p>
+						<p class="text-xs text-muted">{ row.Format } · { row.RRule }</p>
+						if row.Preview != "" {
+							<p class="text-xs text-muted">Preview: { row.Preview }</p>
+						}
+						<form id={ "confirm-" + row.ID } method="post" action="/calendar/series/confirm" class="flex flex-wrap gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+							@seriesScope(screen)
+							<input type="hidden" name="series_id" value={ row.ID }/>
+							<label class="rw-field text-xs">Note <input name="note"/></label>
+							<button class="rw-button" type="submit" name="approve" value="true">Confirm</button>
+							<button class="rw-button" type="submit" name="approve" value="false">Reject</button>
+						</form>
+					</li>
+				}
+			</ul>
+		</section>
+		<details class="rw-panel rounded-none border border-line bg-surface p-3 mb-4" data-signals="{titleTpl:'',descTpl:''}">
+			<summary>New series</summary>
+			@seriesEditor(screen, SeriesRow{Lead: 24, Censor: true, Source: "approved_projects", Format: "short", Version: "0"}, true)
+		</details>
+		<ul class="grid gap-3">
+			for _, row := range screen.Rows {
+				<li class="rw-panel rounded-none border border-line bg-surface p-3">
+					<p class="text-sm">{ row.Name }</p>
+					<p class="text-xs text-muted">{ row.Status } · { row.Format } · { row.Source }</p>
+					if row.Locked {
+						<p class="text-xs">Human lock { row.LockReason }</p>
+					}
+					if row.OpenCount != "" {
+						<p class="text-xs">{ row.OpenCount } open in 7 days</p>
+					}
+					if row.Next != "" {
+						<p class="text-xs text-muted">Next { row.Next }</p>
+					}
+					if row.Preview != "" {
+						<p class="text-xs text-muted">Preview: { row.Preview }</p>
+					}
+					<div class="flex flex-wrap gap-2 mt-2">
+						if row.Status == "active" {
+							@seriesState(screen, row.ID, "paused", "Pause")
+						}
+						if row.Status == "paused" {
+							@seriesState(screen, row.ID, "active", "Resume")
+						}
+						if row.Status == "ended" {
+							@seriesState(screen, row.ID, "active", "Restart series")
+						}
+						if row.Status == "active" || row.Status == "paused" {
+							@seriesState(screen, row.ID, "ended", "End")
+						}
+						<form id={ "series-lock-" + row.ID } method="post" action="/calendar/series/lock" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+							@seriesScope(screen)
+							<input type="hidden" name="series_id" value={ row.ID }/>
+							if row.Locked {
+								<input type="hidden" name="locked" value="false"/>
+								<button class="rw-button" type="submit">Unlock</button>
+							} else {
+								<input type="hidden" name="locked" value="true"/>
+								<button class="rw-button" type="submit">Lock</button>
+							}
+						</form>
+						<a class="rw-button" href={ templ.SafeURL("/calendar/series?channel=" + screen.ChannelID + "&series=" + row.ID) }>Occurrences</a>
+					</div>
+					<details class="mt-2" data-preserve-attr="open">
+						<summary class="text-xs">Edit series</summary>
+						@seriesEditor(screen, row, false)
+					</details>
+					<form id={ "series-note-" + row.ID } method="post" action="/calendar/comment" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+						@seriesScope(screen)
+						<input type="hidden" name="target_type" value="series"/>
+						<input type="hidden" name="target_ref" value={ row.ID }/>
+						<label class="rw-field text-xs">Comment <input name="body" required/></label>
+						<button class="rw-button" type="submit">Comment</button>
+					</form>
+				</li>
+			}
+		</ul>
+		if screen.Selected != nil {
+			<section class="mt-4" aria-label="Occurrences">
+				<h2 class="text-sm mb-2">{ screen.Selected.Name } occurrences</h2>
+				<ul class="grid gap-2">
+					for _, occ := range screen.Selected.Occurrences {
+						<li class="rw-panel rounded-none border border-line bg-canvas p-2">
+							<p class="text-sm">{ occ.When } · { occ.State }</p>
+							if occ.Pinned {
+								<p class="text-xs">moved by Henry</p>
+							}
+							if occ.Locked {
+								<p class="text-xs">Locked</p>
+							}
+							if occ.Overridden {
+								<p class="text-xs text-muted">Overridden</p>
+							}
+							<details data-preserve-attr="open">
+								<summary class="text-xs">Occurrence</summary>
+								<form id={ "series-occ-edit-" + occ.ID } method="post" action="/calendar/occurrence/edit" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+									@seriesScope(screen)
+									<input type="hidden" name="occurrence_id" value={ occ.ID }/>
+									<input type="hidden" name="version" value={ occ.Version }/>
+									<label class="rw-field text-xs">When <input type="datetime-local" name="scheduled_at" value={ occ.Local }/></label>
+									<button class="rw-button" type="submit">Edit this occurrence</button>
+								</form>
+								<form id={ "series-occ-skip-" + occ.ID } method="post" action="/calendar/occurrence/skip" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+									@seriesScope(screen)
+									<input type="hidden" name="occurrence_id" value={ occ.ID }/>
+									<label class="rw-field text-xs">Skip reason <input name="reason" required/></label>
+									<button class="rw-button" type="submit">Skip</button>
+								</form>
+								if occ.State == "filled" {
+									<form id={ "series-occ-unfill-" + occ.ID } method="post" action="/calendar/occurrence/unfill" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+										@seriesScope(screen)
+										<input type="hidden" name="occurrence_id" value={ occ.ID }/>
+										<label class="rw-field text-xs">Reason <input name="reason"/></label>
+										<button class="rw-button" type="submit">Unfill</button>
+									</form>
+								}
+								<form id={ "series-occ-flag-" + occ.ID } method="post" action="/calendar/flag" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+									@seriesScope(screen)
+									<input type="hidden" name="occurrence_id" value={ occ.ID }/>
+									<label class="rw-field text-xs">Needs to move <input name="reason"/></label>
+									<label class="rw-field text-xs">Window from <input type="datetime-local" name="target_from"/></label>
+									<label class="rw-field text-xs">Window to <input type="datetime-local" name="target_to"/></label>
+									<button class="rw-button" type="submit">Flag</button>
+								</form>
+								<form id={ "series-occ-note-" + occ.ID } method="post" action="/calendar/comment" class="grid gap-2 mt-2" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+									@seriesScope(screen)
+									<input type="hidden" name="target_type" value="occurrence"/>
+									<input type="hidden" name="target_ref" value={ occ.ID }/>
+									<label class="rw-field text-xs">Comment <input name="body" required/></label>
+									<button class="rw-button" type="submit">Comment</button>
+								</form>
+							</details>
+						</li>
+					}
+				</ul>
+			</section>
+		}
+	</div>
+}
+
+templ seriesScope(screen SeriesScreen) {
+	<input type="hidden" name="view" value="week"/>
+	<input type="hidden" name="date" value={ screen.Date }/>
+	<input type="hidden" name="channel" value={ screen.ChannelID }/>
+	<input type="hidden" name="surface" value="series"/>
+	<input type="hidden" name="series" value={ screen.SelectedID }/>
+}
+
+templ seriesState(screen SeriesScreen, id, state, label string) {
+	<form id={ "series-state-" + state + "-" + id } method="post" action="/calendar/series/state" data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})">
+		@seriesScope(screen)
+		<input type="hidden" name="series_id" value={ id }/>
+		<input type="hidden" name="state" value={ state }/>
+		<button class="rw-button" type="submit">{ label }</button>
+	</form>
+}
+
+templ seriesEditor(screen SeriesScreen, row SeriesRow, create bool) {
+	<form
+		id={ map[bool]string{true: "series-create", false: "series-edit-" + row.ID}[create] }
+		method="post"
+		action="/calendar/series/save"
+		class="grid gap-2 mt-3"
+		data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never'})"
+		data-signals="{titleTpl:'',descTpl:''}"
+	>
+		@seriesScope(screen)
+		if !create {
+			<input type="hidden" name="series_id" value={ row.ID }/>
+			<input type="hidden" name="version" value={ row.Version }/>
+		}
+		<label class="rw-field text-xs">Name <input name="name" required value={ row.Name }/></label>
+		<label class="rw-field text-xs">
+			Format
+			<select name="format">
+				<option value="short" selected?={ row.Format != "long" }>Short</option>
+				<option value="long" selected?={ row.Format == "long" }>Long</option>
+			</select>
+		</label>
+		<label class="rw-field text-xs">
+			Source
+			<select name="source">
+				<option value="approved_projects" selected?={ row.Source != "timeline" }>Approved projects</option>
+				<option value="timeline" selected?={ row.Source == "timeline" }>Timeline</option>
+			</select>
+		</label>
+		<fieldset class="border border-line p-2">
+			<legend class="text-xs">Repeat</legend>
+			<label class="rw-field text-xs">
+				Frequency
+				<select name="freq"><option value="WEEKLY">Weekly</option><option value="DAILY">Daily</option></select>
+			</label>
+			<div class="flex flex-wrap gap-2 text-xs">
+				for _, day := range []struct{ Code, Label string }{{"MO", "Mon"}, {"TU", "Tue"}, {"WE", "Wed"}, {"TH", "Thu"}, {"FR", "Fri"}, {"SA", "Sat"}, {"SU", "Sun"}} {
+					<label><input type="checkbox" name="day" value={ day.Code }/> { day.Label }</label>
+				}
+			</div>
+			<label class="rw-field text-xs">Hour <input name="hour" type="number" min="0" max="23" value="8"/></label>
+			<label class="rw-field text-xs">Minute <input name="minute" type="number" min="0" max="59" value="0"/></label>
+			<label class="rw-field text-xs">Interval <input name="interval" type="number" min="1" value="1"/></label>
+			<label class="rw-field text-xs">Until <input name="until" type="date"/></label>
+			<label class="rw-field text-xs">Window start <input name="window_start" placeholder="08:00"/></label>
+			<label class="rw-field text-xs">Window end <input name="window_end" placeholder="23:00"/></label>
+			<label class="rw-field text-xs">Step minutes <input name="interval_min" type="number" min="1"/></label>
+			<label class="rw-field text-xs">RRULE override <textarea name="rrule">{ row.RRule }</textarea></label>
+		</fieldset>
+		<label class="rw-field text-xs">Show <input name="show"/></label>
+		<label class="rw-field text-xs">Topic <input name="topic"/></label>
+		<label class="rw-field text-xs">Person <input name="person"/></label>
+		<label class="rw-field text-xs">Min seconds <input name="min_duration_s" type="number" min="0"/></label>
+		<label class="rw-field text-xs">Max seconds <input name="max_duration_s" type="number" min="0"/></label>
+		<label class="rw-field text-xs">Title template <input name="title_template" data-bind="titleTpl" value={ row.TitleTemplate }/></label>
+		<p class="text-xs text-muted" data-text="'Preview: ' + ($titleTpl || '').replaceAll('{show}','Kino Casino').replaceAll('{date}','Nov 3').replaceAll('{people}','PPP').replaceAll('{topic}','Quartering').replaceAll('{episode}','12').replaceAll('{n}','3')"></p>
+		<label class="rw-field text-xs">Description template <textarea name="description_template" data-bind="descTpl">{ row.DescriptionTemplate }</textarea></label>
+		<p class="text-xs text-muted">Descriptions keep the credit line and do not include source links.</p>
+		<label class="rw-field text-xs">Playlist <input name="playlist_id" value={ row.Playlist }/></label>
+		<label class="rw-field text-xs">Tags <input name="tags" value={ row.Tags }/></label>
+		<label class="rw-field text-xs">Thumbnail style <input name="thumbnail_style" value={ row.Thumb }/></label>
+		<label class="rw-field text-xs">
+			End screen
+			<select name="end_type">
+				<option value="">None</option>
+				<option value="related_video" selected?={ row.EndType == "related_video" }>Related video</option>
+				<option value="playlist" selected?={ row.EndType == "playlist" }>Playlist</option>
+				<option value="latest_in_series" selected?={ row.EndType == "latest_in_series" }>Latest in series</option>
+			</select>
+		</label>
+		<label class="rw-field text-xs">End screen ref <input name="end_ref" value={ row.EndRef }/></label>
+		<label class="rw-field text-xs">Lead hours <input name="lead_time_h" type="number" min="1" value={ row.LeadText() }/></label>
+		<label class="text-xs"><input type="checkbox" name="censor" value="true" checked?={ row.Censor }/> Censor exports</label>
+		if !create {
+			<label class="rw-field text-xs">
+				Apply to
+				<select name="scope"><option value="series">Whole series</option><option value="following">This and following</option></select>
+			</label>
+			<label class="rw-field text-xs">From occurrence <input name="from_occurrence_id"/></label>
+		}
+		<button class="rw-button" type="submit">
+			if create {
+				Create series
+			} else {
+				Save series
+			}
+		</button>
+	</form>
+}
+
+// CadenceRules is the channel cadence editor. Saving replaces every rule.
+templ CadenceRules(board CadenceBoard) {
+	<section id="cadence-rules" class="rw-panel rounded-none border border-line bg-surface p-3 mb-4" aria-label="Posting times">
+		<h2 class="text-sm mb-1">Posting times</h2>
+		if board.ChannelName != "" {
+			<p class="text-xs text-muted mb-2">{ board.ChannelName }</p>
+		}
+		<p class="text-xs text-muted mb-3">Short rules step through a daytime window. Long rules use fixed clock times. Saving replaces every rule for this channel. Agents cannot change these.</p>
+		if board.Notice != "" {
+			<p role="status" class="rw-panel rounded-none border border-line bg-canvas text-ink p-3 mb-3">{ board.Notice }</p>
+		}
+		if board.CanSave {
+			<form
+				id="cadence-form"
+				method="post"
+				action="/calendar/cadence"
+				class="grid gap-3"
+				data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, retry:'never', filterSignals:{include:/^$/}})"
+			>
+				<input type="hidden" name="rules_present" value="1"/>
+				<input type="hidden" name="channel" value={ board.ChannelID }/>
+				<input type="hidden" name="date" value={ board.Date }/>
+				<input type="hidden" name="series" value={ board.SeriesID }/>
+				<input type="hidden" name="surface" value="cadence"/>
+				<div class="flex flex-wrap gap-2">
+					<button class="rw-button" type="submit" name="op" value="save">Save posting times</button>
+					<button class="rw-button" type="submit" name="op" value="add-short">Add short interval</button>
+					<button class="rw-button" type="submit" name="op" value="add-long">Add long fixed time</button>
+				</div>
+				if len(board.Rules) == 0 {
+					<p class="text-sm text-muted">No posting rules. Saving now removes this channel's posting times. Recurring series are managed separately above.</p>
+				}
+				for _, row := range board.Rules {
+					<fieldset class="border border-line p-2">
+						<legend class="text-xs">{ row.Legend() }</legend>
+						<input type="hidden" name={ row.Field("kind") } value={ row.Kind }/>
+						if row.ID != "" {
+							<input type="hidden" name={ row.Field("id") } value={ row.ID }/>
+						}
+						<div class="flex flex-wrap gap-2 text-xs">
+							for _, day := range CadenceWeekdays() {
+								<label>
+									<input type="checkbox" name={ row.Field("day") } value={ day.Value } checked?={ row.OnDay(day.N) }/>
+									{ " " }
+									{ day.Label }
+								</label>
+							}
+						</div>
+						if row.Long() {
+							<input type="hidden" name={ row.Field("start") } value={ row.Start }/>
+							<input type="hidden" name={ row.Field("end") } value={ row.End }/>
+							<input type="hidden" name={ row.Field("interval") } value={ row.Interval }/>
+							<input type="hidden" name={ row.Field("interval_max") } value={ row.IntervalMax }/>
+							<label class="rw-field text-xs">Clock times <input name={ row.Field("fixed") } value={ row.Fixed } placeholder="09:00, 12:00, 15:00"/></label>
+						} else {
+							<input type="hidden" name={ row.Field("fixed") } value=""/>
+							<label class="rw-field text-xs">Window start <input type="time" step="60" name={ row.Field("start") } value={ row.Start }/></label>
+							<label class="rw-field text-xs">Window end <input type="time" step="60" name={ row.Field("end") } value={ row.End }/></label>
+							<label class="rw-field text-xs">Minimum minutes <input type="number" min="1" name={ row.Field("interval") } value={ row.Interval }/></label>
+							<label class="rw-field text-xs">Maximum minutes <input type="number" min="1" name={ row.Field("interval_max") } value={ row.IntervalMax }/></label>
+							<p class="text-xs text-muted">Slots step by the minimum. The maximum stays on the rule.</p>
+						}
+						<label class="text-xs">
+							<input type="hidden" name={ row.Field("enabled") } value="false"/>
+							<input type="checkbox" name={ row.Field("enabled") } value="true" checked?={ row.Enabled }/>
+							{ " " }
+							Enabled
+						</label>
+						<button class="rw-button" type="submit" name="op" value={ "remove:" + row.Index }>Remove</button>
+					</fieldset>
+				}
+				if len(board.Rules) > 0 {
+					<button class="rw-button" type="submit" name="op" value="save">Save posting times</button>
+				}
+			</form>
+		}
+	</section>
+}

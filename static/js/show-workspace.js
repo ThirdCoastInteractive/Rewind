@@ -126,6 +126,12 @@ function buildLivePreview(state, noteID) {
   let cueSource = null;
   for (let number = 1; number <= state.doc.lines; number += 1) {
     const line = state.doc.line(number);
+    for (const match of line.text.matchAll(/(?:https?:\/\/|rewind:\/\/)[^\s)]+/g)) {
+      ranges.push(Decoration.mark({ class: 'sn-readable-url' }).range(line.from + match.index, line.from + match.index + match[0].length));
+    }
+    for (const match of line.text.matchAll(/`[^`]+`|\b\d+:\d{2}(?::\d{2})?\b/g)) {
+      ranges.push(Decoration.mark({ class: 'sn-code-cue' }).range(line.from + match.index, line.from + match.index + match[0].length));
+    }
     const heading = line.text.match(/^(#{1,6})\s+/);
     if (heading) cueSource = null;
     if (heading && line.number !== active) {
@@ -273,6 +279,7 @@ function setupEditor(root) {
       markdown(),
       EditorView.lineWrapping,
       EditorView.editable.of(root.dataset.role !== 'viewer'),
+      EditorState.readOnly.of(root.dataset.role === 'viewer'),
       Prec.highest(keymap.of([{ key: 'Tab', run: indentWithTab }, { key: 'Enter', run: slashCommand }, ...yUndoManagerKeymap, ...defaultKeymap])),
       yCollab(ytext, provider.awareness, { undoManager }),
       livePreview(noteID),
@@ -298,7 +305,7 @@ function setupEditor(root) {
 
 function setConnectionStatus(status) {
   document.querySelectorAll('[data-collab-status]').forEach((el) => {
-    el.textContent = status === 'saved' || status === 'connected' ? 'Saved · live' : status;
+    el.textContent = status === 'saved' ? 'Saved · Connected' : status === 'connected' ? 'Connected' : status;
     el.dataset.status = status;
   });
 }
@@ -315,7 +322,11 @@ function applyLayout(layout) {
     panel.hidden = !visible.has(panel.dataset.workspacePanel);
   });
   root.dataset.currentLayout = layout;
-  document.querySelectorAll('[data-layout]').forEach((button) => button.classList.toggle('is-active', button.dataset.layout === layout));
+  document.querySelectorAll('[data-layout]').forEach((button) => {
+    const active = button.dataset.layout === layout;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
   localStorage.setItem(`rewind:show-layout:${document.body.dataset.showNoteId || ''}`, layout);
 }
 
@@ -432,9 +443,26 @@ function reviewActionButton(noteID, threadID, status, label) {
   button.className = 'btn-ghost btn-sm';
   button.textContent = label;
   button.addEventListener('click', async () => {
-    await pageFetch(`/api/show-notes/${noteID}/reviews/${threadID}/status`, {
+    button.disabled = true;
+    const response = await pageFetch(`/api/show-notes/${noteID}/reviews/${threadID}/status`, {
       method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status }),
     });
+    if (!response.ok) {
+      button.disabled = false;
+      let message = 'Could not update this review';
+      try {
+        const payload = await response.json();
+        if (payload?.message) message = payload.message;
+      } catch {
+        // The status is enough when the body is not JSON.
+      }
+      const note = document.createElement('p');
+      note.className = 'sn-review-error';
+      note.textContent = message;
+      button.parentElement?.querySelector('.sn-review-error')?.remove();
+      button.parentElement?.appendChild(note);
+      return;
+    }
     await refreshRoom(noteID);
   });
   return button;
@@ -520,6 +548,7 @@ function setupWorkspace(root) {
   applyLayout(saved);
   document.querySelectorAll('[data-layout]').forEach((button) => button.addEventListener('click', () => applyLayout(button.dataset.layout)));
   document.querySelectorAll('[data-command]').forEach((button) => button.addEventListener('click', () => {
+    if (root.dataset.role === 'viewer') return;
     const view = window.__rewindShowDocument && window.__rewindShowDocument.view;
     if (!view) return;
     view.dispatch({ changes: { from: view.state.selection.main.head, insert: button.dataset.command } });

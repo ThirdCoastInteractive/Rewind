@@ -1,0 +1,171 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/329ac124/thumb_916.jpg",
+ "video": "2044fe08-46cd-56a0-82a2-3f52de00cca9",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#E00000",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#FFC400"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#16130A"
+  },
+  {
+   "type": "frame",
+   "t": 677.4,
+   "crop": [
+    383.5,
+    54.0,
+    1576.4,
+    1026.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 688.0,
+   "crop": [
+    2.9,
+    0.0,
+    352.4,
+    232.5
+   ],
+   "box": [
+    307,
+    1320,
+    466,
+    310
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#FFC400",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "LINES IN",
+     "#FFE600"
+    ]
+   ],
+   "xy": [
+    540,
+    870
+   ],
+   "size": 211,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "CAKE ICING?!",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    540,
+    1085
+   ],
+   "size": 188,
+   "anchor": "center",
+   "effect": {}
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FFC400"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FFC400"
+  }
+ ]
+}

@@ -20,6 +20,11 @@ func LangFromFilename(name string) string {
 		return "und"
 	}
 	cand := parts[len(parts)-1]
+	// yt-dlp writes automatic tracks as name.en.auto.vtt or name.en-auto.vtt.
+	// "auto" is not a language, and en-auto is not BCP-47. The stored tag is en.
+	if cand == "auto" && len(parts) >= 2 {
+		cand = parts[len(parts)-2]
+	}
 	if cand == "captions" || cand == "video" || cand == "src" || cand == "auto" {
 		return "und"
 	}
@@ -28,6 +33,7 @@ func LangFromFilename(name string) string {
 		cand = strings.TrimSuffix(parts[len(parts)-2], "-orig")
 	}
 	cand = strings.TrimSuffix(cand, "-orig")
+	cand = strings.TrimSuffix(cand, "-auto")
 	if langTagRe.MatchString(cand) {
 		return cand
 	}

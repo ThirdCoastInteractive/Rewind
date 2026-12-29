@@ -15,22 +15,17 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/catalog"
 	"thirdcoast.systems/rewind/internal/channelid"
+	"thirdcoast.systems/rewind/internal/creators"
 	"thirdcoast.systems/rewind/internal/db"
-	"thirdcoast.systems/rewind/internal/osint"
-	"thirdcoast.systems/rewind/internal/wiki"
 )
 
-// HandleChannelsPage serves GET /channels, listing every uploader in the
-// archive with aggregate stats.
+// HandleChannelsPage serves the legacy /channels redirect to creator management.
 func HandleChannelsPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		_, username, err := sm.GetSession(c.Request())
-		if err != nil {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
 			return c.Redirect(302, "/login")
 		}
-
-		// Fast shell; the list loads asynchronously via /api/channels/index.
-		return templates.Channels(username).Render(c.Request().Context(), c.Response())
+		return c.Redirect(302, "/creators")
 	}
 }
 
@@ -41,26 +36,37 @@ func HandleIndexChannelCatalog(sm *auth.SessionManager, dbc *db.DatabaseConnecti
 		if err != nil {
 			return c.Redirect(302, "/login")
 		}
-		name := strings.TrimSpace(c.FormValue("uploader"))
 		ctx := c.Request().Context()
 		q := dbc.Queries(ctx)
-		overview, err := q.GetChannelOverview(ctx, name)
-		if err != nil {
-			return c.Redirect(302, "/channels")
+		var ch *db.Channel
+		if rawID := strings.TrimSpace(c.FormValue("channel_id")); rawID != "" {
+			var id pgtype.UUID
+			if err := id.Scan(rawID); err != nil || !id.Valid {
+				return echo.NewHTTPError(400, "invalid channel_id")
+			}
+			ch, err = q.GetChannel(ctx, id)
+		} else {
+			name := strings.TrimSpace(c.FormValue("uploader"))
+			matches, lookupErr := creators.New(dbc).LookupChannelsByUploader(ctx, name)
+			if lookupErr != nil || len(matches) != 1 {
+				return c.Redirect(302, "/creators?q="+url.QueryEscape(name))
+			}
+			var id pgtype.UUID
+			_ = id.Scan(matches[0].ID)
+			ch, err = q.GetChannel(ctx, id)
 		}
-		ch := lookupChannelByURL(ctx, q, overview)
-		if ch == nil {
+		if err != nil || ch == nil {
 			return echo.NewHTTPError(404, "channel identity not found")
 		}
 		if catalog.SkipPlatform(ch.Platform) {
-			return c.Redirect(302, "/channels/view?name="+url.QueryEscape(name))
+			return c.Redirect(302, "/creators/channels/"+ch.ID.String())
 		}
 		refresh := c.FormValue("refresh") == "true"
 		if _, err := catalog.IndexChannel(ctx, q, ch, userID, refresh); err != nil {
 			slog.Error("failed to create channel catalog crawls", "error", err, "channel_id", ch.ID)
 			return echo.NewHTTPError(500, "could not start catalog")
 		}
-		return c.Redirect(302, "/channels/view?name="+url.QueryEscape(name))
+		return c.Redirect(302, "/creators/channels/"+ch.ID.String())
 	}
 }
 
@@ -89,70 +95,81 @@ func HandleCatalogCrawlControl(sm *auth.SessionManager, dbc *db.DatabaseConnecti
 // channel's stats and its archived videos.
 func HandleChannelViewPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		_, username, err := sm.GetSession(c.Request())
+		_, _, err := common.RequireSessionUser(c, sm)
 		if err != nil {
 			return c.Redirect(302, "/login")
 		}
-
 		name := strings.TrimSpace(c.QueryParam("name"))
 		if name == "" {
-			return c.Redirect(302, "/channels")
+			return c.Redirect(302, "/creators")
 		}
-
 		ctx := c.Request().Context()
-		q := dbc.Queries(ctx)
-
-		overview, err := q.GetChannelOverview(ctx, name)
+		matches, err := creators.New(dbc).LookupChannelsByUploader(ctx, name)
 		if err != nil {
-			// Unknown uploader (or query failure): the index is the safe landing.
-			return c.Redirect(302, "/channels")
+			slog.Error("legacy channel lookup failed", "error", err, "uploader", name)
+			return c.Redirect(302, "/creators?q="+url.QueryEscape(name))
 		}
-
-		sort := "published-newest"
-		videoParams := &db.ListVideosPaginatedParams{
-			Uploader:  &name,
-			SortOrder: sort,
-			PageLimit: 60,
+		if len(matches) != 1 {
+			return c.Redirect(302, "/creators?q="+url.QueryEscape(name))
 		}
-		common.WithActorTenant(c, videoParams)
-		videos, err := q.ListVideosPaginated(ctx, videoParams)
-		if err != nil {
-			slog.Error("failed to list channel videos", "error", err, "uploader", name)
-			videos = nil
-		}
-
-		var edges []*db.ListChannelEdgesForChannelRow
-		var crawls []*db.CatalogCrawl
-		var vaultPages []wiki.Page
-		var channelID pgtype.UUID
-		homeSlug := wiki.SlugFromName(overview.Uploader)
-		skipCatalog := catalog.SkipPlatform(channelid.PlatformFromSrc(overview.ChannelURL)) ||
-			catalog.SkipPlatform(channelid.PlatformFromSrc(overview.UploaderURL))
-		if ch := lookupChannelByURL(ctx, q, overview); ch != nil {
-			channelID = ch.ID
-			if catalog.SkipPlatform(ch.Platform) {
-				skipCatalog = true
-			}
-			edges, err = q.ListChannelEdgesForChannel(ctx, ch.ID)
-			if err != nil {
-				slog.Error("failed to list channel edges", "error", err, "uploader", name)
-				edges = nil
-			}
-			crawls, err = q.ListCatalogCrawlsForChannel(ctx, ch.ID)
-			if err != nil {
-				slog.Error("failed to list channel catalog crawls", "error", err, "channel_id", ch.ID)
-				crawls = nil
-			}
-			vaultPages, _ = wikiStore(dbc).PagesForChannel(ctx, ch.ID)
-			vaultPages = decorateWikiPages(vaultPages, wikiClipLookup(ctx, dbc))
-		}
-		eng, engErr := osint.LoadChannelEngagement(ctx, dbc.Pool, name, channelID)
-		if engErr != nil {
-			slog.Error("failed to load channel comment engagement", "error", engErr, "uploader", name)
-		}
-
-		return templates.ChannelView(overview, videos, username, edges, crawls, skipCatalog, vaultPages, homeSlug, eng).Render(ctx, c.Response())
+		return c.Redirect(302, "/creators/channels/"+matches[0].ID)
 	}
+}
+
+// HandleChannelUUIDViewPage renders one channel identity and only its UUID-linked videos.
+func HandleChannelUUIDViewPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		_, username, err := common.RequireSessionUser(c, sm)
+		if err != nil {
+			return c.Redirect(302, "/login")
+		}
+		id, err := common.RequireUUIDParam(c, "id")
+		if err != nil {
+			return c.Redirect(302, "/creators")
+		}
+		ctx := c.Request().Context()
+		serviceChannel, err := creators.New(dbc).ChannelByID(ctx, id.String())
+		if err != nil {
+			return c.Redirect(302, "/creators")
+		}
+		channel, err := dbc.Queries(ctx).GetChannel(ctx, id)
+		if err != nil {
+			return c.Redirect(302, "/creators")
+		}
+		params := &db.ListVideosByChannelIDParams{ChannelRowID: id, PageLimit: 60}
+		tenantProbe := &db.ListVideosPaginatedParams{}
+		common.WithActorTenant(c, tenantProbe)
+		params.TenantID = tenantProbe.TenantID
+		rows, err := dbc.Queries(ctx).ListVideosByChannelID(ctx, params)
+		if err != nil {
+			slog.Error("list channel videos", "error", err, "channel_id", id)
+			rows = nil
+		}
+		videos := channelVideoCardsByID(rows)
+		var edges []*db.ListChannelEdgesForChannelRow
+		if found, edgeErr := dbc.Queries(ctx).ListChannelEdgesForChannel(ctx, id); edgeErr == nil {
+			edges = found
+		}
+		crawls, _ := dbc.Queries(ctx).ListCatalogCrawlsForChannel(ctx, id)
+		vaultPages, _ := wikiStore(dbc).PagesForChannel(ctx, id)
+		vaultPages = decorateWikiPages(vaultPages, wikiClipLookup(ctx, dbc))
+		protected, _ := dbc.Queries(ctx).GetChannelProtectionByID(ctx, id)
+		return templates.ChannelIdentityView(channel, serviceChannel, videos, edges, crawls, vaultPages, protected, username).Render(ctx, c.Response())
+	}
+}
+
+func channelVideoCardsByID(rows []*db.ListVideosByChannelIDRow) []*db.ListVideosPaginatedRow {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]*db.ListVideosPaginatedRow, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		out = append(out, &db.ListVideosPaginatedRow{ID: row.ID, CreatedAt: row.CreatedAt, Title: row.Title, Uploader: row.Uploader, Media: row.Media, Format: row.Format, UploadDate: row.UploadDate, DurationSeconds: row.DurationSeconds, ViewCount: row.ViewCount, LikeCount: row.LikeCount, CommentCount: row.CommentCount, ThumbGradientStart: row.ThumbGradientStart, ThumbGradientEnd: row.ThumbGradientEnd, ThumbGradientAngle: row.ThumbGradientAngle, ClipCount: row.ClipCount, MarkerCount: row.MarkerCount, ArchivedByUsername: row.ArchivedByUsername})
+	}
+	return out
 }
 
 // HandleIndexChannelMetadata serves POST /channels/view/index-metadata.
@@ -165,21 +182,31 @@ func HandleIndexChannelMetadata(sm *auth.SessionManager, dbc *db.DatabaseConnect
 			return c.Redirect(302, "/login")
 		}
 
-		name := strings.TrimSpace(c.FormValue("uploader"))
-		if name == "" {
-			return c.Redirect(302, "/channels")
-		}
-
 		ctx := c.Request().Context()
 		q := dbc.Queries(ctx)
-		overview, err := q.GetChannelOverview(ctx, name)
-		if err != nil {
-			return c.Redirect(302, "/channels")
+		var channel *db.Channel
+		if rawID := strings.TrimSpace(c.FormValue("channel_id")); rawID != "" {
+			var id pgtype.UUID
+			if err := id.Scan(rawID); err != nil || !id.Valid {
+				return echo.NewHTTPError(400, "invalid channel_id")
+			}
+			channel, err = q.GetChannel(ctx, id)
+		} else {
+			name := strings.TrimSpace(c.FormValue("uploader"))
+			matches, lookupErr := creators.New(dbc).LookupChannelsByUploader(ctx, name)
+			if lookupErr != nil || len(matches) != 1 {
+				return c.Redirect(302, "/creators?q="+url.QueryEscape(name))
+			}
+			var id pgtype.UUID
+			_ = id.Scan(matches[0].ID)
+			channel, err = q.GetChannel(ctx, id)
 		}
-
-		channelURL := strings.TrimSpace(overview.ChannelURL)
+		if err != nil || channel == nil {
+			return c.Redirect(302, "/creators")
+		}
+		channelURL := strings.TrimSpace(channel.CanonicalURL)
 		if channelURL == "" {
-			return c.Redirect(302, "/channels/view?name="+url.QueryEscape(name))
+			return c.Redirect(302, "/creators/channels/"+channel.ID.String())
 		}
 
 		job, err := q.EnqueueMetadataCatalogJob(ctx, &db.EnqueueMetadataCatalogJobParams{
@@ -187,16 +214,48 @@ func HandleIndexChannelMetadata(sm *auth.SessionManager, dbc *db.DatabaseConnect
 			ArchivedBy: userUUID,
 		})
 		if err != nil {
-			slog.Error("failed to enqueue metadata catalog", "error", err, "uploader", name, "url", channelURL)
+			slog.Error("failed to enqueue metadata catalog", "error", err, "uploader", channel.Uploader, "url", channelURL)
 			return c.Redirect(302, "/jobs")
 		}
 
-		slog.Info("enqueued metadata catalog", "job_id", job.ID, "uploader", name, "url", channelURL)
+		slog.Info("enqueued metadata catalog", "job_id", job.ID, "uploader", channel.Uploader, "url", channelURL)
 		return c.Redirect(302, "/jobs/"+job.ID.String())
 	}
 }
 
-func lookupChannelByURL(ctx context.Context, q *db.Queries, overview *db.GetChannelOverviewRow) *db.Channel {
+func channelVideoCards(rows []*db.ListVideosByUploaderRow) []*db.ListVideosPaginatedRow {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]*db.ListVideosPaginatedRow, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		out = append(out, &db.ListVideosPaginatedRow{
+			ID:                 row.ID,
+			CreatedAt:          row.CreatedAt,
+			Title:              row.Title,
+			Uploader:           row.Uploader,
+			Media:              row.Media,
+			Format:             row.Format,
+			UploadDate:         row.UploadDate,
+			DurationSeconds:    row.DurationSeconds,
+			ViewCount:          row.ViewCount,
+			LikeCount:          row.LikeCount,
+			CommentCount:       row.CommentCount,
+			ThumbGradientStart: row.ThumbGradientStart,
+			ThumbGradientEnd:   row.ThumbGradientEnd,
+			ThumbGradientAngle: row.ThumbGradientAngle,
+			ClipCount:          row.ClipCount,
+			MarkerCount:        row.MarkerCount,
+			ArchivedByUsername: row.ArchivedByUsername,
+		})
+	}
+	return out
+}
+
+func lookupChannelByURL(ctx context.Context, q analyzerChannelReader, overview *db.GetChannelOverviewRow) *db.Channel {
 	if overview == nil {
 		return nil
 	}

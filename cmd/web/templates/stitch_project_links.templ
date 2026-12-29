@@ -1,0 +1,72 @@
+package templates
+
+import (
+	"fmt"
+	"strings"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+templ StitchProjectLinks(projectID string, snapshot stitch.Snapshot, parentID, parentTitle, youtubeID string, uploads []YouTubeUploadView, readOnly bool, unlockNotice string) {
+	<div id="stitch-project-links">
+		<h3>Project links</h3>
+		@StitchProjectUploads(uploads)
+		if projectHasUpload(youtubeID, uploads) {
+			<form id="stitch-unlock-form" data-on:submit__prevent={ stitchProjectLinkAction(projectID, "unlock", "stitch-unlock-form") }>
+				<button type="submit">Unlock for edits</button>
+			</form>
+			<p class="stitch-muted">The YouTube video and calendar slot stay. Export again, then reupload.</p>
+			if unlockNotice != "" {
+				<p id="stitch-unlock-status" class="stitch-muted">{ unlockNotice }</p>
+			}
+		}
+		if parentID != "" {
+			<p>Parent project: <a href={ "/stitch/projects/" + parentID }>{ parentTitle }</a></p>
+		} else {
+			<p class="stitch-muted">No parent project</p>
+		}
+		if readOnly {
+			<p class="stitch-muted">Copy this project to change project links.</p>
+		} else {
+			<form id="stitch-parent-form" data-on:submit__prevent={ stitchProjectLinkAction(projectID, "parent-html", "stitch-parent-form") }>
+				<label>Parent project ID<input name="parent_project_id" value={ parentID }/></label>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(snapshot.Revision) }/>
+				<button type="submit">Save parent</button>
+			</form>
+			<form id="stitch-parent-clear-form" data-on:submit__prevent={ stitchProjectLinkAction(projectID, "parent-html", "stitch-parent-clear-form") }><input type="hidden" name="parent_project_id" value=""/><input type="hidden" name="clear" value="true"/><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(snapshot.Revision) }/><button type="submit">Clear parent</button></form>
+			<form id="stitch-youtube-id-form" data-on:submit__prevent={ stitchProjectLinkAction(projectID, "youtube-id-html", "stitch-youtube-id-form") }>
+				<label>YouTube video ID<input name="youtube_video_id" maxlength="128" value={ youtubeID }/></label>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(snapshot.Revision) }/>
+				<button type="submit">Save YouTube ID</button>
+			</form>
+			<form id="stitch-youtube-id-clear-form" data-on:submit__prevent={ stitchProjectLinkAction(projectID, "youtube-id-html", "stitch-youtube-id-clear-form") }><input type="hidden" name="youtube_video_id" value=""/><input type="hidden" name="clear" value="true"/><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(snapshot.Revision) }/><button type="submit">Clear YouTube ID</button></form>
+		}
+	</div>
+}
+
+templ StitchProjectUploads(uploads []YouTubeUploadView) {
+	<div id="stitch-project-youtube-uploads" class="mt-3 space-y-2">
+		if len(uploads) == 0 {
+			<p class="stitch-muted">No upload has been confirmed for this project.</p>
+		} else {
+			for _, upload := range uploads {
+				@YouTubeUploadBadge(upload)
+			}
+		}
+	</div>
+}
+
+func stitchProjectLinkAction(projectID, action, selector string) string {
+	return fmt.Sprintf("@post('/api/stitch/projects/%s/%s', {contentType:'form', selector:'#%s'})", projectID, action, selector)
+}
+
+func projectHasUpload(youtubeID string, uploads []YouTubeUploadView) bool {
+	if strings.TrimSpace(youtubeID) != "" {
+		return true
+	}
+	for _, upload := range uploads {
+		if upload.Status == "uploaded" {
+			return true
+		}
+	}
+	return false
+}

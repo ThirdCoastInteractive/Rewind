@@ -50,9 +50,9 @@ func databaseHref(sort string, noise bool) string {
 
 func databaseSortClass(current, want string) string {
 	if current == want {
-		return "text-white border-b-2 border-white pb-0.5"
+		return "text-white border-b border-white pb-0.5"
 	}
-	return "text-white/50 hover:text-white"
+	return "text-muted hover:text-white"
 }
 
 func formatExecMs(ms float64) string {
@@ -70,7 +70,7 @@ templ AdminDatabase(username string, page AdminDatabasePage) {
 
 templ AdminDatabaseContent(page AdminDatabasePage) {
 	@Container("wide") {
-		@components.AdminPageHeader("DATABASE", "/admin")
+		@components.AdminPageHeader("Database", "/admin")
 		if page.AlertMsg != "" {
 			@Alert(page.AlertType, page.AlertMsg)
 		}
@@ -89,28 +89,28 @@ templ AdminDatabaseContent(page AdminDatabasePage) {
 		<div class="grid grid-cols-2 md:grid-cols-3 gap-3 mb-6">
 			<div class="info-box">
 				<div class="section-label mb-1">POOL TOTAL</div>
-				<div class="text-xl font-mono text-white">{ format.Itoa32(page.TotalConns) }</div>
+				<div class="text-xl font-sans text-white">{ format.Itoa32(page.TotalConns) }</div>
 			</div>
 			<div class="info-box">
 				<div class="section-label mb-1">POOL IDLE</div>
-				<div class="text-xl font-mono text-white">{ format.Itoa32(page.IdleConns) }</div>
+				<div class="text-xl font-sans text-white">{ format.Itoa32(page.IdleConns) }</div>
 			</div>
 			<div class="info-box">
 				<div class="section-label mb-1">POOL ACQUIRED</div>
-				<div class="text-xl font-mono text-white">{ format.Itoa32(page.AcquiredConns) }</div>
+				<div class="text-xl font-sans text-white">{ format.Itoa32(page.AcquiredConns) }</div>
 			</div>
 		</div>
 		<div class="section-label mb-2">ACTIVITY</div>
 		if len(page.Activity) == 0 {
 			<div class="info-box mb-6">
-				<div class="text-sm font-mono text-white/60">No pg_stat_activity rows returned.</div>
+				<div class="text-sm font-sans text-muted">No pg_stat_activity rows returned.</div>
 			</div>
 		} else {
 			<div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
 				for _, row := range page.Activity {
 					<div class="info-box">
 						<div class="section-label mb-1">{ row.State }</div>
-						<div class="text-xl font-mono text-white">{ format.Itoa64(row.Count) }</div>
+						<div class="text-xl font-sans text-white">{ format.Itoa64(row.Count) }</div>
 					</div>
 				}
 			</div>
@@ -119,22 +119,22 @@ templ AdminDatabaseContent(page AdminDatabasePage) {
 			<div>
 				<div class="section-label">STATEMENTS</div>
 				if page.StatsReset != "" {
-					<p class="text-xs font-mono text-white/40 mt-1">Since { page.StatsReset }. Totals are cumulative until cleared.</p>
+					<p class="text-xs font-sans text-muted mt-1">Since { page.StatsReset }. Totals are cumulative until cleared.</p>
 				} else {
-					<p class="text-xs font-mono text-white/40 mt-1">Totals are cumulative until cleared.</p>
+					<p class="text-xs font-sans text-muted mt-1">Totals are cumulative until cleared.</p>
 				}
 			</div>
 			if !page.StatementsMissing {
-				<div class="flex flex-wrap items-center gap-3 text-xs font-mono uppercase tracking-wider">
+				<div class="flex flex-wrap items-center gap-3 text-xs font-sans uppercase tracking-wider">
 					<nav class="flex gap-3" aria-label="Sort statements">
 						<a class={ databaseSortClass(page.Sort, "total") } href={ templ.SafeURL(databaseHref("total", page.ShowNoise)) }>Total</a>
 						<a class={ databaseSortClass(page.Sort, "mean") } href={ templ.SafeURL(databaseHref("mean", page.ShowNoise)) }>Mean</a>
 						<a class={ databaseSortClass(page.Sort, "calls") } href={ templ.SafeURL(databaseHref("calls", page.ShowNoise)) }>Calls</a>
 					</nav>
 					if page.ShowNoise {
-						<a class="text-white/50 hover:text-white" href={ templ.SafeURL(databaseHref(page.Sort, false)) }>Hide utilities</a>
+						<a class="text-muted hover:text-white" href={ templ.SafeURL(databaseHref(page.Sort, false)) }>Hide utilities</a>
 					} else {
-						<a class="text-white/50 hover:text-white" href={ templ.SafeURL(databaseHref(page.Sort, true)) }>Show utilities</a>
+						<a class="text-muted hover:text-white" href={ templ.SafeURL(databaseHref(page.Sort, true)) }>Show utilities</a>
 					}
 				</div>
 			}
@@ -149,7 +149,7 @@ templ AdminDatabaseContent(page AdminDatabasePage) {
 					for _, stmt := range page.Statements {
 						@components.TableRow(false, "") {
 							@components.TableCell(true) {
-								<span class="text-xs text-white/80 break-all">{ stmt.Query }</span>
+								<code class="text-xs text-white/80 break-all">{ stmt.Query }</code>
 							}
 							@components.TableCell(true) {
 								{ format.Itoa64(stmt.Calls) }

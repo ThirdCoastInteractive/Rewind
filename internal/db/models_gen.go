@@ -23,6 +23,7 @@ const (
 	ExportStatusProcessing ExportStatus = "processing"
 	ExportStatusReady      ExportStatus = "ready"
 	ExportStatusError      ExportStatus = "error"
+	ExportStatusCancelled  ExportStatus = "cancelled"
 )
 
 func (e *ExportStatus) Scan(src interface{}) error {
@@ -65,7 +66,8 @@ func (e ExportStatus) Valid() bool {
 	case ExportStatusQueued,
 		ExportStatusProcessing,
 		ExportStatusReady,
-		ExportStatusError:
+		ExportStatusError,
+		ExportStatusCancelled:
 		return true
 	}
 	return false
@@ -77,6 +79,7 @@ func AllExportStatusValues() []ExportStatus {
 		ExportStatusProcessing,
 		ExportStatusReady,
 		ExportStatusError,
+		ExportStatusCancelled,
 	}
 }
 
@@ -87,6 +90,7 @@ const (
 	JobStatusProcessing JobStatus = "processing"
 	JobStatusSucceeded  JobStatus = "succeeded"
 	JobStatusFailed     JobStatus = "failed"
+	JobStatusCancelled  JobStatus = "cancelled"
 )
 
 func (e *JobStatus) Scan(src interface{}) error {
@@ -129,7 +133,8 @@ func (e JobStatus) Valid() bool {
 	case JobStatusQueued,
 		JobStatusProcessing,
 		JobStatusSucceeded,
-		JobStatusFailed:
+		JobStatusFailed,
+		JobStatusCancelled:
 		return true
 	}
 	return false
@@ -141,6 +146,7 @@ func AllJobStatusValues() []JobStatus {
 		JobStatusProcessing,
 		JobStatusSucceeded,
 		JobStatusFailed,
+		JobStatusCancelled,
 	}
 }
 
@@ -329,6 +335,30 @@ type APIToken struct {
 	RevokedAt  pgtype.Timestamptz `db:"revoked_at" json:"RevokedAt"`
 }
 
+type AgentActivityEvent struct {
+	ID         int64              `db:"id" json:"ID"`
+	SessionID  string             `db:"session_id" json:"SessionID"`
+	CallID     pgtype.UUID        `db:"call_id" json:"CallID"`
+	Tool       string             `db:"tool" json:"Tool"`
+	Status     string             `db:"status" json:"Status"`
+	DurationMs int64              `db:"duration_ms" json:"DurationMs"`
+	Resources  []byte             `db:"resources" json:"Resources"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Profile    []byte             `db:"profile" json:"Profile"`
+}
+
+type AgentActivitySession struct {
+	ID               string             `db:"id" json:"ID"`
+	UserID           pgtype.UUID        `db:"user_id" json:"UserID"`
+	TenantID         pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Client           string             `db:"client" json:"Client"`
+	ActiveCalls      int32              `db:"active_calls" json:"ActiveCalls"`
+	StartedAt        pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
+	LastSeenAt       pgtype.Timestamptz `db:"last_seen_at" json:"LastSeenAt"`
+	Profile          []byte             `db:"profile" json:"Profile"`
+	ProfileUpdatedAt pgtype.Timestamptz `db:"profile_updated_at" json:"ProfileUpdatedAt"`
+}
+
 type AgentConversation struct {
 	ID        pgtype.UUID        `db:"id" json:"ID"`
 	UserID    pgtype.UUID        `db:"user_id" json:"UserID"`
@@ -387,6 +417,108 @@ type AgentToolCall struct {
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 }
 
+type ArchiveCaptionCoverage struct {
+	VideoID   pgtype.UUID        `db:"video_id" json:"VideoID"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	State     string             `db:"state" json:"State"`
+}
+
+type AudioEventSet struct {
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	ModelDigest       string             `db:"model_digest" json:"ModelDigest"`
+	ConfigHash        string             `db:"config_hash" json:"ConfigHash"`
+	Status            string             `db:"status" json:"Status"`
+	Coverage          []byte             `db:"coverage" json:"Coverage"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	ConfigVersion     string             `db:"config_version" json:"ConfigVersion"`
+}
+
+type CadenceRule struct {
+	ID             pgtype.UUID   `db:"id" json:"ID"`
+	ChannelID      pgtype.UUID   `db:"channel_id" json:"ChannelID"`
+	Kind           string        `db:"kind" json:"Kind"`
+	DaysOfWeek     []int32       `db:"days_of_week" json:"DaysOfWeek"`
+	StartTime      pgtype.Time   `db:"start_time" json:"StartTime"`
+	EndTime        pgtype.Time   `db:"end_time" json:"EndTime"`
+	IntervalMin    int32         `db:"interval_min" json:"IntervalMin"`
+	IntervalMaxMin int32         `db:"interval_max_min" json:"IntervalMaxMin"`
+	FixedTimes     []pgtype.Time `db:"fixed_times" json:"FixedTimes"`
+	Enabled        bool          `db:"enabled" json:"Enabled"`
+}
+
+type CalendarActivity struct {
+	ID         pgtype.UUID        `db:"id" json:"ID"`
+	Ts         pgtype.Timestamptz `db:"ts" json:"Ts"`
+	Actor      string             `db:"actor" json:"Actor"`
+	Action     string             `db:"action" json:"Action"`
+	TargetType string             `db:"target_type" json:"TargetType"`
+	TargetRef  string             `db:"target_ref" json:"TargetRef"`
+	Before     []byte             `db:"before" json:"Before"`
+	After      []byte             `db:"after" json:"After"`
+	Note       string             `db:"note" json:"Note"`
+}
+
+type CalendarFeedback struct {
+	ID         pgtype.UUID        `db:"id" json:"ID"`
+	TargetType string             `db:"target_type" json:"TargetType"`
+	TargetRef  string             `db:"target_ref" json:"TargetRef"`
+	ChannelID  pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Author     string             `db:"author" json:"Author"`
+	Body       string             `db:"body" json:"Body"`
+	ParentID   pgtype.UUID        `db:"parent_id" json:"ParentID"`
+	Status     string             `db:"status" json:"Status"`
+	AckedBy    []string           `db:"acked_by" json:"AckedBy"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type CalendarFlag struct {
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	CalendarItemID pgtype.UUID        `db:"calendar_item_id" json:"CalendarItemID"`
+	OccurrenceID   pgtype.UUID        `db:"occurrence_id" json:"OccurrenceID"`
+	SeriesID       pgtype.UUID        `db:"series_id" json:"SeriesID"`
+	Reason         string             `db:"reason" json:"Reason"`
+	TargetFrom     pgtype.Timestamptz `db:"target_from" json:"TargetFrom"`
+	TargetTo       pgtype.Timestamptz `db:"target_to" json:"TargetTo"`
+	Status         string             `db:"status" json:"Status"`
+	CreatedBy      string             `db:"created_by" json:"CreatedBy"`
+	ClaimedBy      string             `db:"claimed_by" json:"ClaimedBy"`
+	ResolutionNote string             `db:"resolution_note" json:"ResolutionNote"`
+	ResolvedAt     pgtype.Timestamptz `db:"resolved_at" json:"ResolvedAt"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type CalendarItem struct {
+	ID                   pgtype.UUID        `db:"id" json:"ID"`
+	ChannelID            pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	ProjectID            pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Kind                 string             `db:"kind" json:"Kind"`
+	ShowID               pgtype.UUID        `db:"show_id" json:"ShowID"`
+	Title                string             `db:"title" json:"Title"`
+	ThumbnailURL         string             `db:"thumbnail_url" json:"ThumbnailUrl"`
+	YoutubeVideoID       *string            `db:"youtube_video_id" json:"YoutubeVideoID"`
+	Status               string             `db:"status" json:"Status"`
+	PublishAt            pgtype.Timestamptz `db:"publish_at" json:"PublishAt"`
+	Locked               bool               `db:"locked" json:"Locked"`
+	DuplicateOf          pgtype.UUID        `db:"duplicate_of" json:"DuplicateOf"`
+	HumanLocked          bool               `db:"human_locked" json:"HumanLocked"`
+	LockedBy             string             `db:"locked_by" json:"LockedBy"`
+	LockedAt             pgtype.Timestamptz `db:"locked_at" json:"LockedAt"`
+	LockReason           string             `db:"lock_reason" json:"LockReason"`
+	LastMovedBy          string             `db:"last_moved_by" json:"LastMovedBy"`
+	HumanPinnedPublishAt pgtype.Timestamptz `db:"human_pinned_publish_at" json:"HumanPinnedPublishAt"`
+	Version              int32              `db:"version" json:"Version"`
+	CreatedAt            pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt            pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	AutoPublishExportID  pgtype.UUID        `db:"auto_publish_export_id" json:"AutoPublishExportID"`
+	AutoPublishVersion   *int32             `db:"auto_publish_version" json:"AutoPublishVersion"`
+	AutoPublishAttempts  int32              `db:"auto_publish_attempts" json:"AutoPublishAttempts"`
+	AutoPublishRetryAt   pgtype.Timestamptz `db:"auto_publish_retry_at" json:"AutoPublishRetryAt"`
+	AutoPublishError     string             `db:"auto_publish_error" json:"AutoPublishError"`
+}
+
 type Campaign struct {
 	ID             pgtype.UUID        `db:"id" json:"ID"`
 	Kind           string             `db:"kind" json:"Kind"`
@@ -406,6 +538,16 @@ type CampaignMember struct {
 	CampaignID  pgtype.UUID `db:"campaign_id" json:"CampaignID"`
 	CommentID   pgtype.UUID `db:"comment_id" json:"CommentID"`
 	CommenterID pgtype.UUID `db:"commenter_id" json:"CommenterID"`
+}
+
+type CaptionPreset struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	ShowCreatorID pgtype.UUID        `db:"show_creator_id" json:"ShowCreatorID"`
+	Name          string             `db:"name" json:"Name"`
+	Style         []byte             `db:"style" json:"Style"`
+	CreatedBy     pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
 }
 
 type CatalogCrawl struct {
@@ -434,16 +576,50 @@ type CatalogCrawl struct {
 }
 
 type Channel struct {
-	ID           pgtype.UUID        `db:"id" json:"ID"`
-	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	Platform     string             `db:"platform" json:"Platform"`
-	IdentityKey  string             `db:"identity_key" json:"IdentityKey"`
-	ChannelID    string             `db:"channel_id" json:"ChannelID"`
-	Uploader     string             `db:"uploader" json:"Uploader"`
-	CanonicalURL string             `db:"canonical_url" json:"CanonicalUrl"`
-	CreatorID    pgtype.UUID        `db:"creator_id" json:"CreatorID"`
-	Search       string             `db:"search" json:"Search"`
+	ID                    pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt             pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Platform              string             `db:"platform" json:"Platform"`
+	IdentityKey           string             `db:"identity_key" json:"IdentityKey"`
+	ChannelID             string             `db:"channel_id" json:"ChannelID"`
+	Uploader              string             `db:"uploader" json:"Uploader"`
+	CanonicalURL          string             `db:"canonical_url" json:"CanonicalUrl"`
+	CreatorID             pgtype.UUID        `db:"creator_id" json:"CreatorID"`
+	Search                string             `db:"search" json:"Search"`
+	Protected             bool               `db:"protected" json:"Protected"`
+	DeletedAt             pgtype.Timestamptz `db:"deleted_at" json:"DeletedAt"`
+	PurgeAfter            pgtype.Timestamptz `db:"purge_after" json:"PurgeAfter"`
+	StoragePurgeClaimedAt pgtype.Timestamptz `db:"storage_purge_claimed_at" json:"StoragePurgeClaimedAt"`
+}
+
+type ChannelAnalyzer struct {
+	ChannelID        pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	FileCount        int64              `db:"file_count" json:"FileCount"`
+	CatalogCount     int64              `db:"catalog_count" json:"CatalogCount"`
+	TranscriptCount  int64              `db:"transcript_count" json:"TranscriptCount"`
+	ChatVideoCount   int64              `db:"chat_video_count" json:"ChatVideoCount"`
+	CoverageSum      float64            `db:"coverage_sum" json:"CoverageSum"`
+	CoverageN        int64              `db:"coverage_n" json:"CoverageN"`
+	AvailPublic      int64              `db:"avail_public" json:"AvailPublic"`
+	AvailUnlisted    int64              `db:"avail_unlisted" json:"AvailUnlisted"`
+	AvailMembersOnly int64              `db:"avail_members_only" json:"AvailMembersOnly"`
+	AvailPrivate     int64              `db:"avail_private" json:"AvailPrivate"`
+	AvailDeleted     int64              `db:"avail_deleted" json:"AvailDeleted"`
+	AvailMissing     int64              `db:"avail_missing" json:"AvailMissing"`
+	AvailUnknown     int64              `db:"avail_unknown" json:"AvailUnknown"`
+	UploadsByMonth   []byte             `db:"uploads_by_month" json:"UploadsByMonth"`
+	Autopsy          []byte             `db:"autopsy" json:"Autopsy"`
+	RefreshedAt      pgtype.Timestamptz `db:"refreshed_at" json:"RefreshedAt"`
+	DirtyAt          pgtype.Timestamptz `db:"dirty_at" json:"DirtyAt"`
+}
+
+type ChannelCountWeek struct {
+	ChannelID  pgtype.UUID `db:"channel_id" json:"ChannelID"`
+	WeekStart  pgtype.Date `db:"week_start" json:"WeekStart"`
+	VideoCount int64       `db:"video_count" json:"VideoCount"`
+	ViewSum    int64       `db:"view_sum" json:"ViewSum"`
+	LikeSum    int64       `db:"like_sum" json:"LikeSum"`
+	CommentSum int64       `db:"comment_sum" json:"CommentSum"`
 }
 
 type ChannelEdge struct {
@@ -459,24 +635,42 @@ type ChannelEdge struct {
 	Weight        int32              `db:"weight" json:"Weight"`
 }
 
+type ChannelEngagement struct {
+	Uploader          string             `db:"uploader" json:"Uploader"`
+	Videos            int64              `db:"videos" json:"Videos"`
+	VideosCommented   int64              `db:"videos_commented" json:"VideosCommented"`
+	ViewsCommented    int64              `db:"views_commented" json:"ViewsCommented"`
+	PlatformComments  int64              `db:"platform_comments" json:"PlatformComments"`
+	HarvestedComments int64              `db:"harvested_comments" json:"HarvestedComments"`
+	CampaignComments  int64              `db:"campaign_comments" json:"CampaignComments"`
+	SockComments      int64              `db:"sock_comments" json:"SockComments"`
+	OrganicComments   int64              `db:"organic_comments" json:"OrganicComments"`
+	UniqueCommenters  int64              `db:"unique_commenters" json:"UniqueCommenters"`
+	UniqueOrganic     int64              `db:"unique_organic" json:"UniqueOrganic"`
+	SockCommenters    int64              `db:"sock_commenters" json:"SockCommenters"`
+	RefreshedAt       pgtype.Timestamptz `db:"refreshed_at" json:"RefreshedAt"`
+}
+
 type Clip struct {
-	ID          pgtype.UUID        `db:"id" json:"ID"`
-	VideoID     pgtype.UUID        `db:"video_id" json:"VideoID"`
-	StartTs     float64            `db:"start_ts" json:"StartTs"`
-	EndTs       float64            `db:"end_ts" json:"EndTs"`
-	Duration    float64            `db:"duration" json:"Duration"`
-	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	CreatedBy   pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	Title       string             `db:"title" json:"Title"`
-	Description string             `db:"description" json:"Description"`
-	Color       string             `db:"color" json:"Color"`
-	Tags        []byte             `db:"tags" json:"Tags"`
-	Crops       crops.CropArray    `db:"crops" json:"Crops"`
-	FilterStack []byte             `db:"filter_stack" json:"FilterStack"`
-	ShotList    crops.ShotList     `db:"shot_list" json:"ShotList"`
-	Source      string             `db:"source" json:"Source"`
-	SourceRef   string             `db:"source_ref" json:"SourceRef"`
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	VideoID        pgtype.UUID        `db:"video_id" json:"VideoID"`
+	StartTs        float64            `db:"start_ts" json:"StartTs"`
+	EndTs          float64            `db:"end_ts" json:"EndTs"`
+	Duration       float64            `db:"duration" json:"Duration"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	CreatedBy      pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	Title          string             `db:"title" json:"Title"`
+	Description    string             `db:"description" json:"Description"`
+	Color          string             `db:"color" json:"Color"`
+	Tags           []byte             `db:"tags" json:"Tags"`
+	Crops          crops.CropArray    `db:"crops" json:"Crops"`
+	FilterStack    []byte             `db:"filter_stack" json:"FilterStack"`
+	ShotList       crops.ShotList     `db:"shot_list" json:"ShotList"`
+	Source         string             `db:"source" json:"Source"`
+	SourceRef      string             `db:"source_ref" json:"SourceRef"`
+	ArchivedAt     pgtype.Timestamptz `db:"archived_at" json:"ArchivedAt"`
+	CreatedByAgent string             `db:"created_by_agent" json:"CreatedByAgent"`
 }
 
 type ClipExport struct {
@@ -501,6 +695,19 @@ type ClipExport struct {
 	ProgressPct    int32              `db:"progress_pct" json:"ProgressPct"`
 	Pid            *int32             `db:"pid" json:"Pid"`
 	Spec           []byte             `db:"spec" json:"Spec"`
+	CreatedByAgent string             `db:"created_by_agent" json:"CreatedByAgent"`
+}
+
+type ClipRangeClaim struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	VideoID      pgtype.UUID        `db:"video_id" json:"VideoID"`
+	StartSeconds float64            `db:"start_seconds" json:"StartSeconds"`
+	EndSeconds   float64            `db:"end_seconds" json:"EndSeconds"`
+	Owner        string             `db:"owner" json:"Owner"`
+	UserID       pgtype.UUID        `db:"user_id" json:"UserID"`
+	TokenID      pgtype.UUID        `db:"token_id" json:"TokenID"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	ExpiresAt    pgtype.Timestamptz `db:"expires_at" json:"ExpiresAt"`
 }
 
 type CommentScore struct {
@@ -565,65 +772,6 @@ type CommenterWatchlist struct {
 	CommenterID pgtype.UUID        `db:"commenter_id" json:"CommenterID"`
 	Note        string             `db:"note" json:"Note"`
 	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-}
-
-type CompilationExecution struct {
-	ID              pgtype.UUID        `db:"id" json:"ID"`
-	PlanID          pgtype.UUID        `db:"plan_id" json:"PlanID"`
-	Revision        int32              `db:"revision" json:"Revision"`
-	CreatedBy       pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	Title           string             `db:"title" json:"Title"`
-	Status          string             `db:"status" json:"Status"`
-	StitchProjectID pgtype.UUID        `db:"stitch_project_id" json:"StitchProjectID"`
-	StitchJobID     pgtype.UUID        `db:"stitch_job_id" json:"StitchJobID"`
-	LastError       string             `db:"last_error" json:"LastError"`
-	NextCheck       pgtype.Timestamptz `db:"next_check" json:"NextCheck"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-}
-
-type CompilationExecutionSegment struct {
-	ExecutionID   pgtype.UUID `db:"execution_id" json:"ExecutionID"`
-	Position      int32       `db:"position" json:"Position"`
-	VideoID       pgtype.UUID `db:"video_id" json:"VideoID"`
-	StartTs       float64     `db:"start_ts" json:"StartTs"`
-	EndTs         float64     `db:"end_ts" json:"EndTs"`
-	Evidence      []byte      `db:"evidence" json:"Evidence"`
-	Rationale     string      `db:"rationale" json:"Rationale"`
-	DownloadJobID pgtype.UUID `db:"download_job_id" json:"DownloadJobID"`
-}
-
-type CompilationPlan struct {
-	ID                pgtype.UUID        `db:"id" json:"ID"`
-	CreatedBy         pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	CreatorID         pgtype.UUID        `db:"creator_id" json:"CreatorID"`
-	SourceQuery       string             `db:"source_query" json:"SourceQuery"`
-	Title             string             `db:"title" json:"Title"`
-	Status            string             `db:"status" json:"Status"`
-	Revision          int32              `db:"revision" json:"Revision"`
-	EstimatedDuration float64            `db:"estimated_duration" json:"EstimatedDuration"`
-	StitchProjectID   pgtype.UUID        `db:"stitch_project_id" json:"StitchProjectID"`
-	StitchJobID       pgtype.UUID        `db:"stitch_job_id" json:"StitchJobID"`
-	LastError         string             `db:"last_error" json:"LastError"`
-	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-}
-
-type CompilationPlanSegment struct {
-	ID                 pgtype.UUID        `db:"id" json:"ID"`
-	PlanID             pgtype.UUID        `db:"plan_id" json:"PlanID"`
-	Position           int32              `db:"position" json:"Position"`
-	VideoID            pgtype.UUID        `db:"video_id" json:"VideoID"`
-	StartTs            float64            `db:"start_ts" json:"StartTs"`
-	EndTs              float64            `db:"end_ts" json:"EndTs"`
-	ContextWindowID    pgtype.UUID        `db:"context_window_id" json:"ContextWindowID"`
-	MatchEvidence      []byte             `db:"match_evidence" json:"MatchEvidence"`
-	SelectionRationale string             `db:"selection_rationale" json:"SelectionRationale"`
-	MediaReady         bool               `db:"media_ready" json:"MediaReady"`
-	FailureState       string             `db:"failure_state" json:"FailureState"`
-	DownloadJobID      pgtype.UUID        `db:"download_job_id" json:"DownloadJobID"`
-	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
 }
 
 type ComposeJob struct {
@@ -697,6 +845,30 @@ type ContextWindow struct {
 	ParentID              pgtype.UUID        `db:"parent_id" json:"ParentID"`
 	Hook                  string             `db:"hook" json:"Hook"`
 	TopicResolvedAt       pgtype.Timestamptz `db:"topic_resolved_at" json:"TopicResolvedAt"`
+	BoundaryReason        string             `db:"boundary_reason" json:"BoundaryReason"`
+}
+
+type ContextWindowAnalysis struct {
+	ID                  pgtype.UUID        `db:"id" json:"ID"`
+	WindowID            pgtype.UUID        `db:"window_id" json:"WindowID"`
+	InputHash           string             `db:"input_hash" json:"InputHash"`
+	EvidenceFingerprint string             `db:"evidence_fingerprint" json:"EvidenceFingerprint"`
+	TranscriptHash      string             `db:"transcript_hash" json:"TranscriptHash"`
+	TranscriptVersion   int64              `db:"transcript_version" json:"TranscriptVersion"`
+	Provider            string             `db:"provider" json:"Provider"`
+	ModelDigest         string             `db:"model_digest" json:"ModelDigest"`
+	ModelIdentity       string             `db:"model_identity" json:"ModelIdentity"`
+	RubricVersion       string             `db:"rubric_version" json:"RubricVersion"`
+	StartTs             float64            `db:"start_ts" json:"StartTs"`
+	EndTs               float64            `db:"end_ts" json:"EndTs"`
+	Features            []byte             `db:"features" json:"Features"`
+	Judgments           []byte             `db:"judgments" json:"Judgments"`
+	PolicyVersion       string             `db:"policy_version" json:"PolicyVersion"`
+	Rank                float64            `db:"rank" json:"Rank"`
+	Status              string             `db:"status" json:"Status"`
+	Error               string             `db:"error" json:"Error"`
+	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
 }
 
 type ContextWindowChunk struct {
@@ -715,14 +887,20 @@ type ContextWindowSet struct {
 	Metrics        []byte             `db:"metrics" json:"Metrics"`
 	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	InputHash      string             `db:"input_hash" json:"InputHash"`
 }
 
 type ContextWindowTopic struct {
-	WindowID  pgtype.UUID `db:"window_id" json:"WindowID"`
-	TopicSlug string      `db:"topic_slug" json:"TopicSlug"`
-	Raw       string      `db:"raw" json:"Raw"`
-	MatchKind string      `db:"match_kind" json:"MatchKind"`
-	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	WindowID       pgtype.UUID `db:"window_id" json:"WindowID"`
+	TopicSlug      string      `db:"topic_slug" json:"TopicSlug"`
+	Raw            string      `db:"raw" json:"Raw"`
+	MatchKind      string      `db:"match_kind" json:"MatchKind"`
+	TenantID       pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	MatchScore     *float64    `db:"match_score" json:"MatchScore"`
+	MatchReason    string      `db:"match_reason" json:"MatchReason"`
+	SuggestedTopic string      `db:"suggested_topic" json:"SuggestedTopic"`
+	SuggestedLabel string      `db:"suggested_label" json:"SuggestedLabel"`
+	Kept           bool        `db:"kept" json:"Kept"`
 }
 
 type Cookie struct {
@@ -739,13 +917,43 @@ type Cookie struct {
 	UpdatedAt  pgtype.Timestamptz     `db:"updated_at" json:"UpdatedAt"`
 }
 
-type Creator struct {
-	ID        pgtype.UUID        `db:"id" json:"ID"`
+type CreativeRevision struct {
+	OwnerID      pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	TenantID     pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	ProjectID    pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Revision     int64              `db:"revision" json:"Revision"`
+	OperationKey string             `db:"operation_key" json:"OperationKey"`
+	RequestHash  string             `db:"request_hash" json:"RequestHash"`
+	Actor        string             `db:"actor" json:"Actor"`
+	Summary      string             `db:"summary" json:"Summary"`
+	Document     []byte             `db:"document" json:"Document"`
+	Overview     []byte             `db:"overview" json:"Overview"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type CreativeTimeline struct {
+	OwnerID   pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	TenantID  pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	ProjectID pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Revision  int64              `db:"revision" json:"Revision"`
+	StitchID  pgtype.UUID        `db:"stitch_id" json:"StitchID"`
+	Origin    string             `db:"origin" json:"Origin"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	Name      string             `db:"name" json:"Name"`
-	Notes     string             `db:"notes" json:"Notes"`
-	Search    string             `db:"search" json:"Search"`
+}
+
+type Creator struct {
+	ID              pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Name            string             `db:"name" json:"Name"`
+	Notes           string             `db:"notes" json:"Notes"`
+	Search          string             `db:"search" json:"Search"`
+	ArchivedAt      pgtype.Timestamptz `db:"archived_at" json:"ArchivedAt"`
+	AutoAnalyze     bool               `db:"auto_analyze" json:"AutoAnalyze"`
+	AnalyzePriority int32              `db:"analyze_priority" json:"AnalyzePriority"`
+	Analyses        []string           `db:"analyses" json:"Analyses"`
+	ShowTextStyle   []byte             `db:"show_text_style" json:"ShowTextStyle"`
+	ExportCensor    bool               `db:"export_censor" json:"ExportCensor"`
 }
 
 type CreatorBundle struct {
@@ -760,6 +968,18 @@ type CreatorBundle struct {
 type CreatorBundleMember struct {
 	BundleID  pgtype.UUID `db:"bundle_id" json:"BundleID"`
 	CreatorID pgtype.UUID `db:"creator_id" json:"CreatorID"`
+}
+
+type CreatorGroupingResetSnapshot struct {
+	ID              pgtype.UUID        `db:"id" json:"ID"`
+	OperationKey    string             `db:"operation_key" json:"OperationKey"`
+	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Channels        []byte             `db:"channels" json:"Channels"`
+	Creators        []byte             `db:"creators" json:"Creators"`
+	Suggestions     []byte             `db:"suggestions" json:"Suggestions"`
+	ChannelCount    int64              `db:"channel_count" json:"ChannelCount"`
+	CreatorCount    int64              `db:"creator_count" json:"CreatorCount"`
+	SuggestionCount int64              `db:"suggestion_count" json:"SuggestionCount"`
 }
 
 type CreatorSuggestion struct {
@@ -780,30 +1000,217 @@ type CreatorSuggestionMember struct {
 	ChannelID    pgtype.UUID `db:"channel_id" json:"ChannelID"`
 }
 
+type Discard struct {
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	ItemType       string             `db:"item_type" json:"ItemType"`
+	ItemIdentity   string             `db:"item_identity" json:"ItemIdentity"`
+	SourceVideoID  pgtype.UUID        `db:"source_video_id" json:"SourceVideoID"`
+	StartUs        int64              `db:"start_us" json:"StartUs"`
+	EndUs          int64              `db:"end_us" json:"EndUs"`
+	LayoutIdentity string             `db:"layout_identity" json:"LayoutIdentity"`
+	Reason         string             `db:"reason" json:"Reason"`
+	OwnerID        string             `db:"owner_id" json:"OwnerID"`
+	AuthorID       string             `db:"author_id" json:"AuthorID"`
+	AuthorName     string             `db:"author_name" json:"AuthorName"`
+	AuthorKind     string             `db:"author_kind" json:"AuthorKind"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	RestoredAt     pgtype.Timestamptz `db:"restored_at" json:"RestoredAt"`
+	RestoredBy     *string            `db:"restored_by" json:"RestoredBy"`
+}
+
+type DomainEvent struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	Type      string             `db:"type" json:"Type"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	VideoID   pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Data      []byte             `db:"data" json:"Data"`
+}
+
 type DownloadJob struct {
+	ID                    pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt             pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	URL                   string             `db:"url" json:"Url"`
+	ArchivedBy            pgtype.UUID        `db:"archived_by" json:"ArchivedBy"`
+	Status                JobStatus          `db:"status" json:"Status"`
+	Attempts              int32              `db:"attempts" json:"Attempts"`
+	LastError             *string            `db:"last_error" json:"LastError"`
+	StartedAt             pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
+	FinishedAt            pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
+	SpoolDir              *string            `db:"spool_dir" json:"SpoolDir"`
+	InfoJsonPath          *string            `db:"info_json_path" json:"InfoJsonPath"`
+	VideoID               pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Refresh               bool               `db:"refresh" json:"Refresh"`
+	ProcessPid            *int64             `db:"process_pid" json:"ProcessPid"`
+	Archived              bool               `db:"archived" json:"Archived"`
+	ExtraArgs             []string           `db:"extra_args" json:"ExtraArgs"`
+	Kind                  string             `db:"kind" json:"Kind"`
+	ParentJobID           pgtype.UUID        `db:"parent_job_id" json:"ParentJobID"`
+	BatchLabel            *string            `db:"batch_label" json:"BatchLabel"`
+	BatchTotal            *int32             `db:"batch_total" json:"BatchTotal"`
+	WatchID               pgtype.UUID        `db:"watch_id" json:"WatchID"`
+	DedupeKey             *string            `db:"dedupe_key" json:"DedupeKey"`
+	FinishPartial         bool               `db:"finish_partial" json:"FinishPartial"`
+	CancelledCleanupAt    pgtype.Timestamptz `db:"cancelled_cleanup_at" json:"CancelledCleanupAt"`
+	CancelledWorkerActive bool               `db:"cancelled_worker_active" json:"CancelledWorkerActive"`
+}
+
+type EditorialCandidate struct {
+	ID              pgtype.UUID        `db:"id" json:"ID"`
+	JobID           pgtype.UUID        `db:"job_id" json:"JobID"`
+	Title           string             `db:"title" json:"Title"`
+	Format          string             `db:"format" json:"Format"`
+	State           string             `db:"state" json:"State"`
+	Evidence        []byte             `db:"evidence" json:"Evidence"`
+	Ranges          []byte             `db:"ranges" json:"Ranges"`
+	ProjectID       pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	ProjectRevision *int64             `db:"project_revision" json:"ProjectRevision"`
+	Revision        int64              `db:"revision" json:"Revision"`
+	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type EditorialCheck struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	ProjectID pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Revision  int64              `db:"revision" json:"Revision"`
+	JobID     pgtype.UUID        `db:"job_id" json:"JobID"`
+	Profile   []byte             `db:"profile" json:"Profile"`
+	Evidence  []byte             `db:"evidence" json:"Evidence"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type EditorialDeliverable struct {
+	JobID            pgtype.UUID `db:"job_id" json:"JobID"`
+	ProjectID        pgtype.UUID `db:"project_id" json:"ProjectID"`
+	AttachedRevision int64       `db:"attached_revision" json:"AttachedRevision"`
+}
+
+type EditorialEvent struct {
+	ID         int64              `db:"id" json:"ID"`
+	UserID     pgtype.UUID        `db:"user_id" json:"UserID"`
+	Actor      string             `db:"actor" json:"Actor"`
+	JobID      pgtype.UUID        `db:"job_id" json:"JobID"`
+	Operation  string             `db:"operation" json:"Operation"`
+	RequestKey string             `db:"request_key" json:"RequestKey"`
+	Digest     string             `db:"digest" json:"Digest"`
+	Result     []byte             `db:"result" json:"Result"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type EditorialFeedback struct {
+	ID               pgtype.UUID        `db:"id" json:"ID"`
+	ProjectID        pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	JobID            pgtype.UUID        `db:"job_id" json:"JobID"`
+	AuthorID         pgtype.UUID        `db:"author_id" json:"AuthorID"`
+	ProjectRevision  *int64             `db:"project_revision" json:"ProjectRevision"`
+	NoteVersion      *int64             `db:"note_version" json:"NoteVersion"`
+	Categories       []string           `db:"categories" json:"Categories"`
+	Scope            string             `db:"scope" json:"Scope"`
+	Note             string             `db:"note" json:"Note"`
+	Marks            []byte             `db:"marks" json:"Marks"`
+	Proposal         []byte             `db:"proposal" json:"Proposal"`
+	State            string             `db:"state" json:"State"`
+	Response         *string            `db:"response" json:"Response"`
+	ResponseRevision *int64             `db:"response_revision" json:"ResponseRevision"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type EditorialJob struct {
 	ID           pgtype.UUID        `db:"id" json:"ID"`
+	OwnerID      pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	Title        string             `db:"title" json:"Title"`
+	Instructions string             `db:"instructions" json:"Instructions"`
+	Formats      []string           `db:"formats" json:"Formats"`
+	Status       string             `db:"status" json:"Status"`
+	Reason       string             `db:"reason" json:"Reason"`
+	Profile      []byte             `db:"profile" json:"Profile"`
+	Overrides    []byte             `db:"overrides" json:"Overrides"`
+	Revision     int64              `db:"revision" json:"Revision"`
 	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	URL          string             `db:"url" json:"Url"`
-	ArchivedBy   pgtype.UUID        `db:"archived_by" json:"ArchivedBy"`
-	Status       JobStatus          `db:"status" json:"Status"`
-	Attempts     int32              `db:"attempts" json:"Attempts"`
-	LastError    *string            `db:"last_error" json:"LastError"`
-	StartedAt    pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
-	FinishedAt   pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
-	SpoolDir     *string            `db:"spool_dir" json:"SpoolDir"`
-	InfoJsonPath *string            `db:"info_json_path" json:"InfoJsonPath"`
-	VideoID      pgtype.UUID        `db:"video_id" json:"VideoID"`
-	Refresh      bool               `db:"refresh" json:"Refresh"`
-	ProcessPid   *int64             `db:"process_pid" json:"ProcessPid"`
-	Archived     bool               `db:"archived" json:"Archived"`
-	ExtraArgs    []string           `db:"extra_args" json:"ExtraArgs"`
-	Kind         string             `db:"kind" json:"Kind"`
-	ParentJobID  pgtype.UUID        `db:"parent_job_id" json:"ParentJobID"`
-	BatchLabel   *string            `db:"batch_label" json:"BatchLabel"`
-	BatchTotal   *int32             `db:"batch_total" json:"BatchTotal"`
-	WatchID      pgtype.UUID        `db:"watch_id" json:"WatchID"`
-	DedupeKey    *string            `db:"dedupe_key" json:"DedupeKey"`
+	CreatedBy    string             `db:"created_by" json:"CreatedBy"`
+}
+
+type EditorialObservation struct {
+	ID            int64              `db:"id" json:"ID"`
+	ProjectID     pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Revision      int64              `db:"revision" json:"Revision"`
+	Actor         string             `db:"actor" json:"Actor"`
+	AuthorID      pgtype.UUID        `db:"author_id" json:"AuthorID"`
+	Human         bool               `db:"human" json:"Human"`
+	Category      string             `db:"category" json:"Category"`
+	Status        string             `db:"status" json:"Status"`
+	StartUs       int64              `db:"start_us" json:"StartUs"`
+	EndUs         int64              `db:"end_us" json:"EndUs"`
+	Note          string             `db:"note" json:"Note"`
+	ReviewVersion string             `db:"review_version" json:"ReviewVersion"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type EditorialPreview struct {
+	ID          pgtype.UUID        `db:"id" json:"ID"`
+	OwnerID     pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	Actor       string             `db:"actor" json:"Actor"`
+	ProjectID   pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	JobID       pgtype.UUID        `db:"job_id" json:"JobID"`
+	Revision    int64              `db:"revision" json:"Revision"`
+	Kind        string             `db:"kind" json:"Kind"`
+	Status      string             `db:"status" json:"Status"`
+	Ranges      []byte             `db:"ranges" json:"Ranges"`
+	Results     []byte             `db:"results" json:"Results"`
+	LeaseID     pgtype.UUID        `db:"lease_id" json:"LeaseID"`
+	LeaseUntil  pgtype.Timestamptz `db:"lease_until" json:"LeaseUntil"`
+	Attempts    int32              `db:"attempts" json:"Attempts"`
+	AvailableAt pgtype.Timestamptz `db:"available_at" json:"AvailableAt"`
+	Error       string             `db:"error" json:"Error"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type EditorialProfile struct {
+	Scope      string             `db:"scope" json:"Scope"`
+	Target     string             `db:"target" json:"Target"`
+	Revision   int64              `db:"revision" json:"Revision"`
+	ValuesJson []byte             `db:"values_json" json:"ValuesJson"`
+	ChangedBy  pgtype.UUID        `db:"changed_by" json:"ChangedBy"`
+	Actor      string             `db:"actor" json:"Actor"`
+	Reason     string             `db:"reason" json:"Reason"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type EditorialRun struct {
+	JobID    pgtype.UUID        `db:"job_id" json:"JobID"`
+	RunID    pgtype.UUID        `db:"run_id" json:"RunID"`
+	JoinedAt pgtype.Timestamptz `db:"joined_at" json:"JoinedAt"`
+}
+
+type EditorialSource struct {
+	JobID   pgtype.UUID `db:"job_id" json:"JobID"`
+	VideoID pgtype.UUID `db:"video_id" json:"VideoID"`
+	Ordinal int32       `db:"ordinal" json:"Ordinal"`
+}
+
+type EditorialTask struct {
+	ID         pgtype.UUID        `db:"id" json:"ID"`
+	JobID      pgtype.UUID        `db:"job_id" json:"JobID"`
+	Stage      string             `db:"stage" json:"Stage"`
+	Ordinal    int32              `db:"ordinal" json:"Ordinal"`
+	Status     string             `db:"status" json:"Status"`
+	Holder     *string            `db:"holder" json:"Holder"`
+	LeaseUntil pgtype.Timestamptz `db:"lease_until" json:"LeaseUntil"`
+	Checkpoint []byte             `db:"checkpoint" json:"Checkpoint"`
+	Revision   int64              `db:"revision" json:"Revision"`
+}
+
+type EffectiveVideoShow struct {
+	VideoID       pgtype.UUID        `db:"video_id" json:"VideoID"`
+	ShowCreatorID pgtype.UUID        `db:"show_creator_id" json:"ShowCreatorID"`
+	Source        string             `db:"source" json:"Source"`
+	Confidence    *float32           `db:"confidence" json:"Confidence"`
+	EpisodeNumber *int32             `db:"episode_number" json:"EpisodeNumber"`
+	EpisodeDate   pgtype.Date        `db:"episode_date" json:"EpisodeDate"`
+	CreatedBy     string             `db:"created_by" json:"CreatedBy"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 }
 
 type EmbeddingModel struct {
@@ -814,6 +1221,29 @@ type EmbeddingModel struct {
 	Dimensions int32              `db:"dimensions" json:"Dimensions"`
 	License    string             `db:"license" json:"License"`
 	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type EpisodeReadySetting struct {
+	Singleton     bool               `db:"singleton" json:"Singleton"`
+	EligibleAfter pgtype.Timestamptz `db:"eligible_after" json:"EligibleAfter"`
+	RetryAfterID  pgtype.UUID        `db:"retry_after_id" json:"RetryAfterID"`
+}
+
+type ExportQueueControl struct {
+	ID               bool               `db:"id" json:"ID"`
+	Paused           bool               `db:"paused" json:"Paused"`
+	Concurrency      int32              `db:"concurrency" json:"Concurrency"`
+	MemoryLimitBytes int64              `db:"memory_limit_bytes" json:"MemoryLimitBytes"`
+	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type ExtensionMark struct {
+	UserID    pgtype.UUID        `db:"user_id" json:"UserID"`
+	VideoID   pgtype.UUID        `db:"video_id" json:"VideoID"`
+	StartMs   int64              `db:"start_ms" json:"StartMs"`
+	EndMs     int64              `db:"end_ms" json:"EndMs"`
+	ClipID    pgtype.UUID        `db:"clip_id" json:"ClipID"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 }
 
 type ExtensionToken struct {
@@ -834,6 +1264,13 @@ type FaceCorrection struct {
 	PersonID         pgtype.UUID        `db:"person_id" json:"PersonID"`
 	Dismissed        bool               `db:"dismissed" json:"Dismissed"`
 	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type FaceGroupCenter struct {
+	PersonID    pgtype.UUID `db:"person_id" json:"PersonID"`
+	ChangedXid  int64       `db:"changed_xid" json:"ChangedXid"`
+	SampleCount *int32      `db:"sample_count" json:"SampleCount"`
+	Center      *string     `db:"center" json:"Center"`
 }
 
 type FaceIndexSelection struct {
@@ -877,6 +1314,13 @@ type FaceObservation struct {
 	GroupingCheckedAt pgtype.Timestamptz `db:"grouping_checked_at" json:"GroupingCheckedAt"`
 }
 
+type FreesvgAccount struct {
+	ID             int16                  `db:"id" json:"ID"`
+	Email          string                 `db:"email" json:"Email"`
+	Token          crypto.EncryptedString `db:"token" json:"Token"`
+	TokenExpiresAt pgtype.Timestamptz     `db:"token_expires_at" json:"TokenExpiresAt"`
+}
+
 type IngestJob struct {
 	ID            pgtype.UUID        `db:"id" json:"ID"`
 	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
@@ -888,6 +1332,9 @@ type IngestJob struct {
 	StartedAt     pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
 	FinishedAt    pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
 	AssetScope    *string            `db:"asset_scope" json:"AssetScope"`
+	VideoID       pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Progress      []byte             `db:"progress" json:"Progress"`
+	ScopeKey      *string            `db:"scope_key" json:"ScopeKey"`
 }
 
 type InstanceSetting struct {
@@ -906,6 +1353,126 @@ type JobConfiguration struct {
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 }
 
+type LibraryAsset struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	Kind          string             `db:"kind" json:"Kind"`
+	Title         string             `db:"title" json:"Title"`
+	Tags          []string           `db:"tags" json:"Tags"`
+	Collection    string             `db:"collection" json:"Collection"`
+	ShowKey       string             `db:"show_key" json:"ShowKey"`
+	OwnerID       pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	Favorite      bool               `db:"favorite" json:"Favorite"`
+	ArchivedAt    pgtype.Timestamptz `db:"archived_at" json:"ArchivedAt"`
+	HeadVersionID pgtype.UUID        `db:"head_version_id" json:"HeadVersionID"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type LibraryAssetVersion struct {
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	AssetID           pgtype.UUID        `db:"asset_id" json:"AssetID"`
+	Version           int32              `db:"version" json:"Version"`
+	Path              string             `db:"path" json:"Path"`
+	Mime              string             `db:"mime" json:"Mime"`
+	Width             int32              `db:"width" json:"Width"`
+	Height            int32              `db:"height" json:"Height"`
+	Bytes             int64              `db:"bytes" json:"Bytes"`
+	Sha256            string             `db:"sha256" json:"Sha256"`
+	HasAlpha          bool               `db:"has_alpha" json:"HasAlpha"`
+	Source            string             `db:"source" json:"Source"`
+	ModelID           string             `db:"model_id" json:"ModelID"`
+	Prompt            string             `db:"prompt" json:"Prompt"`
+	Negative          string             `db:"negative" json:"Negative"`
+	Seed              *int64             `db:"seed" json:"Seed"`
+	Settings          []byte             `db:"settings" json:"Settings"`
+	OriginalVersionID pgtype.UUID        `db:"original_version_id" json:"OriginalVersionID"`
+	License           string             `db:"license" json:"License"`
+	CreatedBy         pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type LibraryChapter struct {
+	WindowID pgtype.UUID `db:"window_id" json:"WindowID"`
+	VideoID  pgtype.UUID `db:"video_id" json:"VideoID"`
+	StartTs  float64     `db:"start_ts" json:"StartTs"`
+	EndTs    float64     `db:"end_ts" json:"EndTs"`
+	Search   string      `db:"search" json:"Search"`
+}
+
+type LibraryChapterPosting struct {
+	Slot     int32       `db:"slot" json:"Slot"`
+	VideoID  pgtype.UUID `db:"video_id" json:"VideoID"`
+	WindowID pgtype.UUID `db:"window_id" json:"WindowID"`
+	Score    float32     `db:"score" json:"Score"`
+}
+
+type LibraryChapterScore struct {
+	WindowID pgtype.UUID `db:"window_id" json:"WindowID"`
+	VideoID  pgtype.UUID `db:"video_id" json:"VideoID"`
+	Scores   []float32   `db:"scores" json:"Scores"`
+}
+
+type LibraryPageVersion struct {
+	Slot    int32  `db:"slot" json:"Slot"`
+	Version int64  `db:"version" json:"Version"`
+	Sources []byte `db:"sources" json:"Sources"`
+}
+
+type LibraryPositionKey struct {
+	Prefix    string `db:"prefix" json:"Prefix"`
+	TitleOnly bool   `db:"title_only" json:"TitleOnly"`
+}
+
+type LibraryRankTerm struct {
+	Slot      int32  `db:"slot" json:"Slot"`
+	QueryText string `db:"query_text" json:"QueryText"`
+}
+
+type LibraryTranscriptOpening struct {
+	TranscriptID pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	Opening      string      `db:"opening" json:"Opening"`
+}
+
+type LibraryTranscriptPosition struct {
+	Prefix       string      `db:"prefix" json:"Prefix"`
+	TenantID     pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	TranscriptID pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	VideoID      pgtype.UUID `db:"video_id" json:"VideoID"`
+	Fragment     string      `db:"fragment" json:"Fragment"`
+}
+
+type LibraryTranscriptScore struct {
+	TranscriptID pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	VideoID      pgtype.UUID `db:"video_id" json:"VideoID"`
+	TenantID     pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Scores       []float32   `db:"scores" json:"Scores"`
+}
+
+type LibraryTranscriptSummary struct {
+	TranscriptID pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	HasSpeech    bool        `db:"has_speech" json:"HasSpeech"`
+	CueEnd       float64     `db:"cue_end" json:"CueEnd"`
+}
+
+type LibraryUpload struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	OwnerID   pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"ExpiresAt"`
+	Size      int64              `db:"size" json:"Size"`
+	Mime      string             `db:"mime" json:"Mime"`
+	Sha256    string             `db:"sha256" json:"Sha256"`
+	State     string             `db:"state" json:"State"`
+	Path      string             `db:"path" json:"Path"`
+	VersionID pgtype.UUID        `db:"version_id" json:"VersionID"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type LiveSpeakerState struct {
+	VideoID   pgtype.UUID        `db:"video_id" json:"VideoID"`
+	State     []byte             `db:"state" json:"State"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
 type Marker struct {
 	ID          pgtype.UUID        `db:"id" json:"ID"`
 	VideoID     pgtype.UUID        `db:"video_id" json:"VideoID"`
@@ -921,29 +1488,52 @@ type Marker struct {
 	SourceRef   string             `db:"source_ref" json:"SourceRef"`
 }
 
+type MediaEvent struct {
+	ID        int64       `db:"id" json:"ID"`
+	SetID     pgtype.UUID `db:"set_id" json:"SetID"`
+	Ordinal   int32       `db:"ordinal" json:"Ordinal"`
+	Kind      string      `db:"kind" json:"Kind"`
+	StartTs   float64     `db:"start_ts" json:"StartTs"`
+	EndTs     float64     `db:"end_ts" json:"EndTs"`
+	ScorePeak float64     `db:"score_peak" json:"ScorePeak"`
+	ScoreMean float64     `db:"score_mean" json:"ScoreMean"`
+}
+
 type MlJob struct {
-	ID                pgtype.UUID        `db:"id" json:"ID"`
-	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
-	Kind              string             `db:"kind" json:"Kind"`
-	Status            string             `db:"status" json:"Status"`
-	Priority          int32              `db:"priority" json:"Priority"`
-	TranscriptHash    string             `db:"transcript_hash" json:"TranscriptHash"`
-	ModelDigest       string             `db:"model_digest" json:"ModelDigest"`
-	PromptVersion     string             `db:"prompt_version" json:"PromptVersion"`
-	Attempts          int32              `db:"attempts" json:"Attempts"`
-	LastError         string             `db:"last_error" json:"LastError"`
-	LockedAt          pgtype.Timestamptz `db:"locked_at" json:"LockedAt"`
-	LockedBy          string             `db:"locked_by" json:"LockedBy"`
-	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	FailureCount      int32              `db:"failure_count" json:"FailureCount"`
-	LeaseToken        pgtype.UUID        `db:"lease_token" json:"LeaseToken"`
-	RetryAt           pgtype.Timestamptz `db:"retry_at" json:"RetryAt"`
-	Checkpoint        []byte             `db:"checkpoint" json:"Checkpoint"`
-	RangeStart        *float64           `db:"range_start" json:"RangeStart"`
-	RangeEnd          *float64           `db:"range_end" json:"RangeEnd"`
-	RetryInstructions string             `db:"retry_instructions" json:"RetryInstructions"`
-	RepairTranscript  bool               `db:"repair_transcript" json:"RepairTranscript"`
+	ID                    pgtype.UUID        `db:"id" json:"ID"`
+	VideoID               pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Kind                  string             `db:"kind" json:"Kind"`
+	Status                string             `db:"status" json:"Status"`
+	Priority              int32              `db:"priority" json:"Priority"`
+	TranscriptHash        string             `db:"transcript_hash" json:"TranscriptHash"`
+	ModelDigest           string             `db:"model_digest" json:"ModelDigest"`
+	PromptVersion         string             `db:"prompt_version" json:"PromptVersion"`
+	Attempts              int32              `db:"attempts" json:"Attempts"`
+	LastError             string             `db:"last_error" json:"LastError"`
+	LockedAt              pgtype.Timestamptz `db:"locked_at" json:"LockedAt"`
+	LockedBy              string             `db:"locked_by" json:"LockedBy"`
+	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt             pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	FailureCount          int32              `db:"failure_count" json:"FailureCount"`
+	LeaseToken            pgtype.UUID        `db:"lease_token" json:"LeaseToken"`
+	RetryAt               pgtype.Timestamptz `db:"retry_at" json:"RetryAt"`
+	Checkpoint            []byte             `db:"checkpoint" json:"Checkpoint"`
+	RangeStart            *float64           `db:"range_start" json:"RangeStart"`
+	RangeEnd              *float64           `db:"range_end" json:"RangeEnd"`
+	RetryInstructions     string             `db:"retry_instructions" json:"RetryInstructions"`
+	RepairTranscript      bool               `db:"repair_transcript" json:"RepairTranscript"`
+	InputHash             string             `db:"input_hash" json:"InputHash"`
+	WaitReason            string             `db:"wait_reason" json:"WaitReason"`
+	ParkedByRuntime       string             `db:"parked_by_runtime" json:"ParkedByRuntime"`
+	AttemptCapCount       int32              `db:"attempt_cap_count" json:"AttemptCapCount"`
+	TransportFailures     int32              `db:"transport_failures" json:"TransportFailures"`
+	VoiceCampaignTargetID pgtype.UUID        `db:"voice_campaign_target_id" json:"VoiceCampaignTargetID"`
+}
+
+type MlJobRecovery struct {
+	JobID       pgtype.UUID        `db:"job_id" json:"JobID"`
+	Reason      string             `db:"reason" json:"Reason"`
+	RecoveredAt pgtype.Timestamptz `db:"recovered_at" json:"RecoveredAt"`
 }
 
 type MlRuntimeHealth struct {
@@ -953,6 +1543,34 @@ type MlRuntimeHealth struct {
 	LastError  string             `db:"last_error" json:"LastError"`
 	VerifiedAt pgtype.Timestamptz `db:"verified_at" json:"VerifiedAt"`
 	UpdatedAt  pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	DownTicks  int32              `db:"down_ticks" json:"DownTicks"`
+	DownSince  pgtype.Timestamptz `db:"down_since" json:"DownSince"`
+}
+
+type ModelBenchmark struct {
+	ID          pgtype.UUID        `db:"id" json:"ID"`
+	RequestedBy pgtype.UUID        `db:"requested_by" json:"RequestedBy"`
+	Model       string             `db:"model" json:"Model"`
+	Digest      string             `db:"digest" json:"Digest"`
+	Fingerprint string             `db:"fingerprint" json:"Fingerprint"`
+	Level       string             `db:"level" json:"Level"`
+	Status      string             `db:"status" json:"Status"`
+	Config      []byte             `db:"config" json:"Config"`
+	Metrics     []byte             `db:"metrics" json:"Metrics"`
+	Error       string             `db:"error" json:"Error"`
+	Lease       pgtype.UUID        `db:"lease" json:"Lease"`
+	LeaseUntil  pgtype.Timestamptz `db:"lease_until" json:"LeaseUntil"`
+	Attempts    int32              `db:"attempts" json:"Attempts"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type ModelHardwareScan struct {
+	ID          int64              `db:"id" json:"ID"`
+	Fingerprint string             `db:"fingerprint" json:"Fingerprint"`
+	ObservedAt  pgtype.Timestamptz `db:"observed_at" json:"ObservedAt"`
+	Hardware    []byte             `db:"hardware" json:"Hardware"`
+	RequestedBy pgtype.UUID        `db:"requested_by" json:"RequestedBy"`
 }
 
 type ModelOperation struct {
@@ -966,6 +1584,21 @@ type ModelOperation struct {
 	Options   []byte             `db:"options" json:"Options"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type ModelPreference struct {
+	Singleton bool               `db:"singleton" json:"Singleton"`
+	Settings  []byte             `db:"settings" json:"Settings"`
+	Revision  int64              `db:"revision" json:"Revision"`
+	UpdatedBy pgtype.UUID        `db:"updated_by" json:"UpdatedBy"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type OrphanMediaImport struct {
+	Path        string      `db:"path" json:"Path"`
+	SizeBytes   int64       `db:"size_bytes" json:"SizeBytes"`
+	ModifiedNs  int64       `db:"modified_ns" json:"ModifiedNs"`
+	IngestJobID pgtype.UUID `db:"ingest_job_id" json:"IngestJobID"`
 }
 
 type OsintFlag struct {
@@ -982,6 +1615,13 @@ type OsintFlag struct {
 	NaturalKey  *string            `db:"natural_key" json:"NaturalKey"`
 }
 
+type OverlapReading struct {
+	VideoID           pgtype.UUID `db:"video_id" json:"VideoID"`
+	SourceFingerprint string      `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string      `db:"turn_hash" json:"TurnHash"`
+	Readings          []byte      `db:"readings" json:"Readings"`
+}
+
 type Person struct {
 	ID               pgtype.UUID        `db:"id" json:"ID"`
 	Name             string             `db:"name" json:"Name"`
@@ -991,6 +1631,82 @@ type Person struct {
 	Revision         int32              `db:"revision" json:"Revision"`
 	MergedInto       pgtype.UUID        `db:"merged_into" json:"MergedInto"`
 	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Aliases          []string           `db:"aliases" json:"Aliases"`
+	WikiSlug         *string            `db:"wiki_slug" json:"WikiSlug"`
+	WikiTree         *string            `db:"wiki_tree" json:"WikiTree"`
+	TextStyle        []byte             `db:"text_style" json:"TextStyle"`
+	Color            *string            `db:"color" json:"Color"`
+}
+
+type PersonAlias struct {
+	PersonID  pgtype.UUID `db:"person_id" json:"PersonID"`
+	Alias     string      `db:"alias" json:"Alias"`
+	Offensive bool        `db:"offensive" json:"Offensive"`
+}
+
+type PersonColorBackfill struct {
+	PersonID      pgtype.UUID `db:"person_id" json:"PersonID"`
+	PreviousColor *string     `db:"previous_color" json:"PreviousColor"`
+	AssignedColor string      `db:"assigned_color" json:"AssignedColor"`
+}
+
+type PersonColorPalette struct {
+	Position int32  `db:"position" json:"Position"`
+	Family   string `db:"family" json:"Family"`
+	Color    string `db:"color" json:"Color"`
+}
+
+type PersonShow struct {
+	PersonID      pgtype.UUID `db:"person_id" json:"PersonID"`
+	ShowCreatorID pgtype.UUID `db:"show_creator_id" json:"ShowCreatorID"`
+	Role          string      `db:"role" json:"Role"`
+	StartsOn      pgtype.Date `db:"starts_on" json:"StartsOn"`
+	EndsOn        pgtype.Date `db:"ends_on" json:"EndsOn"`
+}
+
+type PgAttribute struct {
+	Attrelid pgtype.Uint32 `db:"attrelid" json:"Attrelid"`
+	Attname  *string       `db:"attname" json:"Attname"`
+	Attnum   *int16        `db:"attnum" json:"Attnum"`
+}
+
+type PgClass struct {
+	Oid     pgtype.Uint32 `db:"oid" json:"Oid"`
+	Relname *string       `db:"relname" json:"Relname"`
+}
+
+type PgConstraint struct {
+	Contype   *string       `db:"contype" json:"Contype"`
+	Conrelid  pgtype.Uint32 `db:"conrelid" json:"Conrelid"`
+	Confrelid pgtype.Uint32 `db:"confrelid" json:"Confrelid"`
+	Conkey    []int16       `db:"conkey" json:"Conkey"`
+}
+
+type PgExtension struct {
+	Extname *string `db:"extname" json:"Extname"`
+}
+
+type PgStatActivity struct {
+	State *string `db:"state" json:"State"`
+}
+
+type PgStatStatementsInfo struct {
+	StatsReset pgtype.Timestamptz `db:"stats_reset" json:"StatsReset"`
+}
+
+type PgTrigger struct {
+	Tgrelid      pgtype.Uint32 `db:"tgrelid" json:"Tgrelid"`
+	Tgname       *string       `db:"tgname" json:"Tgname"`
+	Tgisinternal *bool         `db:"tgisinternal" json:"Tgisinternal"`
+	Tgenabled    *string       `db:"tgenabled" json:"Tgenabled"`
+}
+
+type PlayableTranscript struct {
+	TranscriptID pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	VideoID      pgtype.UUID `db:"video_id" json:"VideoID"`
+	TenantID     pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Search       string      `db:"search" json:"Search"`
+	Revision     int64       `db:"revision" json:"Revision"`
 }
 
 type PlaybackPosition struct {
@@ -1029,6 +1745,37 @@ type ProducerConnection struct {
 	LastPing    pgtype.Timestamptz `db:"last_ping" json:"LastPing"`
 }
 
+type PublishChannel struct {
+	ID               pgtype.UUID        `db:"id" json:"ID"`
+	Name             string             `db:"name" json:"Name"`
+	YoutubeChannelID string             `db:"youtube_channel_id" json:"YoutubeChannelID"`
+	Tz               string             `db:"tz" json:"Tz"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type RequestedVideoContext struct {
+	VideoID     pgtype.UUID        `db:"video_id" json:"VideoID"`
+	RequestedAt pgtype.Timestamptz `db:"requested_at" json:"RequestedAt"`
+}
+
+type RetryRequest struct {
+	ID               pgtype.UUID        `db:"id" json:"ID"`
+	Kind             string             `db:"kind" json:"Kind"`
+	TargetID         pgtype.UUID        `db:"target_id" json:"TargetID"`
+	ProjectID        pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Note             string             `db:"note" json:"Note"`
+	RequestedBy      pgtype.UUID        `db:"requested_by" json:"RequestedBy"`
+	RequestedAt      pgtype.Timestamptz `db:"requested_at" json:"RequestedAt"`
+	TargetAuthorKind *string            `db:"target_author_kind" json:"TargetAuthorKind"`
+	TargetAuthorID   pgtype.UUID        `db:"target_author_id" json:"TargetAuthorID"`
+	Status           string             `db:"status" json:"Status"`
+	Resolution       *string            `db:"resolution" json:"Resolution"`
+	NewTargetID      pgtype.UUID        `db:"new_target_id" json:"NewTargetID"`
+	ResolvedBy       pgtype.UUID        `db:"resolved_by" json:"ResolvedBy"`
+	ResolvedAt       pgtype.Timestamptz `db:"resolved_at" json:"ResolvedAt"`
+	Comment          string             `db:"comment" json:"Comment"`
+}
+
 type RuntimeSetting struct {
 	Key       string             `db:"key" json:"Key"`
 	Value     []byte             `db:"value" json:"Value"`
@@ -1044,6 +1791,99 @@ type RuntimeSettingsConsumer struct {
 	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
 	Hostname  string             `db:"hostname" json:"Hostname"`
 	StoppedAt pgtype.Timestamptz `db:"stopped_at" json:"StoppedAt"`
+}
+
+type Series struct {
+	ID                  pgtype.UUID        `db:"id" json:"ID"`
+	ChannelID           pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Name                string             `db:"name" json:"Name"`
+	Status              string             `db:"status" json:"Status"`
+	HumanLocked         bool               `db:"human_locked" json:"HumanLocked"`
+	LockReason          string             `db:"lock_reason" json:"LockReason"`
+	ProposedBy          string             `db:"proposed_by" json:"ProposedBy"`
+	ConfirmedBy         *string            `db:"confirmed_by" json:"ConfirmedBy"`
+	Version             int32              `db:"version" json:"Version"`
+	Rrule               string             `db:"rrule" json:"Rrule"`
+	Format              string             `db:"format" json:"Format"`
+	Source              string             `db:"source" json:"Source"`
+	Filter              []byte             `db:"filter" json:"Filter"`
+	TitleTemplate       string             `db:"title_template" json:"TitleTemplate"`
+	DescriptionTemplate string             `db:"description_template" json:"DescriptionTemplate"`
+	PlaylistID          string             `db:"playlist_id" json:"PlaylistID"`
+	Tags                []string           `db:"tags" json:"Tags"`
+	ThumbnailStyle      string             `db:"thumbnail_style" json:"ThumbnailStyle"`
+	EndScreen           []byte             `db:"end_screen" json:"EndScreen"`
+	LeadTimeH           int32              `db:"lead_time_h" json:"LeadTimeH"`
+	Censor              bool               `db:"censor" json:"Censor"`
+	PendingPatch        []byte             `db:"pending_patch" json:"PendingPatch"`
+	PendingScope        string             `db:"pending_scope" json:"PendingScope"`
+	PendingFrom         pgtype.UUID        `db:"pending_from" json:"PendingFrom"`
+	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type SeriesOccurrence struct {
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	SeriesID       pgtype.UUID        `db:"series_id" json:"SeriesID"`
+	ScheduledAt    pgtype.Timestamptz `db:"scheduled_at" json:"ScheduledAt"`
+	OriginalAt     pgtype.Timestamptz `db:"original_at" json:"OriginalAt"`
+	State          string             `db:"state" json:"State"`
+	CalendarItemID pgtype.UUID        `db:"calendar_item_id" json:"CalendarItemID"`
+	ProjectID      pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	BuildProjectID pgtype.UUID        `db:"build_project_id" json:"BuildProjectID"`
+	Overridden     bool               `db:"overridden" json:"Overridden"`
+	OverrideFields []byte             `db:"override_fields" json:"OverrideFields"`
+	HumanPinned    bool               `db:"human_pinned" json:"HumanPinned"`
+	HumanLocked    bool               `db:"human_locked" json:"HumanLocked"`
+	NeedEmitted    bool               `db:"need_emitted" json:"NeedEmitted"`
+	Version        int32              `db:"version" json:"Version"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type SetupToken struct {
+	ID        int32              `db:"id" json:"ID"`
+	Token     string             `db:"token" json:"Token"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type SharedChatGrant struct {
+	ID         pgtype.UUID        `db:"id" json:"ID"`
+	Kind       string             `db:"kind" json:"Kind"`
+	UserID     pgtype.UUID        `db:"user_id" json:"UserID"`
+	APITokenID pgtype.UUID        `db:"api_token_id" json:"ApiTokenID"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	RevokedAt  pgtype.Timestamptz `db:"revoked_at" json:"RevokedAt"`
+}
+
+type SharedChatMessage struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	Seq           *int64             `db:"seq" json:"Seq"`
+	SenderKind    string             `db:"sender_kind" json:"SenderKind"`
+	SenderUserID  pgtype.UUID        `db:"sender_user_id" json:"SenderUserID"`
+	SenderTokenID pgtype.UUID        `db:"sender_token_id" json:"SenderTokenID"`
+	SenderLabel   string             `db:"sender_label" json:"SenderLabel"`
+	Body          string             `db:"body" json:"Body"`
+	Refs          []byte             `db:"refs" json:"Refs"`
+	OperationKey  string             `db:"operation_key" json:"OperationKey"`
+	RequestHash   string             `db:"request_hash" json:"RequestHash"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type SharedChatRead struct {
+	PrincipalKind string             `db:"principal_kind" json:"PrincipalKind"`
+	PrincipalID   pgtype.UUID        `db:"principal_id" json:"PrincipalID"`
+	LastReadSeq   int64              `db:"last_read_seq" json:"LastReadSeq"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type ShowAirRule struct {
+	ID          pgtype.UUID `db:"id" json:"ID"`
+	ShowID      pgtype.UUID `db:"show_id" json:"ShowID"`
+	DaysOfWeek  []int32     `db:"days_of_week" json:"DaysOfWeek"`
+	StartTime   pgtype.Time `db:"start_time" json:"StartTime"`
+	EndEarliest pgtype.Time `db:"end_earliest" json:"EndEarliest"`
+	EndLatest   pgtype.Time `db:"end_latest" json:"EndLatest"`
+	ClipDays    []int32     `db:"clip_days" json:"ClipDays"`
 }
 
 type ShowNote struct {
@@ -1214,13 +2054,67 @@ type ShowNoteRoomMessage struct {
 	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 }
 
+type ShowTheme struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	Key           string             `db:"key" json:"Key"`
+	Name          string             `db:"name" json:"Name"`
+	ShowCreatorID pgtype.UUID        `db:"show_creator_id" json:"ShowCreatorID"`
+	ChannelID     pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Body          []byte             `db:"body" json:"Body"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type SlotLock struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	ChannelID pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	StartAt   pgtype.Timestamptz `db:"start_at" json:"StartAt"`
+	EndAt     pgtype.Timestamptz `db:"end_at" json:"EndAt"`
+	Kind      *string            `db:"kind" json:"Kind"`
+	Reason    string             `db:"reason" json:"Reason"`
+	CreatedBy string             `db:"created_by" json:"CreatedBy"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type SpeakerMatchProposal struct {
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string             `db:"turn_hash" json:"TurnHash"`
+	Speaker           string             `db:"speaker" json:"Speaker"`
+	PersonID          pgtype.UUID        `db:"person_id" json:"PersonID"`
+	PersonName        string             `db:"person_name" json:"PersonName"`
+	Score             float64            `db:"score" json:"Score"`
+	RunnerUpPersonID  pgtype.UUID        `db:"runner_up_person_id" json:"RunnerUpPersonID"`
+	RunnerUpName      string             `db:"runner_up_name" json:"RunnerUpName"`
+	RunnerUpScore     *float64           `db:"runner_up_score" json:"RunnerUpScore"`
+	Margin            float64            `db:"margin" json:"Margin"`
+	SpeechSeconds     float64            `db:"speech_seconds" json:"SpeechSeconds"`
+	Snippets          []byte             `db:"snippets" json:"Snippets"`
+	ModelFingerprint  string             `db:"model_fingerprint" json:"ModelFingerprint"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type SpeakerMatchRejection struct {
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string             `db:"turn_hash" json:"TurnHash"`
+	Speaker           string             `db:"speaker" json:"Speaker"`
+	PersonID          pgtype.UUID        `db:"person_id" json:"PersonID"`
+	ActorID           pgtype.UUID        `db:"actor_id" json:"ActorID"`
+	RejectedAt        pgtype.Timestamptz `db:"rejected_at" json:"RejectedAt"`
+}
+
 type SpeakerTurn struct {
-	VideoID     pgtype.UUID        `db:"video_id" json:"VideoID"`
-	Model       string             `db:"model" json:"Model"`
-	Fingerprint string             `db:"fingerprint" json:"Fingerprint"`
-	Turns       []byte             `db:"turns" json:"Turns"`
-	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	VideoID             pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Model               string             `db:"model" json:"Model"`
+	Fingerprint         string             `db:"fingerprint" json:"Fingerprint"`
+	Turns               []byte             `db:"turns" json:"Turns"`
+	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Source              string             `db:"source" json:"Source"`
+	SourceFingerprint   string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash            string             `db:"turn_hash" json:"TurnHash"`
+	AnalysisFingerprint string             `db:"analysis_fingerprint" json:"AnalysisFingerprint"`
 }
 
 type SpeechScore struct {
@@ -1270,6 +2164,16 @@ type StitchAsset struct {
 	Size      int64       `db:"size" json:"Size"`
 }
 
+type StitchCoverSweep struct {
+	ProjectID       pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	ProjectRevision int64              `db:"project_revision" json:"ProjectRevision"`
+	CoverRevision   int32              `db:"cover_revision" json:"CoverRevision"`
+	Operation       string             `db:"operation" json:"Operation"`
+	InputVersion    string             `db:"input_version" json:"InputVersion"`
+	ThumbnailID     pgtype.UUID        `db:"thumbnail_id" json:"ThumbnailID"`
+	ExaminedAt      pgtype.Timestamptz `db:"examined_at" json:"ExaminedAt"`
+}
+
 type StitchEdit struct {
 	ID             pgtype.UUID        `db:"id" json:"ID"`
 	ProjectID      pgtype.UUID        `db:"project_id" json:"ProjectID"`
@@ -1287,6 +2191,17 @@ type StitchEdit struct {
 	ChangedIds     []byte             `db:"changed_ids" json:"ChangedIds"`
 	Operations     []byte             `db:"operations" json:"Operations"`
 	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type StitchExportAttempt struct {
+	ProjectID       pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	ProjectRevision int64              `db:"project_revision" json:"ProjectRevision"`
+	FailureClass    string             `db:"failure_class" json:"FailureClass"`
+	ErrorText       string             `db:"error_text" json:"ErrorText"`
+	Attempts        int32              `db:"attempts" json:"Attempts"`
+	Status          string             `db:"status" json:"Status"`
+	PersonReason    string             `db:"person_reason" json:"PersonReason"`
+	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
 }
 
 type StitchFolder struct {
@@ -1331,28 +2246,264 @@ type StitchJob struct {
 	FrameTimeUs        *int64             `db:"frame_time_us" json:"FrameTimeUs"`
 	RenderOptions      []byte             `db:"render_options" json:"RenderOptions"`
 	RenderRequestHash  *string            `db:"render_request_hash" json:"RenderRequestHash"`
+	// Lower number is claimed first. Default 100 keeps created_at order among equal priorities.
+	Priority           int32              `db:"priority" json:"Priority"`
+	QueuePos           *float64           `db:"queue_pos" json:"QueuePos"`
+	Stage              *string            `db:"stage" json:"Stage"`
+	ProgressOutUs      int64              `db:"progress_out_us" json:"ProgressOutUs"`
+	ProgressSpeed      *float32           `db:"progress_speed" json:"ProgressSpeed"`
+	LastProgressAt     pgtype.Timestamptz `db:"last_progress_at" json:"LastProgressAt"`
+	PosterPath         *string            `db:"poster_path" json:"PosterPath"`
+	CancelRequestedAt  pgtype.Timestamptz `db:"cancel_requested_at" json:"CancelRequestedAt"`
+	LoudnessLufs       *float32           `db:"loudness_lufs" json:"LoudnessLufs"`
+	LogTail            *string            `db:"log_tail" json:"LogTail"`
+	IsShort            bool               `db:"is_short" json:"IsShort"`
+	QueueOrientation   string             `db:"queue_orientation" json:"QueueOrientation"`
+	CensorResult       []byte             `db:"censor_result" json:"CensorResult"`
+	OutputSettingsHash *string            `db:"output_settings_hash" json:"OutputSettingsHash"`
+	SupersededAt       pgtype.Timestamptz `db:"superseded_at" json:"SupersededAt"`
+	SupersededBy       pgtype.UUID        `db:"superseded_by" json:"SupersededBy"`
+	FileDeletedAt      pgtype.Timestamptz `db:"file_deleted_at" json:"FileDeletedAt"`
+	RetentionReason    string             `db:"retention_reason" json:"RetentionReason"`
+	HoldReason         string             `db:"hold_reason" json:"HoldReason"`
+	DependsOn          pgtype.UUID        `db:"depends_on" json:"DependsOn"`
+	CreatedByAgent     string             `db:"created_by_agent" json:"CreatedByAgent"`
+}
+
+type StitchJobDocumentRef struct {
+	JobID pgtype.UUID   `db:"job_id" json:"JobID"`
+	Ids   []pgtype.UUID `db:"ids" json:"Ids"`
+}
+
+type StitchJobEvent struct {
+	ID            int64              `db:"id" json:"ID"`
+	JobID         pgtype.UUID        `db:"job_id" json:"JobID"`
+	At            pgtype.Timestamptz `db:"at" json:"At"`
+	Kind          string             `db:"kind" json:"Kind"`
+	Detail        string             `db:"detail" json:"Detail"`
+	BeforeValue   []byte             `db:"before_value" json:"BeforeValue"`
+	AfterValue    []byte             `db:"after_value" json:"AfterValue"`
+	AuthorKind    string             `db:"author_kind" json:"AuthorKind"`
+	AuthorID      *string            `db:"author_id" json:"AuthorID"`
+	AuthorName    *string            `db:"author_name" json:"AuthorName"`
+	OperationID   pgtype.UUID        `db:"operation_id" json:"OperationID"`
+	UndoOfEventID *int64             `db:"undo_of_event_id" json:"UndoOfEventID"`
 }
 
 type StitchProject struct {
-	ID              pgtype.UUID        `db:"id" json:"ID"`
-	CreatedBy       pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	Title           string             `db:"title" json:"Title"`
-	Format          string             `db:"format" json:"Format"`
-	Quality         string             `db:"quality" json:"Quality"`
-	Segments        []byte             `db:"segments" json:"Segments"`
-	GlobalFilters   []byte             `db:"global_filters" json:"GlobalFilters"`
-	CreatedAt       pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	Document        []byte             `db:"document" json:"Document"`
-	LegacySnapshot  []byte             `db:"legacy_snapshot" json:"LegacySnapshot"`
-	DocumentVersion int32              `db:"document_version" json:"DocumentVersion"`
-	Revision        int64              `db:"revision" json:"Revision"`
-	EditorEnabled   bool               `db:"editor_enabled" json:"EditorEnabled"`
-	UndoStack       []pgtype.UUID      `db:"undo_stack" json:"UndoStack"`
-	RedoStack       []pgtype.UUID      `db:"redo_stack" json:"RedoStack"`
-	FolderID        pgtype.UUID        `db:"folder_id" json:"FolderID"`
-	Description     string             `db:"description" json:"Description"`
-	Tags            []string           `db:"tags" json:"Tags"`
+	ID                     pgtype.UUID        `db:"id" json:"ID"`
+	CreatedBy              pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	Title                  string             `db:"title" json:"Title"`
+	Format                 string             `db:"format" json:"Format"`
+	Quality                string             `db:"quality" json:"Quality"`
+	Segments               []byte             `db:"segments" json:"Segments"`
+	GlobalFilters          []byte             `db:"global_filters" json:"GlobalFilters"`
+	CreatedAt              pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt              pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Document               []byte             `db:"document" json:"Document"`
+	LegacySnapshot         []byte             `db:"legacy_snapshot" json:"LegacySnapshot"`
+	DocumentVersion        int32              `db:"document_version" json:"DocumentVersion"`
+	Revision               int64              `db:"revision" json:"Revision"`
+	EditorEnabled          bool               `db:"editor_enabled" json:"EditorEnabled"`
+	UndoStack              []pgtype.UUID      `db:"undo_stack" json:"UndoStack"`
+	RedoStack              []pgtype.UUID      `db:"redo_stack" json:"RedoStack"`
+	FolderID               pgtype.UUID        `db:"folder_id" json:"FolderID"`
+	Description            string             `db:"description" json:"Description"`
+	Tags                   []string           `db:"tags" json:"Tags"`
+	ArchivedAt             pgtype.Timestamptz `db:"archived_at" json:"ArchivedAt"`
+	YoutubeChapters        []byte             `db:"youtube_chapters" json:"YoutubeChapters"`
+	YoutubePlaylist        string             `db:"youtube_playlist" json:"YoutubePlaylist"`
+	TextStyle              []byte             `db:"text_style" json:"TextStyle"`
+	ThumbnailPath          *string            `db:"thumbnail_path" json:"ThumbnailPath"`
+	ThumbnailID            pgtype.UUID        `db:"thumbnail_id" json:"ThumbnailID"`
+	ParentProjectID        pgtype.UUID        `db:"parent_project_id" json:"ParentProjectID"`
+	YoutubeVideoID         *string            `db:"youtube_video_id" json:"YoutubeVideoID"`
+	Variants               []byte             `db:"variants" json:"Variants"`
+	ReviewStatus           string             `db:"review_status" json:"ReviewStatus"`
+	ReviewMarkedAt         pgtype.Timestamptz `db:"review_marked_at" json:"ReviewMarkedAt"`
+	ReviewMarkedBy         pgtype.UUID        `db:"review_marked_by" json:"ReviewMarkedBy"`
+	UploadReadyAt          pgtype.Timestamptz `db:"upload_ready_at" json:"UploadReadyAt"`
+	UploadReadyBy          pgtype.UUID        `db:"upload_ready_by" json:"UploadReadyBy"`
+	ReviewNote             string             `db:"review_note" json:"ReviewNote"`
+	ReviewMarks            []byte             `db:"review_marks" json:"ReviewMarks"`
+	UploadReadyRevision    *int64             `db:"upload_ready_revision" json:"UploadReadyRevision"`
+	ReviewNoteVersion      int64              `db:"review_note_version" json:"ReviewNoteVersion"`
+	ReviewResponse         string             `db:"review_response" json:"ReviewResponse"`
+	ReviewResponseRevision *int64             `db:"review_response_revision" json:"ReviewResponseRevision"`
+	ThumbnailReadyID       pgtype.UUID        `db:"thumbnail_ready_id" json:"ThumbnailReadyID"`
+	ThumbnailReadyRev      *int32             `db:"thumbnail_ready_rev" json:"ThumbnailReadyRev"`
+	OverlapOverrideAt      pgtype.Timestamptz `db:"overlap_override_at" json:"OverlapOverrideAt"`
+	OverlapOverrideBy      string             `db:"overlap_override_by" json:"OverlapOverrideBy"`
+	ForkedFrom             pgtype.UUID        `db:"forked_from" json:"ForkedFrom"`
+	CreatedByAgent         string             `db:"created_by_agent" json:"CreatedByAgent"`
+}
+
+type StitchProjectDocumentRef struct {
+	ProjectID pgtype.UUID   `db:"project_id" json:"ProjectID"`
+	Ids       []pgtype.UUID `db:"ids" json:"Ids"`
+}
+
+type StitchProjectGrant struct {
+	ProjectID pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	UserID    pgtype.UUID        `db:"user_id" json:"UserID"`
+	Role      string             `db:"role" json:"Role"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type StitchProjectPlacement struct {
+	UserID    pgtype.UUID        `db:"user_id" json:"UserID"`
+	ProjectID pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	FolderID  pgtype.UUID        `db:"folder_id" json:"FolderID"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type StitchSourceCoverage struct {
+	ProjectID pgtype.UUID                                  `db:"project_id" json:"ProjectID"`
+	VideoID   pgtype.UUID                                  `db:"video_id" json:"VideoID"`
+	Coverage  pgtype.Multirange[pgtype.Range[pgtype.Int8]] `db:"coverage" json:"Coverage"`
+	Posted    bool                                         `db:"posted" json:"Posted"`
+}
+
+type StitchSourceLayout struct {
+	VideoID      pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Layout       []byte             `db:"layout" json:"Layout"`
+	Confident    bool               `db:"confident" json:"Confident"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	FaceVerified bool               `db:"face_verified" json:"FaceVerified"`
+}
+
+type StitchThumbnail struct {
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	ProjectID      pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Name           string             `db:"name" json:"Name"`
+	SizePreset     string             `db:"size_preset" json:"SizePreset"`
+	Spec           []byte             `db:"spec" json:"Spec"`
+	Rev            int32              `db:"rev" json:"Rev"`
+	Status         string             `db:"status" json:"Status"`
+	AssetID        pgtype.UUID        `db:"asset_id" json:"AssetID"`
+	Width          *int32             `db:"width" json:"Width"`
+	Height         *int32             `db:"height" json:"Height"`
+	Bytes          *int32             `db:"bytes" json:"Bytes"`
+	Error          *string            `db:"error" json:"Error"`
+	AuthorKind     string             `db:"author_kind" json:"AuthorKind"`
+	AuthorID       pgtype.UUID        `db:"author_id" json:"AuthorID"`
+	AuthorName     string             `db:"author_name" json:"AuthorName"`
+	LastEditorKind string             `db:"last_editor_kind" json:"LastEditorKind"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type StitchThumbnailRender struct {
+	ID          int64              `db:"id" json:"ID"`
+	ThumbnailID pgtype.UUID        `db:"thumbnail_id" json:"ThumbnailID"`
+	Rev         int32              `db:"rev" json:"Rev"`
+	AssetID     pgtype.UUID        `db:"asset_id" json:"AssetID"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Quality     int32              `db:"quality" json:"Quality"`
+	Width       int32              `db:"width" json:"Width"`
+	Height      int32              `db:"height" json:"Height"`
+	Bytes       int32              `db:"bytes" json:"Bytes"`
+}
+
+type StorageCleanupItem struct {
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	DeletionID     pgtype.UUID        `db:"deletion_id" json:"DeletionID"`
+	VideoID        pgtype.UUID        `db:"video_id" json:"VideoID"`
+	State          string             `db:"state" json:"State"`
+	MediaRoot      string             `db:"media_root" json:"MediaRoot"`
+	QuarantinePath string             `db:"quarantine_path" json:"QuarantinePath"`
+	Files          []byte             `db:"files" json:"Files"`
+	SnapshotReady  bool               `db:"snapshot_ready" json:"SnapshotReady"`
+	SourcePresent  bool               `db:"source_present" json:"SourcePresent"`
+	LastError      string             `db:"last_error" json:"LastError"`
+	NextAttemptAt  pgtype.Timestamptz `db:"next_attempt_at" json:"NextAttemptAt"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type StorageDeletion struct {
+	ID          pgtype.UUID        `db:"id" json:"ID"`
+	TargetKind  string             `db:"target_kind" json:"TargetKind"`
+	TargetID    pgtype.UUID        `db:"target_id" json:"TargetID"`
+	Actor       string             `db:"actor" json:"Actor"`
+	DryRun      bool               `db:"dry_run" json:"DryRun"`
+	Force       bool               `db:"force" json:"Force"`
+	BytesFreed  int64              `db:"bytes_freed" json:"BytesFreed"`
+	Files       []byte             `db:"files" json:"Files"`
+	Blockers    []byte             `db:"blockers" json:"Blockers"`
+	Status      string             `db:"status" json:"Status"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	PurgedAt    pgtype.Timestamptz `db:"purged_at" json:"PurgedAt"`
+	CleanupKind string             `db:"cleanup_kind" json:"CleanupKind"`
+	Confirmed   bool               `db:"confirmed" json:"Confirmed"`
+}
+
+type StorageProjectVideoRef struct {
+	ProjectID pgtype.UUID `db:"project_id" json:"ProjectID"`
+	VideoID   pgtype.UUID `db:"video_id" json:"VideoID"`
+}
+
+type StorageRenderVideoRef struct {
+	JobID   pgtype.UUID `db:"job_id" json:"JobID"`
+	VideoID pgtype.UUID `db:"video_id" json:"VideoID"`
+}
+
+type StoryMoment struct {
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	EpisodeID         pgtype.UUID        `db:"episode_id" json:"EpisodeID"`
+	StartS            float64            `db:"start_s" json:"StartS"`
+	EndS              float64            `db:"end_s" json:"EndS"`
+	OccurredAt        pgtype.Timestamptz `db:"occurred_at" json:"OccurredAt"`
+	Title             string             `db:"title" json:"Title"`
+	Notes             string             `db:"notes" json:"Notes"`
+	TranscriptExcerpt string             `db:"transcript_excerpt" json:"TranscriptExcerpt"`
+	CreatedBy         string             `db:"created_by" json:"CreatedBy"`
+	SourceProjectID   pgtype.UUID        `db:"source_project_id" json:"SourceProjectID"`
+	Search            interface{}        `db:"search" json:"Search"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type StoryMomentPerson struct {
+	MomentID pgtype.UUID `db:"moment_id" json:"MomentID"`
+	PersonID pgtype.UUID `db:"person_id" json:"PersonID"`
+	Role     string      `db:"role" json:"Role"`
+}
+
+type StoryMomentTopic struct {
+	MomentID pgtype.UUID `db:"moment_id" json:"MomentID"`
+	TopicID  pgtype.UUID `db:"topic_id" json:"TopicID"`
+	Weight   float32     `db:"weight" json:"Weight"`
+}
+
+type StoryPerson struct {
+	ID          pgtype.UUID        `db:"id" json:"ID"`
+	Name        string             `db:"name" json:"Name"`
+	Aliases     []string           `db:"aliases" json:"Aliases"`
+	Description string             `db:"description" json:"Description"`
+	WikiPageID  string             `db:"wiki_page_id" json:"WikiPageID"`
+	ImageURL    string             `db:"image_url" json:"ImageUrl"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type StoryTopic struct {
+	ID         pgtype.UUID        `db:"id" json:"ID"`
+	Title      string             `db:"title" json:"Title"`
+	Slug       string             `db:"slug" json:"Slug"`
+	Summary    string             `db:"summary" json:"Summary"`
+	Status     string             `db:"status" json:"Status"`
+	WikiPageID string             `db:"wiki_page_id" json:"WikiPageID"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type StoryTopicPerson struct {
+	TopicID  pgtype.UUID `db:"topic_id" json:"TopicID"`
+	PersonID pgtype.UUID `db:"person_id" json:"PersonID"`
+}
+
+type StoryTopicRelation struct {
+	TopicID        pgtype.UUID `db:"topic_id" json:"TopicID"`
+	RelatedTopicID pgtype.UUID `db:"related_topic_id" json:"RelatedTopicID"`
+	Kind           string      `db:"kind" json:"Kind"`
 }
 
 type Tag struct {
@@ -1362,6 +2513,69 @@ type Tag struct {
 	Color     *string            `db:"color" json:"Color"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 	CreatedBy pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+}
+
+type ThumbHistory struct {
+	ID                     int64              `db:"id" json:"ID"`
+	ThumbnailID            pgtype.UUID        `db:"thumbnail_id" json:"ThumbnailID"`
+	Rev                    int32              `db:"rev" json:"Rev"`
+	At                     pgtype.Timestamptz `db:"at" json:"At"`
+	AuthorKind             string             `db:"author_kind" json:"AuthorKind"`
+	AuthorID               pgtype.UUID        `db:"author_id" json:"AuthorID"`
+	AuthorName             string             `db:"author_name" json:"AuthorName"`
+	Action                 string             `db:"action" json:"Action"`
+	Summary                string             `db:"summary" json:"Summary"`
+	SpecBefore             []byte             `db:"spec_before" json:"SpecBefore"`
+	SpecAfter              []byte             `db:"spec_after" json:"SpecAfter"`
+	ProjectThumbnailBefore pgtype.UUID        `db:"project_thumbnail_before" json:"ProjectThumbnailBefore"`
+	ProjectThumbnailAfter  pgtype.UUID        `db:"project_thumbnail_after" json:"ProjectThumbnailAfter"`
+	UndoOfRev              *int32             `db:"undo_of_rev" json:"UndoOfRev"`
+	RedoOfRev              *int32             `db:"redo_of_rev" json:"RedoOfRev"`
+}
+
+type ThumbStyle struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	OwnerID   pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	Key       string             `db:"key" json:"Key"`
+	ShowID    pgtype.UUID        `db:"show_id" json:"ShowID"`
+	PersonID  pgtype.UUID        `db:"person_id" json:"PersonID"`
+	Inherits  *string            `db:"inherits" json:"Inherits"`
+	Body      []byte             `db:"body" json:"Body"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type ThumbnailAsset struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	Kind      string             `db:"kind" json:"Kind"`
+	Pack      string             `db:"pack" json:"Pack"`
+	Key       string             `db:"key" json:"Key"`
+	Path      string             `db:"path" json:"Path"`
+	Mime      string             `db:"mime" json:"Mime"`
+	OwnerID   pgtype.UUID        `db:"owner_id" json:"OwnerID"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type ThumbnailTemplate struct {
+	ID          pgtype.UUID        `db:"id" json:"ID"`
+	Key         string             `db:"key" json:"Key"`
+	Name        string             `db:"name" json:"Name"`
+	Description string             `db:"description" json:"Description"`
+	Tags        []string           `db:"tags" json:"Tags"`
+	Spec        []byte             `db:"spec" json:"Spec"`
+	PreviewPath string             `db:"preview_path" json:"PreviewPath"`
+	Version     int32              `db:"version" json:"Version"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type ThumbnailTemplateUsage struct {
+	ID          int64              `db:"id" json:"ID"`
+	ChannelID   pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	TemplateKey string             `db:"template_key" json:"TemplateKey"`
+	ProjectID   pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	VideoID     pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Aspect      string             `db:"aspect" json:"Aspect"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
 }
 
 type Topic struct {
@@ -1380,10 +2594,67 @@ type TopicAlias struct {
 	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
 }
 
+type TopicTag struct {
+	TenantID     pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Slug         string             `db:"slug" json:"Slug"`
+	Title        string             `db:"title" json:"Title"`
+	MomentCount  int32              `db:"moment_count" json:"MomentCount"`
+	ChannelCount int32              `db:"channel_count" json:"ChannelCount"`
+	LastMomentAt pgtype.Timestamptz `db:"last_moment_at" json:"LastMomentAt"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type TopicTagSummary struct {
+	TenantID     pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Slug         string             `db:"slug" json:"Slug"`
+	Title        string             `db:"title" json:"Title"`
+	MomentCount  int32              `db:"moment_count" json:"MomentCount"`
+	ChannelCount int32              `db:"channel_count" json:"ChannelCount"`
+	LastMomentAt pgtype.Timestamptz `db:"last_moment_at" json:"LastMomentAt"`
+}
+
+type TopicTombstone struct {
+	TenantID  pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Key       string             `db:"key" json:"Key"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Reason    string             `db:"reason" json:"Reason"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type TranscriptMirror struct {
+	VideoID       pgtype.UUID        `db:"video_id" json:"VideoID"`
+	ClusterID     pgtype.UUID        `db:"cluster_id" json:"ClusterID"`
+	ChannelID     pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Canonical     bool               `db:"canonical" json:"Canonical"`
+	Simhash       int64              `db:"simhash" json:"Simhash"`
+	TextHash      string             `db:"text_hash" json:"TextHash"`
+	OffsetSeconds *float64           `db:"offset_seconds" json:"OffsetSeconds"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type TranscriptMirrorCluster struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
 type TranscriptRepairBackup struct {
 	JobID      pgtype.UUID        `db:"job_id" json:"JobID"`
 	Transcript []byte             `db:"transcript" json:"Transcript"`
 	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type TranscriptRepairLanguage struct {
+	JobID pgtype.UUID `db:"job_id" json:"JobID"`
+	Lang  *string     `db:"lang" json:"Lang"`
+}
+
+type UploadQuota struct {
+	ChannelID   pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Day         pgtype.Date        `db:"day" json:"Day"`
+	UploadsUsed int32              `db:"uploads_used" json:"UploadsUsed"`
+	LimitHitAt  pgtype.Timestamptz `db:"limit_hit_at" json:"LimitHitAt"`
+	ResetsAt    pgtype.Timestamptz `db:"resets_at" json:"ResetsAt"`
 }
 
 type User struct {
@@ -1401,6 +2672,13 @@ type User struct {
 	SessionsInvalidatedAt pgtype.Timestamptz `db:"sessions_invalidated_at" json:"SessionsInvalidatedAt"`
 }
 
+type UserDownloadRequest struct {
+	UserID        pgtype.UUID        `db:"user_id" json:"UserID"`
+	DownloadJobID pgtype.UUID        `db:"download_job_id" json:"DownloadJobID"`
+	TenantID      pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	RequestedAt   pgtype.Timestamptz `db:"requested_at" json:"RequestedAt"`
+}
+
 type UserInterfacePreference struct {
 	UserID      pgtype.UUID        `db:"user_id" json:"UserID"`
 	Preferences []byte             `db:"preferences" json:"Preferences"`
@@ -1413,48 +2691,68 @@ type UserKeybinding struct {
 	Key    string      `db:"key" json:"Key"`
 }
 
+type UserVideo struct {
+	UserID    pgtype.UUID        `db:"user_id" json:"UserID"`
+	VideoID   pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SavedAt   pgtype.Timestamptz `db:"saved_at" json:"SavedAt"`
+	RemovedAt pgtype.Timestamptz `db:"removed_at" json:"RemovedAt"`
+}
+
 type Video struct {
-	ID                  pgtype.UUID          `db:"id" json:"ID"`
-	CreatedAt           pgtype.Timestamptz   `db:"created_at" json:"CreatedAt"`
-	UpdatedAt           pgtype.Timestamptz   `db:"updated_at" json:"UpdatedAt"`
-	Src                 string               `db:"src" json:"Src"`
-	ArchivedBy          pgtype.UUID          `db:"archived_by" json:"ArchivedBy"`
-	Title               string               `db:"title" json:"Title"`
-	Info                videoinfo.VideoInfo  `db:"info" json:"Info"`
-	Comments            []byte               `db:"comments" json:"Comments"`
-	VideoPath           *string              `db:"video_path" json:"VideoPath"`
-	ThumbnailPath       *string              `db:"thumbnail_path" json:"ThumbnailPath"`
-	Description         string               `db:"description" json:"Description"`
-	Tags                []string             `db:"tags" json:"Tags"`
-	Uploader            string               `db:"uploader" json:"Uploader"`
-	UploaderID          *string              `db:"uploader_id" json:"UploaderID"`
-	ChannelID           *string              `db:"channel_id" json:"ChannelID"`
-	UploadDate          pgtype.Date          `db:"upload_date" json:"UploadDate"`
-	DurationSeconds     *int32               `db:"duration_seconds" json:"DurationSeconds"`
-	ViewCount           *int64               `db:"view_count" json:"ViewCount"`
-	LikeCount           *int64               `db:"like_count" json:"LikeCount"`
-	ThumbGradientStart  *string              `db:"thumb_gradient_start" json:"ThumbGradientStart"`
-	ThumbGradientEnd    *string              `db:"thumb_gradient_end" json:"ThumbGradientEnd"`
-	ThumbGradientAngle  *int32               `db:"thumb_gradient_angle" json:"ThumbGradientAngle"`
-	FileHash            *string              `db:"file_hash" json:"FileHash"`
-	FileSize            *int64               `db:"file_size" json:"FileSize"`
-	AssetsStatus        AssetMap             `db:"assets_status" json:"AssetsStatus"`
-	Search              string               `db:"search" json:"Search"`
-	ProbeData           *videoinfo.ProbeInfo `db:"probe_data" json:"ProbeData"`
-	CommentsCheckedAt   pgtype.Timestamptz   `db:"comments_checked_at" json:"CommentsCheckedAt"`
-	ChannelURL          *string              `db:"channel_url" json:"ChannelUrl"`
-	UploaderURL         *string              `db:"uploader_url" json:"UploaderUrl"`
-	ChannelRowID        pgtype.UUID          `db:"channel_row_id" json:"ChannelRowID"`
-	Format              string               `db:"format" json:"Format"`
-	MetadataRefreshedAt pgtype.Timestamptz   `db:"metadata_refreshed_at" json:"MetadataRefreshedAt"`
-	LinksHarvestedAt    pgtype.Timestamptz   `db:"links_harvested_at" json:"LinksHarvestedAt"`
-	Media               string               `db:"media" json:"Media"`
-	SubtitleState       string               `db:"subtitle_state" json:"SubtitleState"`
-	SubtitleCheckedAt   pgtype.Timestamptz   `db:"subtitle_checked_at" json:"SubtitleCheckedAt"`
-	SubtitleLastError   string               `db:"subtitle_last_error" json:"SubtitleLastError"`
-	TranscriptVersion   int64                `db:"transcript_version" json:"TranscriptVersion"`
-	CommentCount        int64                `db:"comment_count" json:"CommentCount"`
-	TenantID            pgtype.UUID          `db:"tenant_id" json:"TenantID"`
+	ID                     pgtype.UUID          `db:"id" json:"ID"`
+	CreatedAt              pgtype.Timestamptz   `db:"created_at" json:"CreatedAt"`
+	UpdatedAt              pgtype.Timestamptz   `db:"updated_at" json:"UpdatedAt"`
+	Src                    string               `db:"src" json:"Src"`
+	ArchivedBy             pgtype.UUID          `db:"archived_by" json:"ArchivedBy"`
+	Title                  string               `db:"title" json:"Title"`
+	Info                   videoinfo.VideoInfo  `db:"info" json:"Info"`
+	Comments               []byte               `db:"comments" json:"Comments"`
+	VideoPath              *string              `db:"video_path" json:"VideoPath"`
+	ThumbnailPath          *string              `db:"thumbnail_path" json:"ThumbnailPath"`
+	Description            string               `db:"description" json:"Description"`
+	Tags                   []string             `db:"tags" json:"Tags"`
+	Uploader               string               `db:"uploader" json:"Uploader"`
+	UploaderID             *string              `db:"uploader_id" json:"UploaderID"`
+	ChannelID              *string              `db:"channel_id" json:"ChannelID"`
+	UploadDate             pgtype.Date          `db:"upload_date" json:"UploadDate"`
+	DurationSeconds        *int32               `db:"duration_seconds" json:"DurationSeconds"`
+	ViewCount              *int64               `db:"view_count" json:"ViewCount"`
+	LikeCount              *int64               `db:"like_count" json:"LikeCount"`
+	ThumbGradientStart     *string              `db:"thumb_gradient_start" json:"ThumbGradientStart"`
+	ThumbGradientEnd       *string              `db:"thumb_gradient_end" json:"ThumbGradientEnd"`
+	ThumbGradientAngle     *int32               `db:"thumb_gradient_angle" json:"ThumbGradientAngle"`
+	FileHash               *string              `db:"file_hash" json:"FileHash"`
+	FileSize               *int64               `db:"file_size" json:"FileSize"`
+	AssetsStatus           AssetMap             `db:"assets_status" json:"AssetsStatus"`
+	Search                 string               `db:"search" json:"Search"`
+	ProbeData              *videoinfo.ProbeInfo `db:"probe_data" json:"ProbeData"`
+	CommentsCheckedAt      pgtype.Timestamptz   `db:"comments_checked_at" json:"CommentsCheckedAt"`
+	ChannelURL             *string              `db:"channel_url" json:"ChannelUrl"`
+	UploaderURL            *string              `db:"uploader_url" json:"UploaderUrl"`
+	ChannelRowID           pgtype.UUID          `db:"channel_row_id" json:"ChannelRowID"`
+	Format                 string               `db:"format" json:"Format"`
+	MetadataRefreshedAt    pgtype.Timestamptz   `db:"metadata_refreshed_at" json:"MetadataRefreshedAt"`
+	LinksHarvestedAt       pgtype.Timestamptz   `db:"links_harvested_at" json:"LinksHarvestedAt"`
+	Media                  string               `db:"media" json:"Media"`
+	SubtitleState          string               `db:"subtitle_state" json:"SubtitleState"`
+	SubtitleCheckedAt      pgtype.Timestamptz   `db:"subtitle_checked_at" json:"SubtitleCheckedAt"`
+	SubtitleLastError      string               `db:"subtitle_last_error" json:"SubtitleLastError"`
+	TranscriptVersion      int64                `db:"transcript_version" json:"TranscriptVersion"`
+	CommentCount           int64                `db:"comment_count" json:"CommentCount"`
+	TenantID               pgtype.UUID          `db:"tenant_id" json:"TenantID"`
+	Availability           string               `db:"availability" json:"Availability"`
+	AvailabilityAt         pgtype.Timestamptz   `db:"availability_at" json:"AvailabilityAt"`
+	TranscriptCoverage     float32              `db:"transcript_coverage" json:"TranscriptCoverage"`
+	Protected              bool                 `db:"protected" json:"Protected"`
+	ShowCreatorID          pgtype.UUID          `db:"show_creator_id" json:"ShowCreatorID"`
+	DeletedAt              pgtype.Timestamptz   `db:"deleted_at" json:"DeletedAt"`
+	PurgeAfter             pgtype.Timestamptz   `db:"purge_after" json:"PurgeAfter"`
+	AutomationHold         []byte               `db:"automation_hold" json:"AutomationHold"`
+	PlayableThrough        *float64             `db:"playable_through" json:"PlayableThrough"`
+	IngestOpen             bool                 `db:"ingest_open" json:"IngestOpen"`
+	EpisodeReadyEligibleAt pgtype.Timestamptz   `db:"episode_ready_eligible_at" json:"EpisodeReadyEligibleAt"`
+	CommentLexemes         string               `db:"comment_lexemes" json:"CommentLexemes"`
+	StoragePurgeClaimedAt  pgtype.Timestamptz   `db:"storage_purge_claimed_at" json:"StoragePurgeClaimedAt"`
 }
 
 type VideoComment struct {
@@ -1476,6 +2774,22 @@ type VideoComment struct {
 	CommenterID pgtype.UUID        `db:"commenter_id" json:"CommenterID"`
 }
 
+type VideoHiddenSpeaker struct {
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string             `db:"turn_hash" json:"TurnHash"`
+	Speaker           string             `db:"speaker" json:"Speaker"`
+	HiddenAt          pgtype.Timestamptz `db:"hidden_at" json:"HiddenAt"`
+}
+
+type VideoProcessingDeadzone struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	VideoID      pgtype.UUID        `db:"video_id" json:"VideoID"`
+	StartSeconds float64            `db:"start_seconds" json:"StartSeconds"`
+	EndSeconds   float64            `db:"end_seconds" json:"EndSeconds"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
 type VideoRevision struct {
 	ID             pgtype.UUID        `db:"id" json:"ID"`
 	VideoID        pgtype.UUID        `db:"video_id" json:"VideoID"`
@@ -1488,6 +2802,32 @@ type VideoRevision struct {
 	NewDescription *string            `db:"new_description" json:"NewDescription"`
 	OldInfo        []byte             `db:"old_info" json:"OldInfo"`
 	NewInfo        []byte             `db:"new_info" json:"NewInfo"`
+}
+
+type VideoShow struct {
+	VideoID       pgtype.UUID        `db:"video_id" json:"VideoID"`
+	ShowCreatorID pgtype.UUID        `db:"show_creator_id" json:"ShowCreatorID"`
+	Source        string             `db:"source" json:"Source"`
+	Confidence    *float32           `db:"confidence" json:"Confidence"`
+	EpisodeNumber *int32             `db:"episode_number" json:"EpisodeNumber"`
+	EpisodeDate   pgtype.Date        `db:"episode_date" json:"EpisodeDate"`
+	CreatedBy     string             `db:"created_by" json:"CreatedBy"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type VideoSpeakerIdentity struct {
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string             `db:"turn_hash" json:"TurnHash"`
+	Speaker           string             `db:"speaker" json:"Speaker"`
+	DisplayName       string             `db:"display_name" json:"DisplayName"`
+	CreatorID         pgtype.UUID        `db:"creator_id" json:"CreatorID"`
+	WikiTenantID      pgtype.UUID        `db:"wiki_tenant_id" json:"WikiTenantID"`
+	WikiTree          *string            `db:"wiki_tree" json:"WikiTree"`
+	WikiSlug          *string            `db:"wiki_slug" json:"WikiSlug"`
+	ActorID           pgtype.UUID        `db:"actor_id" json:"ActorID"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	PersonID          pgtype.UUID        `db:"person_id" json:"PersonID"`
 }
 
 type VideoTag struct {
@@ -1509,7 +2849,9 @@ type VideoTranscript struct {
 	Search    string             `db:"search" json:"Search"`
 	Cues      []byte             `db:"cues" json:"Cues"`
 	// NULL means full-source transcript; otherwise array of transcribed [start,end] seconds, not complete video coverage
-	Coverage []byte `db:"coverage" json:"Coverage"`
+	Coverage      []byte `db:"coverage" json:"Coverage"`
+	AnalysisReady bool   `db:"analysis_ready" json:"AnalysisReady"`
+	Source        string `db:"source" json:"Source"`
 }
 
 type VisionAssetCheck struct {
@@ -1549,23 +2891,119 @@ type VisualReference struct {
 	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"ExpiresAt"`
 }
 
+type VoiceAutoMatch struct {
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string             `db:"turn_hash" json:"TurnHash"`
+	Speaker           string             `db:"speaker" json:"Speaker"`
+	ProfileID         pgtype.UUID        `db:"profile_id" json:"ProfileID"`
+	ModelFingerprint  string             `db:"model_fingerprint" json:"ModelFingerprint"`
+	Score             float64            `db:"score" json:"Score"`
+	Margin            float64            `db:"margin" json:"Margin"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type VoiceCampaign struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	UserID       pgtype.UUID        `db:"user_id" json:"UserID"`
+	TenantID     pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	TenantScoped bool               `db:"tenant_scoped" json:"TenantScoped"`
+	ShowID       pgtype.UUID        `db:"show_id" json:"ShowID"`
+	PersonID     pgtype.UUID        `db:"person_id" json:"PersonID"`
+	State        string             `db:"state" json:"State"`
+	AutoNew      bool               `db:"auto_new" json:"AutoNew"`
+	EnabledAt    pgtype.Timestamptz `db:"enabled_at" json:"EnabledAt"`
+	MaxVideos    int32              `db:"max_videos" json:"MaxVideos"`
+	LastError    string             `db:"last_error" json:"LastError"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type VoiceCampaignTarget struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	CampaignID   pgtype.UUID        `db:"campaign_id" json:"CampaignID"`
+	VideoID      pgtype.UUID        `db:"video_id" json:"VideoID"`
+	State        string             `db:"state" json:"State"`
+	Origin       string             `db:"origin" json:"Origin"`
+	StageJobID   pgtype.UUID        `db:"stage_job_id" json:"StageJobID"`
+	StageCreated bool               `db:"stage_created" json:"StageCreated"`
+	LeaseToken   pgtype.UUID        `db:"lease_token" json:"LeaseToken"`
+	Attempts     int32              `db:"attempts" json:"Attempts"`
+	RetryAt      pgtype.Timestamptz `db:"retry_at" json:"RetryAt"`
+	LastError    string             `db:"last_error" json:"LastError"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type VoiceProfile struct {
+	ID          pgtype.UUID        `db:"id" json:"ID"`
+	TenantID    pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	CreatorID   pgtype.UUID        `db:"creator_id" json:"CreatorID"`
+	Eligibility string             `db:"eligibility" json:"Eligibility"`
+	Enabled     bool               `db:"enabled" json:"Enabled"`
+	ActorID     pgtype.UUID        `db:"actor_id" json:"ActorID"`
+	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	PersonID    pgtype.UUID        `db:"person_id" json:"PersonID"`
+}
+
+type VoiceProfileReference struct {
+	ID                 pgtype.UUID        `db:"id" json:"ID"`
+	ProfileID          pgtype.UUID        `db:"profile_id" json:"ProfileID"`
+	VideoID            pgtype.UUID        `db:"video_id" json:"VideoID"`
+	SourceFingerprint  string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash           string             `db:"turn_hash" json:"TurnHash"`
+	Speaker            string             `db:"speaker" json:"Speaker"`
+	ActorID            pgtype.UUID        `db:"actor_id" json:"ActorID"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	SampleStartSeconds float64            `db:"sample_start_seconds" json:"SampleStartSeconds"`
+	SampleEndSeconds   *float64           `db:"sample_end_seconds" json:"SampleEndSeconds"`
+	SampleSpans        []byte             `db:"sample_spans" json:"SampleSpans"`
+}
+
+type VoiceReferenceEmbedding struct {
+	ReferenceID      pgtype.UUID        `db:"reference_id" json:"ReferenceID"`
+	ModelFingerprint string             `db:"model_fingerprint" json:"ModelFingerprint"`
+	EmbeddingIndex   int32              `db:"embedding_index" json:"EmbeddingIndex"`
+	VectorJson       []byte             `db:"vector_json" json:"VectorJson"`
+	SampleCount      int32              `db:"sample_count" json:"SampleCount"`
+	SpeechSeconds    float64            `db:"speech_seconds" json:"SpeechSeconds"`
+	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+type VoiceRegion struct {
+	VideoID           pgtype.UUID        `db:"video_id" json:"VideoID"`
+	ProfileID         pgtype.UUID        `db:"profile_id" json:"ProfileID"`
+	SourceFingerprint string             `db:"source_fingerprint" json:"SourceFingerprint"`
+	TurnHash          string             `db:"turn_hash" json:"TurnHash"`
+	ModelFingerprint  string             `db:"model_fingerprint" json:"ModelFingerprint"`
+	Regions           []byte             `db:"regions" json:"Regions"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
 type WatchedChannel struct {
-	ID             pgtype.UUID        `db:"id" json:"ID"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	CreatedBy      pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	URL            string             `db:"url" json:"Url"`
-	Label          string             `db:"label" json:"Label"`
-	CronSchedule   string             `db:"cron_schedule" json:"CronSchedule"`
-	Enabled        bool               `db:"enabled" json:"Enabled"`
-	Backfill       bool               `db:"backfill" json:"Backfill"`
-	FirstScanDone  bool               `db:"first_scan_done" json:"FirstScanDone"`
-	NextScanAt     pgtype.Timestamptz `db:"next_scan_at" json:"NextScanAt"`
-	LastScanAt     pgtype.Timestamptz `db:"last_scan_at" json:"LastScanAt"`
-	LastScanStatus *string            `db:"last_scan_status" json:"LastScanStatus"`
-	LastScanError  *string            `db:"last_scan_error" json:"LastScanError"`
-	LastScanFound  int32              `db:"last_scan_found" json:"LastScanFound"`
-	ChannelID      pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	CreatedBy         pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	URL               string             `db:"url" json:"Url"`
+	Label             string             `db:"label" json:"Label"`
+	CronSchedule      string             `db:"cron_schedule" json:"CronSchedule"`
+	Enabled           bool               `db:"enabled" json:"Enabled"`
+	Backfill          bool               `db:"backfill" json:"Backfill"`
+	FirstScanDone     bool               `db:"first_scan_done" json:"FirstScanDone"`
+	NextScanAt        pgtype.Timestamptz `db:"next_scan_at" json:"NextScanAt"`
+	LastScanAt        pgtype.Timestamptz `db:"last_scan_at" json:"LastScanAt"`
+	LastScanStatus    *string            `db:"last_scan_status" json:"LastScanStatus"`
+	LastScanError     *string            `db:"last_scan_error" json:"LastScanError"`
+	LastScanFound     int32              `db:"last_scan_found" json:"LastScanFound"`
+	ChannelID         pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	Capture           string             `db:"capture" json:"Capture"`
+	LiveURL           string             `db:"live_url" json:"LiveUrl"`
+	LiveStartedAt     pgtype.Timestamptz `db:"live_started_at" json:"LiveStartedAt"`
+	BackfillMaxVideos *int32             `db:"backfill_max_videos" json:"BackfillMaxVideos"`
+	BackfillMaxBytes  *int64             `db:"backfill_max_bytes" json:"BackfillMaxBytes"`
+	BackfillSince     pgtype.Timestamptz `db:"backfill_since" json:"BackfillSince"`
 }
 
 type WatchedChannelVideo struct {
@@ -1578,6 +3016,43 @@ type WatchedChannelVideo struct {
 	Enqueued    bool               `db:"enqueued" json:"Enqueued"`
 }
 
+type Webhook struct {
+	ID                pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	URL               string             `db:"url" json:"Url"`
+	EventTypes        []string           `db:"event_types" json:"EventTypes"`
+	Filter            []byte             `db:"filter" json:"Filter"`
+	Active            bool               `db:"active" json:"Active"`
+	Description       string             `db:"description" json:"Description"`
+	Secret            string             `db:"secret" json:"Secret"`
+	FailureStreak     int32              `db:"failure_streak" json:"FailureStreak"`
+	DisabledReason    string             `db:"disabled_reason" json:"DisabledReason"`
+	AutoClip          bool               `db:"auto_clip" json:"AutoClip"`
+	UserID            pgtype.UUID        `db:"user_id" json:"UserID"`
+	HeadersCiphertext string             `db:"headers_ciphertext" json:"HeadersCiphertext"`
+	HeaderNames       []string           `db:"header_names" json:"HeaderNames"`
+	Delivery          string             `db:"delivery" json:"Delivery"`
+}
+
+type WebhookDelivery struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	WebhookID     pgtype.UUID        `db:"webhook_id" json:"WebhookID"`
+	EventID       pgtype.UUID        `db:"event_id" json:"EventID"`
+	Status        string             `db:"status" json:"Status"`
+	Attempt       int32              `db:"attempt" json:"Attempt"`
+	ResponseCode  *int32             `db:"response_code" json:"ResponseCode"`
+	LatencyMs     *int32             `db:"latency_ms" json:"LatencyMs"`
+	NextAttemptAt pgtype.Timestamptz `db:"next_attempt_at" json:"NextAttemptAt"`
+	LastError     string             `db:"last_error" json:"LastError"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+type WikiAuditSeed struct {
+	Slug   string `db:"slug" json:"Slug"`
+	Status string `db:"status" json:"Status"`
+}
+
 type WikiLink struct {
 	FromTree string      `db:"from_tree" json:"FromTree"`
 	FromSlug string      `db:"from_slug" json:"FromSlug"`
@@ -1587,16 +3062,33 @@ type WikiLink struct {
 }
 
 type WikiPage struct {
-	Tree      string             `db:"tree" json:"Tree"`
-	Slug      string             `db:"slug" json:"Slug"`
-	Title     string             `db:"title" json:"Title"`
-	Body      string             `db:"body" json:"Body"`
-	Revision  int32              `db:"revision" json:"Revision"`
-	CreatorID pgtype.UUID        `db:"creator_id" json:"CreatorID"`
-	ChannelID pgtype.UUID        `db:"channel_id" json:"ChannelID"`
-	UpdatedBy string             `db:"updated_by" json:"UpdatedBy"`
-	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	TenantID  pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Tree            string             `db:"tree" json:"Tree"`
+	Slug            string             `db:"slug" json:"Slug"`
+	Title           string             `db:"title" json:"Title"`
+	Body            string             `db:"body" json:"Body"`
+	Revision        int32              `db:"revision" json:"Revision"`
+	CreatorID       pgtype.UUID        `db:"creator_id" json:"CreatorID"`
+	ChannelID       pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	UpdatedBy       string             `db:"updated_by" json:"UpdatedBy"`
+	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	TenantID        pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Status          string             `db:"status" json:"Status"`
+	Hidden          bool               `db:"hidden" json:"Hidden"`
+	WindowCount     int32              `db:"window_count" json:"WindowCount"`
+	ChannelCount    int32              `db:"channel_count" json:"ChannelCount"`
+	EpisodeCount    int32              `db:"episode_count" json:"EpisodeCount"`
+	TopChannel      string             `db:"top_channel" json:"TopChannel"`
+	TopChannelCount int32              `db:"top_channel_count" json:"TopChannelCount"`
+	LastMomentAt    pgtype.Timestamptz `db:"last_moment_at" json:"LastMomentAt"`
+	SampleTitles    string             `db:"sample_titles" json:"SampleTitles"`
+	Nights          int32              `db:"nights" json:"Nights"`
+	StitchLinks     int32              `db:"stitch_links" json:"StitchLinks"`
+	TimestampCount  int32              `db:"timestamp_count" json:"TimestampCount"`
+	WikiLinkCount   int32              `db:"wiki_link_count" json:"WikiLinkCount"`
+	WeakCount       int32              `db:"weak_count" json:"WeakCount"`
+	ConfidentCount  int32              `db:"confident_count" json:"ConfidentCount"`
+	RuntimeSeconds  int32              `db:"runtime_seconds" json:"RuntimeSeconds"`
+	PersonID        pgtype.UUID        `db:"person_id" json:"PersonID"`
 }
 
 type WikiRevision struct {
@@ -1624,6 +3116,48 @@ type WikiSearch struct {
 	Slug     string      `db:"slug" json:"Slug"`
 	Search   string      `db:"search" json:"Search"`
 	TenantID pgtype.UUID `db:"tenant_id" json:"TenantID"`
+}
+
+type YoutubeAccount struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Label        string             `db:"label" json:"Label"`
+	ChannelID    pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	ClientID     string             `db:"client_id" json:"ClientID"`
+	ClientSecret string             `db:"client_secret" json:"ClientSecret"`
+	RefreshToken string             `db:"refresh_token" json:"RefreshToken"`
+	Active       bool               `db:"active" json:"Active"`
+}
+
+type YoutubeUpload struct {
+	ExportKind            string             `db:"export_kind" json:"ExportKind"`
+	ExportID              pgtype.UUID        `db:"export_id" json:"ExportID"`
+	ProjectID             pgtype.UUID        `db:"project_id" json:"ProjectID"`
+	Status                string             `db:"status" json:"Status"`
+	YoutubeVideoID        string             `db:"youtube_video_id" json:"YoutubeVideoID"`
+	Privacy               string             `db:"privacy" json:"Privacy"`
+	ScheduledPublishAt    pgtype.Timestamptz `db:"scheduled_publish_at" json:"ScheduledPublishAt"`
+	UploadedAt            pgtype.Timestamptz `db:"uploaded_at" json:"UploadedAt"`
+	ProcessingStatus      string             `db:"processing_status" json:"ProcessingStatus"`
+	FileDeletedAt         pgtype.Timestamptz `db:"file_deleted_at" json:"FileDeletedAt"`
+	FileSizeBytes         int64              `db:"file_size_bytes" json:"FileSizeBytes"`
+	FileModifiedAtNs      int64              `db:"file_modified_at_ns" json:"FileModifiedAtNs"`
+	LastError             string             `db:"last_error" json:"LastError"`
+	CreatedAt             pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt             pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	DeletedAt             pgtype.Timestamptz `db:"deleted_at" json:"DeletedAt"`
+	ReconcileAuthorizedBy pgtype.UUID        `db:"reconcile_authorized_by" json:"ReconcileAuthorizedBy"`
+	ReconcileReason       string             `db:"reconcile_reason" json:"ReconcileReason"`
+	ReconcileAuthorizedAt pgtype.Timestamptz `db:"reconcile_authorized_at" json:"ReconcileAuthorizedAt"`
+	ReconcileConsumedAt   pgtype.Timestamptz `db:"reconcile_consumed_at" json:"ReconcileConsumedAt"`
+	ReadbackAccountID     pgtype.UUID        `db:"readback_account_id" json:"ReadbackAccountID"`
+}
+
+type YoutubeUploadSpan struct {
+	ProjectID pgtype.UUID                                  `db:"project_id" json:"ProjectID"`
+	VideoID   pgtype.UUID                                  `db:"video_id" json:"VideoID"`
+	Coverage  pgtype.Multirange[pgtype.Range[pgtype.Int8]] `db:"coverage" json:"Coverage"`
 }
 
 type YtdlpLog struct {

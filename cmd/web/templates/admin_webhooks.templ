@@ -1,0 +1,213 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+type AdminWebhookDelivery struct {
+	ID      string
+	Status  string
+	Attempt int32
+	Code    string
+	Latency string
+	When    string
+	Error   string
+}
+
+type AdminWebhookRow struct {
+	ID             string
+	URL            string
+	EventTypes     string
+	Description    string
+	CreatorID      string
+	ChannelID      string
+	Show           string
+	FolderID       string
+	Active         bool
+	AutoClip       bool
+	FailureStreak  int32
+	DisabledReason string
+	HeaderNames    string
+	Delivery       string
+	Deliveries     []AdminWebhookDelivery
+}
+
+templ AdminWebhooks(username, secret, alertType, alertMsg string, rows []AdminWebhookRow) {
+	@Layout("Webhooks", username) {
+		@AdminWebhooksContent(secret, alertType, alertMsg, rows)
+	}
+}
+
+templ AdminWebhooksContent(secret, alertType, alertMsg string, rows []AdminWebhookRow) {
+	@Container("wide") {
+		@components.AdminPageHeader("Webhooks", "/admin")
+		if alertMsg != "" {
+			<div class="mb-4">
+				@Alert(alertType, alertMsg)
+			</div>
+		}
+		if secret != "" {
+			<div class="info-box mb-6">
+				<div class="section-label mb-2">SIGNING SECRET</div>
+				<p class="mb-2 text-sm text-white/80">Copy this secret now. Rewind will not show it again. Sign the timestamp, a dot, and the raw body with HMAC-SHA256.</p>
+				<pre class="break-all font-mono text-sm text-white">{ secret }</pre>
+			</div>
+		}
+		<p class="mb-6 text-sm text-white/70">HTTPS endpoints receive video.created, video.download_failed, job.completed, job.failed, video.ready_for_clipping, stitch.project_created, stitch.project_updated, stitch.review_submitted, stitch.review_sent_back, stitch.review_approved, stitch.review_dropped, stitch.review_returned, stitch.review_withdrawn, stitch.review_reopened, stitch.review_revised, stitch.review_unlocked, export.completed, export.failed, live.started, live.ended, youtube.published, and youtube.failed. auto clip also sends video.ready_for_clipping. Payloads are ids and metadata. A review event includes the project, title, status, and summary. Sent back, dropped, returned, reopened, revised, and unlocked include the note. The file url is a session path. A Grok Bot routine receiver posts the same event with a context field and the routine's bearer key. HTTP 200 means the routine accepted it.</p>
+		<form method="post" action="/admin/webhooks" class="info-box mb-6 grid gap-3">
+			<div class="section-label">NEW WEBHOOK</div>
+			<label class="grid gap-1 text-xs">
+				URL
+				<input class="form-input" type="url" name="url" required placeholder="https://example.com/rewind"/>
+			</label>
+			@webhookReceiverFields("")
+			<label class="grid gap-1 text-xs">
+				Event types
+				<input class="form-input" name="event_types" value="*" placeholder="* or video.ready_for_clipping, export.completed"/>
+			</label>
+			<label class="grid gap-1 text-xs">
+				Description
+				<input class="form-input" name="description" maxlength="500"/>
+			</label>
+			<div class="grid gap-3 md:grid-cols-4">
+				<label class="grid gap-1 text-xs">
+					Creator
+					<input class="form-input" name="creator_id"/>
+				</label>
+				<label class="grid gap-1 text-xs">
+					Channel
+					<input class="form-input" name="channel_id"/>
+				</label>
+				<label class="grid gap-1 text-xs">
+					Show
+					<input class="form-input" name="show"/>
+				</label>
+				<label class="grid gap-1 text-xs">
+					Folder
+					<input class="form-input" name="folder_id"/>
+				</label>
+			</div>
+			<div class="grid gap-3 md:grid-cols-2">
+				<label class="grid gap-1 text-xs">
+					Header name
+					<input class="form-input" name="header_name" placeholder="Authorization" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"/>
+				</label>
+				<label class="grid gap-1 text-xs">
+					Header value
+					<input class="form-input" name="header_value" type="password" placeholder="Bearer …" autocomplete="new-password" readonly onfocus="this.removeAttribute('readonly')" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"/>
+				</label>
+			</div>
+			<div class="flex flex-wrap gap-4 text-xs">
+				<label><input type="checkbox" name="active" checked/> Active</label>
+				<label><input type="checkbox" name="auto_clip"/> Auto clip</label>
+			</div>
+			<button class="btn-primary btn-md w-fit" type="submit">Create webhook</button>
+		</form>
+		if len(rows) == 0 {
+			<p class="mb-6 text-sm text-white/60">No webhooks yet.</p>
+		}
+		for _, row := range rows {
+			<div class="info-box mb-4 grid gap-3">
+				<div class="flex flex-wrap items-baseline justify-between gap-2">
+					<div class="font-mono text-xs text-white/60">{ row.ID }</div>
+					if !row.Active {
+						<div class="text-xs">{ row.DisabledReason }</div>
+					}
+				</div>
+				<form method="post" action={ "/admin/webhooks/" + row.ID } class="grid gap-3">
+					<label class="grid gap-1 text-xs">
+						URL
+						<input class="form-input" type="url" name="url" required value={ row.URL }/>
+					</label>
+					@webhookReceiverFields(row.Delivery)
+					<label class="grid gap-1 text-xs">
+						Event types
+						<input class="form-input" name="event_types" value={ row.EventTypes }/>
+					</label>
+					<label class="grid gap-1 text-xs">
+						Description
+						<input class="form-input" name="description" maxlength="500" value={ row.Description }/>
+					</label>
+					<div class="grid gap-3 md:grid-cols-4">
+						<label class="grid gap-1 text-xs">
+							Creator
+							<input class="form-input" name="creator_id" value={ row.CreatorID }/>
+						</label>
+						<label class="grid gap-1 text-xs">
+							Channel
+							<input class="form-input" name="channel_id" value={ row.ChannelID }/>
+						</label>
+						<label class="grid gap-1 text-xs">
+							Show
+							<input class="form-input" name="show" value={ row.Show }/>
+						</label>
+						<label class="grid gap-1 text-xs">
+							Folder
+							<input class="form-input" name="folder_id" value={ row.FolderID }/>
+						</label>
+					</div>
+					if row.HeaderNames != "" {
+						<p class="text-xs text-white/60">Saved headers: { row.HeaderNames }. Leave the value blank to keep it.</p>
+					}
+					<div class="grid gap-3 md:grid-cols-2">
+						<label class="grid gap-1 text-xs">
+							Header name
+							<input class="form-input" name="header_name" placeholder="Authorization" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"/>
+						</label>
+						<label class="grid gap-1 text-xs">
+							Header value
+							<input class="form-input" name="header_value" type="password" placeholder="Bearer …" autocomplete="new-password" readonly onfocus="this.removeAttribute('readonly')" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"/>
+						</label>
+					</div>
+					<div class="flex flex-wrap gap-4 text-xs">
+						<label><input type="checkbox" name="active" checked?={ row.Active }/> Active</label>
+						<label><input type="checkbox" name="auto_clip" checked?={ row.AutoClip }/> Auto clip</label>
+						<span>Failures { row.FailureStreak }</span>
+					</div>
+					<button class="btn-primary btn-md w-fit" type="submit">Save</button>
+				</form>
+				<div class="flex flex-wrap gap-2">
+					<form method="post" action={ "/admin/webhooks/" + row.ID + "/rotate" }>
+						<button class="btn-secondary btn-md" type="submit">Rotate secret</button>
+					</form>
+					<form method="post" action={ "/admin/webhooks/" + row.ID + "/test" }>
+						<button class="btn-secondary btn-md" type="submit">Send test</button>
+					</form>
+					<form method="post" action={ "/admin/webhooks/" + row.ID + "/delete" }>
+						<button class="btn-secondary btn-md" type="submit">Delete</button>
+					</form>
+				</div>
+				if len(row.Deliveries) > 0 {
+					<div class="overflow-x-auto">
+						<table class="w-full text-left text-xs">
+							<thead>
+								<tr class="text-white/50">
+									<th class="py-1 pr-3">When</th>
+									<th class="py-1 pr-3">Status</th>
+									<th class="py-1 pr-3">Code</th>
+									<th class="py-1 pr-3">Latency</th>
+									<th class="py-1 pr-3">Error</th>
+									<th class="py-1"></th>
+								</tr>
+							</thead>
+							<tbody>
+								for _, delivery := range row.Deliveries {
+									<tr class="border-t border-white/10">
+										<td class="py-1 pr-3 font-mono">{ delivery.When }</td>
+										<td class="py-1 pr-3">{ delivery.Status }</td>
+										<td class="py-1 pr-3">{ delivery.Code }</td>
+										<td class="py-1 pr-3">{ delivery.Latency }</td>
+										<td class="py-1 pr-3">{ delivery.Error }</td>
+										<td class="py-1">
+											<form method="post" action={ "/admin/webhooks/" + row.ID + "/deliveries/" + delivery.ID + "/redeliver" }>
+												<button class="btn-secondary btn-md" type="submit">Redeliver</button>
+											</form>
+										</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				}
+			</div>
+		}
+	}
+}

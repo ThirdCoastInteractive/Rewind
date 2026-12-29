@@ -1,0 +1,176 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/49559499/thumb_916.jpg",
+ "video": "6c4880cd-cfe1-5e75-bf46-67cef408f651",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#FF8C00",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#FF8C00"
+ },
+ "layers": [
+  {
+   "type": "frame",
+   "t": 3016.9,
+   "crop": [
+    619.8,
+    0.0,
+    1429.8,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    1440
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 3016.9,
+   "crop": [
+    422.4,
+    602.1,
+    1497.6,
+    1080.0
+   ],
+   "box": [
+    0,
+    1440,
+    1080,
+    480
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.0,
+   "contrast": 1.0
+  },
+  {
+   "type": "frame",
+   "t": 3010.7,
+   "crop": [
+    0.0,
+    220.4,
+    864.0,
+    568.0
+   ],
+   "box": [
+    40,
+    1080,
+    870,
+    350
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#FF8C00",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "CHATGPT SAYS",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    485,
+    733
+   ],
+   "size": 157,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "IT'S IN STOCK?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    485,
+    906
+   ],
+   "size": 142,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#FF8C00"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#FF8C00"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF8C00"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF8C00"
+  }
+ ]
+}

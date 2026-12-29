@@ -3,25 +3,52 @@ package templates
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/dustin/go-humanize"
 	"github.com/jackc/pgx/v5/pgtype"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 )
+
+type watchScheduleOption struct {
+	Value string
+	Label string
+}
+
+// watchScheduleOptions are the schedules the follow form offers.
+func watchScheduleOptions() []watchScheduleOption {
+	return []watchScheduleOption{
+		{Value: "@every 15m", Label: "Every 15 minutes"},
+		{Value: "@hourly", Label: "Every hour"},
+		{Value: "0 */6 * * *", Label: "Every 6 hours"},
+		{Value: "@daily", Label: "Every day"},
+		{Value: "@weekly", Label: "Every week"},
+		{Value: "@monthly", Label: "Every month"},
+		{Value: "custom", Label: "Custom cron"},
+	}
+}
 
 // watchFormSignals builds the add form's DataStar signals JSON, optionally
 // pre-filling URL and label (e.g. arriving from a channel page).
 func watchFormSignals(prefillURL, prefillLabel string) string {
 	b, err := json.Marshal(map[string]any{
-		"watchUrl":        prefillURL,
-		"watchSchedule":   "@daily",
-		"watchCustomCron": "",
-		"watchLabel":      prefillLabel,
-		"watchBackfill":   false,
+		"watchUrl":                 prefillURL,
+		"watchSchedule":            "@daily",
+		"watchCustomCron":          "",
+		"watchLabel":               prefillLabel,
+		"watchCapture":             "media",
+		"watchBackfill":            false,
+		"watchBackfillAge":         "",
+		"watchBackfillAgeUnit":     "months",
+		"watchBackfillVideos":      "",
+		"watchBackfillStorage":     "",
+		"watchBackfillStorageUnit": "gb",
 	})
 	if err != nil {
-		return `{watchUrl: '', watchSchedule: '@daily', watchCustomCron: '', watchLabel: '', watchBackfill: false}`
+		return `{watchUrl: '', watchSchedule: '@daily', watchCustomCron: '', watchLabel: '', watchCapture: 'media', watchBackfill: false, watchBackfillAge: '', watchBackfillAgeUnit: 'months', watchBackfillVideos: '', watchBackfillStorage: '', watchBackfillStorageUnit: 'gb'}`
 	}
 	return string(b)
 }
@@ -35,12 +62,258 @@ func watchRelTime(t pgtype.Timestamptz) string {
 	return humanize.Time(t.Time)
 }
 
+func watchScheduleLabel(schedule string) string {
+	switch strings.TrimSpace(schedule) {
+	case "0 0 * * *":
+		return "Every day"
+	}
+	for _, opt := range watchScheduleOptions() {
+		if opt.Value == schedule {
+			return opt.Label
+		}
+	}
+	return "Custom schedule"
+}
+
+// watchScheduleChoice maps a stored cron onto the edit form's preset list.
+// Unknown expressions use the custom field.
+func watchScheduleChoice(schedule string) (preset, custom string) {
+	schedule = strings.TrimSpace(schedule)
+	if schedule == "0 0 * * *" {
+		return "@daily", ""
+	}
+	for _, opt := range watchScheduleOptions() {
+		if opt.Value == schedule {
+			return schedule, ""
+		}
+	}
+	return "custom", schedule
+}
+
 // watchName returns the watch's label, falling back to its URL.
 func watchName(w *db.ListWatchedChannelsRow) string {
+	if w == nil {
+		return ""
+	}
 	if l := strings.TrimSpace(w.Label); l != "" {
 		return l
 	}
 	return w.URL
+}
+
+func watchScanFailed(w *db.ListWatchedChannelsRow) bool {
+	return w != nil && w.LastScanStatus != nil && *w.LastScanStatus == "error"
+}
+
+// watchNeedsAttention reports a failed scan or an enabled follow that has never been scanned.
+func watchNeedsAttention(w *db.ListWatchedChannelsRow) bool {
+	if w == nil {
+		return false
+	}
+	if watchScanFailed(w) {
+		return true
+	}
+	return w.Enabled && !w.LastScanAt.Valid
+}
+
+func followSignalID(id pgtype.UUID) string {
+	s := strings.ReplaceAll(id.String(), "-", "")
+	if s == "" {
+		s = "0"
+	}
+	return "w" + s
+}
+
+func watchEditSignals(w *db.ListWatchedChannelsRow) string {
+	if w == nil {
+		return "{}"
+	}
+	preset, custom := watchScheduleChoice(w.CronSchedule)
+	id := followSignalID(w.ID)
+	b, err := json.Marshal(map[string]string{
+		"sched_" + id: preset,
+		"cron_" + id:  custom,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func followRowShow(w *db.ListWatchedChannelsRow) string {
+	hay, err := json.Marshal(strings.ToLower(strings.Join([]string{watchName(w), w.URL, w.Label, w.CreatedByName}, "\n")))
+	if err != nil {
+		hay = []byte(`""`)
+	}
+	enabled := "false"
+	if w != nil && w.Enabled {
+		enabled = "true"
+	}
+	attention := "false"
+	if watchNeedsAttention(w) {
+		attention = "true"
+	}
+	return fmt.Sprintf("(($followQuery || '') == '' || %s.includes(($followQuery || '').toLowerCase())) && ($followStatus == 'all' || ($followStatus == 'following' && %s) || ($followStatus == 'paused' && !(%s)) || ($followStatus == 'attention' && %s))", string(hay), enabled, enabled, attention)
+}
+
+func watchChannelHref(w *db.ListWatchedChannelsRow) string {
+	if w == nil {
+		return ""
+	}
+	if w.ChannelID.Valid {
+		return "/creators/channels/" + w.ChannelID.String()
+	}
+	if strings.TrimSpace(w.Label) != "" {
+		return channelViewURL(w.Label)
+	}
+	return ""
+}
+
+func watchShortURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	u = strings.TrimPrefix(u, "https://")
+	u = strings.TrimPrefix(u, "http://")
+	u = strings.TrimPrefix(u, "www.")
+	if len(u) > 72 {
+		return u[:69] + "…"
+	}
+	return u
+}
+
+func watchCaptureCatalog(w *db.ListWatchedChannelsRow) bool {
+	return w != nil && strings.EqualFold(strings.TrimSpace(w.Capture), "catalog")
+}
+
+func watchLive(w *db.ListWatchedChannelsRow) bool {
+	return w != nil && strings.TrimSpace(w.LiveURL) != ""
+}
+
+func watchLastLabel(w *db.ListWatchedChannelsRow) string {
+	if w == nil || !w.LastScanAt.Valid {
+		return "Not yet"
+	}
+	return watchRelTime(w.LastScanAt)
+}
+
+func watchNextLabel(w *db.ListWatchedChannelsRow) string {
+	if w == nil || !w.Enabled {
+		return "Paused"
+	}
+	if !w.NextScanAt.Valid {
+		return "—"
+	}
+	if !w.NextScanAt.Time.After(time.Now()) {
+		return "Due now"
+	}
+	return watchRelTime(w.NextScanAt)
+}
+
+func watchFoundLabel(w *db.ListWatchedChannelsRow) string {
+	if w == nil || !w.LastScanAt.Valid {
+		return ""
+	}
+	if w.LastScanFound == 1 {
+		return "1 new"
+	}
+	return fmt.Sprintf("%d new", w.LastScanFound)
+}
+
+func followVideoCount(n int64) string {
+	if n == 1 {
+		return "1 video"
+	}
+	return fmt.Sprintf("%d videos", n)
+}
+
+func watchIntakeLabel(w *db.ListWatchedChannelsRow) string {
+	if w == nil {
+		return ""
+	}
+	if w.Backfill {
+		return watchBackfillSummary(w)
+	}
+	return "New uploads only"
+}
+
+type followSummary struct {
+	Total, Following, Paused, Attention int
+	Archived                            int64
+}
+
+func summarizeFollows(rows []*db.ListWatchedChannelsRow) followSummary {
+	var s followSummary
+	for _, w := range rows {
+		if w == nil {
+			continue
+		}
+		s.Total++
+		s.Archived += w.TrackedCount
+		if w.Enabled {
+			s.Following++
+		} else {
+			s.Paused++
+		}
+		if watchNeedsAttention(w) {
+			s.Attention++
+		}
+	}
+	return s
+}
+
+func watchManyOwners(rows []*db.ListWatchedChannelsRow) bool {
+	seen := ""
+	for _, w := range rows {
+		if w == nil {
+			continue
+		}
+		name := strings.TrimSpace(w.CreatedByName)
+		if name == "" {
+			continue
+		}
+		if seen == "" {
+			seen = name
+			continue
+		}
+		if name != seen {
+			return true
+		}
+	}
+	return false
+}
+
+func orderedFollows(rows []*db.ListWatchedChannelsRow) []*db.ListWatchedChannelsRow {
+	out := make([]*db.ListWatchedChannelsRow, 0, len(rows))
+	for _, w := range rows {
+		if w != nil {
+			out = append(out, w)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := followRank(out[i]), followRank(out[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return strings.ToLower(watchName(out[i])) < strings.ToLower(watchName(out[j]))
+	})
+	return out
+}
+
+func followRank(w *db.ListWatchedChannelsRow) int {
+	if watchNeedsAttention(w) {
+		return 0
+	}
+	if w.Enabled {
+		return 1
+	}
+	return 2
+}
+
+func followFilterStyle(status string) string {
+	return fmt.Sprintf("$followStatus === '%s' ? 'border-color: var(--rw-ink); background: rgb(var(--rw-ink-rgb) / 0.06)' : ''", status)
+}
+
+func followFilterPressed(status string) string {
+	return fmt.Sprintf("$followStatus === '%s' ? 'true' : 'false'", status)
 }
 
 templ Watches(watches []*db.ListWatchedChannelsRow, prefillURL string, prefillLabel string, username string) {
@@ -48,160 +321,279 @@ templ Watches(watches []*db.ListWatchedChannelsRow, prefillURL string, prefillLa
 		@Container("") {
 			<div class="mb-4">
 				<h1 class="page-heading text-xl tracking-tight mb-0.5">Follows</h1>
-				<p class="text-xs font-mono text-white/60">Scan channels for new videos on a schedule</p>
+				<p class="text-sm font-sans text-muted">See when followed channels last checked, what they found, and which scans need attention.</p>
 			</div>
-			@WatchAddForm(prefillURL, prefillLabel)
-			@WatchesSection(watches, "")
+			<details class="mb-6 border border-white/10" open?={ prefillURL != "" || len(watches) == 0 }>
+				<summary class="cursor-pointer px-4 py-3 font-sans text-sm">Follow a channel</summary>
+				<div class="border-t border-white/10 px-4 py-4">
+					@WatchAddForm(prefillURL, prefillLabel)
+				</div>
+			</details>
+			<div data-signals="{followQuery: '', followStatus: 'all'}">
+				@WatchesSection(watches, "")
+			</div>
 		}
 	}
 }
 
 templ WatchAddForm(prefillURL string, prefillLabel string) {
-	<div
-		class="border-2 border-white/10 p-3 mb-4"
-		data-signals={ watchFormSignals(prefillURL, prefillLabel) }
-	>
-		<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+	<div data-signals={ watchFormSignals(prefillURL, prefillLabel) }>
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
 			<div class="md:col-span-2">
-				<label class="block text-xs font-mono uppercase tracking-wider text-white/60 mb-1">Channel or playlist URL</label>
+				<label class="form-label mb-1" for="watch-url">Channel or playlist URL</label>
 				<input
+					id="watch-url"
 					type="text"
 					data-bind="watchUrl"
 					placeholder="https://www.youtube.com/@channel"
-					class="w-full bg-black border-2 border-white/20 text-white font-mono text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
+					class="form-input"
 				/>
 			</div>
 			<div>
-				<label class="block text-xs font-mono uppercase tracking-wider text-white/60 mb-1">Label <span class="text-white/30 normal-case">(optional, auto-filled from channel)</span></label>
+				<label class="form-label mb-1" for="watch-label">Name <span class="text-muted normal-case">(optional, filled from the channel)</span></label>
 				<input
+					id="watch-label"
 					type="text"
 					data-bind="watchLabel"
 					placeholder="My favorite channel"
-					class="w-full bg-black border-2 border-white/20 text-white font-mono text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
+					class="form-input"
 				/>
 			</div>
 			<div>
-				<label class="block text-xs font-mono uppercase tracking-wider text-white/60 mb-1">Scan schedule</label>
+				<label class="form-label mb-1" for="watch-schedule">Scan schedule</label>
 				<div class="flex gap-2">
-					<select
-						data-bind="watchSchedule"
-						class="bg-black border-2 border-white/20 text-white font-mono text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
-					>
-						<option value="@every 15m">Every 15 minutes</option>
-						<option value="@hourly">Every hour</option>
-						<option value="0 */6 * * *">Every 6 hours</option>
-						<option value="@daily" selected>Daily</option>
-						<option value="@weekly">Weekly</option>
-						<option value="custom">Custom cron…</option>
+					<select id="watch-schedule" data-bind="watchSchedule" class="form-select">
+						for _, opt := range watchScheduleOptions() {
+							<option value={ opt.Value } selected?={ opt.Value == "@daily" }>{ opt.Label }</option>
+						}
 					</select>
 					<input
 						type="text"
 						data-bind="watchCustomCron"
 						data-show="$watchSchedule == 'custom'"
 						placeholder="30 4 * * 1-5"
-						class="flex-1 bg-black border-2 border-white/20 text-white font-mono text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
+						aria-label="Custom cron"
+						class="form-input flex-1"
 					/>
 				</div>
 			</div>
+			<div class="md:col-span-2">
+				<label class="form-label mb-1" for="watch-capture">What to save</label>
+				<select id="watch-capture" data-bind="watchCapture" class="form-select">
+					<option value="media" selected>Download new uploads</option>
+					<option value="catalog">Catalog only, no video files</option>
+				</select>
+				<p class="text-xs font-sans text-muted mt-1">Download saves the video. Catalog only keeps the title, date, and other metadata.</p>
+			</div>
 			<div class="md:col-span-2 flex items-center justify-between gap-4 flex-wrap">
-				<label class="flex items-center gap-2 cursor-pointer">
-					<input type="checkbox" data-bind="watchBackfill" class="w-4 h-4 bg-black border-2 border-white/40"/>
-					<span class="text-xs font-mono text-white/70">
-						Backfill: also archive the channel's existing videos
-						<span class="block text-white/40">unchecked = only videos published after the follow is added</span>
+				<label class="flex items-center gap-2 cursor-pointer" for="watch-backfill">
+					<input id="watch-backfill" type="checkbox" data-bind="watchBackfill" class="form-checkbox"/>
+					<span class="text-sm font-sans">
+						Also archive videos already on the channel
+						<span class="block text-xs text-muted">Off archives only videos published after this follow</span>
 					</span>
 				</label>
 				<button
 					type="button"
 					data-on:click="@post('/api/watches')"
 					data-indicator:addingwatch
-					class="border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95 font-mono text-sm px-4 py-1.5"
+					class="btn-primary btn-sm"
 				>
 					<i class="fa-sharp fa-solid fa-satellite-dish mr-1" aria-hidden="true"></i>
-					Follow Channel
-					<span data-show="$addingwatch" class="ml-1 text-white/50">…</span>
+					Follow channel
+					<span data-show="$addingwatch" class="ml-1">…</span>
 				</button>
+			</div>
+			<div class="md:col-span-2 border border-white/10 p-3" data-show="$watchBackfill">
+				<div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+					<div>
+						<label class="form-label mb-1" for="watch-backfill-age">Since</label>
+						<div class="flex gap-2">
+							<input
+								id="watch-backfill-age"
+								type="text"
+								inputmode="numeric"
+								data-bind="watchBackfillAge"
+								placeholder="1"
+								class="form-input w-20"
+							/>
+							<select
+								id="watch-backfill-age-unit"
+								aria-label="Since unit"
+								data-bind="watchBackfillAgeUnit"
+								class="form-select"
+							>
+								<option value="days">days ago</option>
+								<option value="weeks">weeks ago</option>
+								<option value="months" selected>months ago</option>
+								<option value="years">years ago</option>
+							</select>
+						</div>
+					</div>
+					<div>
+						<label class="form-label mb-1" for="watch-backfill-videos">Last videos</label>
+						<input
+							id="watch-backfill-videos"
+							type="text"
+							inputmode="numeric"
+							data-bind="watchBackfillVideos"
+							placeholder="50"
+							class="form-input"
+						/>
+					</div>
+					<div>
+						<label class="form-label mb-1" for="watch-backfill-storage">Storage</label>
+						<div class="flex gap-2">
+							<input
+								id="watch-backfill-storage"
+								type="text"
+								inputmode="decimal"
+								data-bind="watchBackfillStorage"
+								placeholder="20"
+								class="form-input w-20"
+							/>
+							<select
+								id="watch-backfill-storage-unit"
+								aria-label="Storage unit"
+								data-bind="watchBackfillStorageUnit"
+								class="form-select"
+							>
+								<option value="mb">MB</option>
+								<option value="gb" selected>GB</option>
+							</select>
+						</div>
+					</div>
+				</div>
+				<p class="text-xs font-sans text-muted mt-3">Blank limits archive the whole catalog. A set limit keeps the newest videos that fit. Storage is estimated at 8 Mbps when the listing has no file size. Videos outside the limit are marked seen, so later scans do not download them.</p>
 			</div>
 		</div>
 	</div>
 }
 
 templ WatchesSection(watches []*db.ListWatchedChannelsRow, errMsg string) {
+	{{ summary := summarizeFollows(watches) }}
+	{{ showOwner := watchManyOwners(watches) }}
 	<div id="watches-section">
 		if errMsg != "" {
-			<div class="border-2 border-red-500/40 bg-red-500/10 text-red-300 font-mono text-xs p-2 mb-4">
+			<div class="border border-red-500/40 bg-red-500/10 text-ink font-sans text-sm p-3 mb-4" role="alert">
 				<i class="fa-sharp fa-solid fa-triangle-exclamation mr-1" aria-hidden="true"></i>
 				{ errMsg }
 			</div>
 		}
-		if len(watches) == 0 {
-			<div class="border-2 border-white/10 p-6 text-center">
+		if summary.Total == 0 {
+			<div class="border border-white/10 p-8 text-center">
 				<i class="fa-sharp fa-solid fa-satellite-dish text-3xl text-white/20 mb-2" aria-hidden="true"></i>
-				<p class="font-mono text-sm text-white/50">No channels followed yet</p>
-				<p class="font-mono text-xs text-white/30 mt-1">Add a channel above — new uploads will be archived automatically</p>
+				<p class="font-sans text-sm">No channels followed yet</p>
+				<p class="font-sans text-xs text-muted mt-1">Add a channel above. New uploads are archived on the schedule you pick.</p>
 			</div>
 		} else {
-			<div class="border-2 border-white/10 divide-y-2 divide-white/10">
-				for _, w := range watches {
-					@WatchRow(w)
+			<label class="block mb-4" for="follows-search">
+				<span class="form-label mb-1">Search</span>
+				@components.SearchField("follows-search", "Search follows", "Name or URL", "", templ.Attributes{"data-bind": "followQuery", "class": "w-full"})
+			</label>
+			<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 mb-4" role="group" aria-label="Filter follows">
+				@followFilterButton("all", "All", fmt.Sprintf("%d", summary.Total), false)
+				@followFilterButton("following", "Following", fmt.Sprintf("%d", summary.Following), false)
+				@followFilterButton("paused", "Paused", fmt.Sprintf("%d", summary.Paused), false)
+				@followFilterButton("attention", "Needs attention", fmt.Sprintf("%d", summary.Attention), summary.Attention > 0)
+				<div class="border border-white/10 px-3 py-2">
+					<span class="block font-sans text-lg text-white">{ followVideoCount(summary.Archived) }</span>
+					<span class="block text-xs font-sans uppercase tracking-wider text-muted">Archived</span>
+				</div>
+			</div>
+			<div class="border border-white/10">
+				for _, w := range orderedFollows(watches) {
+					@WatchRow(w, showOwner)
 				}
 			</div>
 		}
 	</div>
 }
 
-templ WatchRow(w *db.ListWatchedChannelsRow) {
-	<div class="p-3">
-		<div class="flex items-start justify-between gap-3 flex-wrap">
-			<div class="min-w-0 flex-1">
+templ followFilterButton(status string, label string, count string, alert bool) {
+	<button
+		type="button"
+		class="border border-white/10 px-3 py-2 text-left"
+		aria-pressed="false"
+		data-on:click={ "$followStatus = '" + status + "'" }
+		data-attr:aria-pressed={ followFilterPressed(status) }
+		data-attr:style={ followFilterStyle(status) }
+	>
+		<span class={ "block font-sans text-lg", templ.KV("text-red-400", alert), templ.KV("text-white", !alert) }>{ count }</span>
+		<span class="block text-xs font-sans uppercase tracking-wider text-muted">{ label }</span>
+	</button>
+}
+
+templ WatchRow(w *db.ListWatchedChannelsRow, showOwner bool) {
+	{{ preset, custom := watchScheduleChoice(w.CronSchedule) }}
+	{{ signal := followSignalID(w.ID) }}
+	{{ href := watchChannelHref(w) }}
+	<article id={ "follow-" + w.ID.String() } class="p-4 border-b border-white/10 last:border-b-0" data-show={ followRowShow(w) }>
+		<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+			<div class="min-w-0">
 				<div class="flex items-center gap-2 flex-wrap">
-					<span class="font-mono text-sm text-white truncate">{ watchName(w) }</span>
-					if w.Enabled {
-						<span class="text-xs font-mono uppercase tracking-wider px-1.5 py-0.5 border border-green-500/40 text-green-400">following</span>
+					if href != "" {
+						<a href={ templ.SafeURL(href) } class="font-sans text-base text-white hover:underline">{ watchName(w) }</a>
 					} else {
-						<span class="text-xs font-mono uppercase tracking-wider px-1.5 py-0.5 border border-white/20 text-white/40">paused</span>
+						<span class="font-sans text-base text-white">{ watchName(w) }</span>
 					}
-					<span class="text-xs font-mono px-1.5 py-0.5 border border-white/20 text-white/60">{ w.CronSchedule }</span>
-					if w.Backfill {
-						<span class="text-xs font-mono uppercase tracking-wider px-1.5 py-0.5 border border-white/20 text-white/40">backfill</span>
+					@followStatusBadge(w)
+					if watchCaptureCatalog(w) {
+						<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-white/20 text-muted" title="Scans keep metadata and do not download video files">Catalog only</span>
+					}
+					if watchLive(w) {
+						<a href={ templ.SafeURL(w.LiveURL) } target="_blank" rel="noopener" class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-white text-white" title="This channel has a live stream">Live</a>
 					}
 				</div>
-				<a href={ templ.SafeURL(w.URL) } target="_blank" rel="noopener" class="block font-mono text-xs text-white/40 hover:text-white/70 truncate mt-1">{ w.URL }</a>
-				<div class="font-mono text-xs text-white/50 mt-1 flex items-center gap-3 flex-wrap">
-					if w.LastScanAt.Valid {
-						if w.LastScanStatus != nil && *w.LastScanStatus == "error" {
-							<span class="text-red-400" title={ watchErrText(w) }>
-								<i class="fa-sharp fa-solid fa-circle-xmark mr-1" aria-hidden="true"></i>
-								scan failed { watchRelTime(w.LastScanAt) }
-							</span>
-						} else {
-							<span>
-								last scan { watchRelTime(w.LastScanAt) } · { fmt.Sprintf("%d new", w.LastScanFound) }
-							</span>
-						}
-					} else {
-						<span>never scanned</span>
+				<p class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-sans text-xs text-muted">
+					<a href={ templ.SafeURL(w.URL) } target="_blank" rel="noopener" title={ w.URL } class="hover:text-white">{ watchShortURL(w.URL) }</a>
+					if showOwner && strings.TrimSpace(w.CreatedByName) != "" {
+						<span>Added by { w.CreatedByName }</span>
 					}
-					if w.Enabled {
-						<span>next { watchRelTime(w.NextScanAt) }</span>
-					}
-					<span>{ fmt.Sprintf("%d archived", w.TrackedCount) }</span>
-					<span class="text-white/30">by { w.CreatedByName }</span>
-				</div>
+				</p>
 			</div>
-			<div class="flex items-center gap-2 shrink-0">
-				<button
-					type="button"
-					data-on:click={ fmt.Sprintf("@post('/api/watches/%s/scan')", w.ID.String()) }
-					title="Scan now"
-					class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white"
-				>
-					<i class="fa-sharp fa-solid fa-radar mr-1" aria-hidden="true"></i>Scan now
-				</button>
+			if watchScanFailed(w) {
+				@followScan(w, "Retry scan")
+			}
+		</div>
+		<dl class="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
+			<div>
+				<dt class="text-xs font-sans uppercase tracking-wider text-muted">Last scan</dt>
+				<dd class="font-sans text-sm text-white mt-0.5">{ watchLastLabel(w) }</dd>
+				if found := watchFoundLabel(w); found != "" {
+					<dd class="font-sans text-xs text-muted">{ found }</dd>
+				}
+			</div>
+			<div>
+				<dt class="text-xs font-sans uppercase tracking-wider text-muted">Next scan</dt>
+				<dd class="font-sans text-sm text-white mt-0.5" title="Due scans are picked up within a few seconds">{ watchNextLabel(w) }</dd>
+			</div>
+			<div>
+				<dt class="text-xs font-sans uppercase tracking-wider text-muted">Archived</dt>
+				<dd class="font-sans text-sm text-white mt-0.5">{ followVideoCount(w.TrackedCount) }</dd>
+			</div>
+			<div>
+				<dt class="text-xs font-sans uppercase tracking-wider text-muted">Schedule</dt>
+				<dd class="font-sans text-sm text-white mt-0.5">{ watchScheduleLabel(w.CronSchedule) }</dd>
+				<dd class="font-sans text-xs text-muted">{ watchIntakeLabel(w) }</dd>
+				if watchScheduleLabel(w.CronSchedule) == "Custom schedule" {
+					<dd class="font-mono text-xs text-muted break-all">{ w.CronSchedule }</dd>
+				}
+			</div>
+		</dl>
+		if msg := watchErrorMessage(w); msg != "" {
+			<p class="mt-3 border border-red-500/40 bg-red-500/10 text-ink font-sans text-xs p-2" role="alert">{ msg }</p>
+		}
+		<details id={ "follow-tools-" + signal } data-preserve-attr="open" class="mt-4">
+			<summary class="cursor-pointer font-sans text-sm">Manage follow</summary>
+			<div class="mt-3 flex flex-wrap gap-2">
+				if !watchScanFailed(w) {
+					@followScan(w, "Scan now")
+				}
 				<button
 					type="button"
 					data-on:click={ fmt.Sprintf("@post('/api/watches/%s/toggle')", w.ID.String()) }
-					class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white"
+					class="ghost-btn-sm"
 				>
 					if w.Enabled {
 						<i class="fa-sharp fa-solid fa-pause mr-1" aria-hidden="true"></i>Pause
@@ -212,19 +604,107 @@ templ WatchRow(w *db.ListWatchedChannelsRow) {
 				<button
 					type="button"
 					data-on:click={ fmt.Sprintf("confirm('Stop following this channel? Archived videos are kept.') && @post('/api/watches/%s/delete')", w.ID.String()) }
-					title="Stop following this channel? Archived videos are kept."
-					class="ghost-btn-sm text-red-400/70 border-red-500/40 hover:border-red-400 hover:text-red-300"
+					aria-label="Unfollow"
+					title="Stop following this channel. Archived videos are kept."
+					class="ghost-btn-sm text-red-400/70 border-red-500/40 hover:border-red-400 hover:text-ink"
 				>
-					<i class="fa-sharp fa-solid fa-trash" aria-hidden="true"></i>
+					<i class="fa-sharp fa-solid fa-trash mr-1" aria-hidden="true"></i>Unfollow
 				</button>
 			</div>
-		</div>
-	</div>
+			<form
+				id={ "follow-edit-" + w.ID.String() }
+				method="post"
+				action={ "/api/watches/" + w.ID.String() }
+				class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3"
+				data-signals={ watchEditSignals(w) }
+				data-on:submit__prevent="@post(el.action, {contentType:'form', selector:'#'+el.id, filterSignals:{include:/^$/}, retry:'never'})"
+			>
+				<div>
+					<label class="form-label mb-1" for={ "follow-label-" + signal }>Name</label>
+					<input id={ "follow-label-" + signal } name="label" type="text" value={ w.Label } class="form-input"/>
+				</div>
+				<div>
+					<label class="form-label mb-1" for={ "follow-schedule-" + signal }>Schedule</label>
+					<select id={ "follow-schedule-" + signal } name="schedule" data-bind={ "sched_" + signal } class="form-select">
+						for _, opt := range watchScheduleOptions() {
+							<option value={ opt.Value } selected?={ opt.Value == preset }>{ opt.Label }</option>
+						}
+					</select>
+				</div>
+				<div data-show={ "$sched_" + signal + " == 'custom'" }>
+					<label class="form-label mb-1" for={ "follow-cron-" + signal }>Cron</label>
+					<input
+						id={ "follow-cron-" + signal }
+						name="custom_cron"
+						type="text"
+						value={ custom }
+						data-bind={ "cron_" + signal }
+						placeholder="30 4 * * 1-5"
+						class="form-input font-mono"
+					/>
+				</div>
+				<div class="flex items-end">
+					<button type="submit" class="btn-primary btn-sm" data-indicator:followsave data-attr:disabled="$followsave">
+						Save
+						<span data-show="$followsave" class="ml-1">…</span>
+					</button>
+				</div>
+			</form>
+		</details>
+	</article>
+}
+
+templ followScan(w *db.ListWatchedChannelsRow, label string) {
+	<button type="button" class="ghost-btn-sm" data-indicator:follow-scan data-attr:disabled="$followScan" data-on:click={ fmt.Sprintf("@post('/api/watches/%s/scan', {filterSignals:{include:/^$/}, retry:'never'})", w.ID.String()) }>
+		{ label }
+	</button>
+}
+
+templ followStatusBadge(w *db.ListWatchedChannelsRow) {
+	if watchScanFailed(w) {
+		<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-red-500/40 text-red-400">Scan failed</span>
+	} else if !w.Enabled {
+		<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-white/20 text-muted">Paused</span>
+	} else if !w.LastScanAt.Valid {
+		<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-white/20 text-muted">Waiting</span>
+	} else {
+		<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-green-500/40 text-green-400">Following</span>
+	}
+}
+
+// watchBackfillSummary describes a follow's first-scan bounds.
+func watchBackfillSummary(w *db.ListWatchedChannelsRow) string {
+	parts := []string{"Backfill"}
+	if w.BackfillSince.Valid {
+		parts = append(parts, "since "+w.BackfillSince.Time.UTC().Format("2006-01-02"))
+	}
+	if w.BackfillMaxVideos != nil && *w.BackfillMaxVideos > 0 {
+		parts = append(parts, fmt.Sprintf("last %d", *w.BackfillMaxVideos))
+	}
+	if w.BackfillMaxBytes != nil && *w.BackfillMaxBytes > 0 {
+		parts = append(parts, watchBytesLabel(*w.BackfillMaxBytes))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func watchBytesLabel(n int64) string {
+	const gb = 1024 * 1024 * 1024
+	const mb = 1024 * 1024
+	if n >= gb && n%gb == 0 {
+		return fmt.Sprintf("%d GB", n/gb)
+	}
+	if n >= gb {
+		return fmt.Sprintf("%.1f GB", float64(n)/float64(gb))
+	}
+	if n%mb == 0 {
+		return fmt.Sprintf("%d MB", n/mb)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/float64(mb))
 }
 
 // watchErrText returns the last scan error, trimmed for display.
 func watchErrText(w *db.ListWatchedChannelsRow) string {
-	if w.LastScanError == nil {
+	if w == nil || w.LastScanError == nil {
 		return ""
 	}
 	msg := strings.TrimSpace(*w.LastScanError)
@@ -232,4 +712,14 @@ func watchErrText(w *db.ListWatchedChannelsRow) string {
 		msg = msg[:300] + "…"
 	}
 	return msg
+}
+
+func watchErrorMessage(w *db.ListWatchedChannelsRow) string {
+	if !watchScanFailed(w) {
+		return ""
+	}
+	if msg := watchErrText(w); msg != "" {
+		return msg
+	}
+	return "The last scan failed."
 }

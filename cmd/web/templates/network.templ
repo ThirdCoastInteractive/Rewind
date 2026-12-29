@@ -6,40 +6,65 @@ import (
 	"net/url"
 	"strings"
 
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 )
 
 templ Network(edges []*db.ListChannelEdgesRow, bundles []*db.ListCreatorBundlesRow, bundleID string, hanging bool, username string, channels []*db.ListNetworkChannelsRow, wikiPages []*db.WikiPage, wikiLinks []*db.WikiLink, commenters []NetworkCommenter, commenterEdges []NetworkCommenterEdge) {
 	@LayoutFullscreen("Network", username) {
-		<div class="flex-1 min-h-0 flex flex-col" data-network-workspace data-signals="{networkNode: '', networkContextQuery: ''}">
-			<header class="p-3 border-b border-white/20 space-y-2">
-				<div class="flex flex-wrap gap-3 items-center"><h1 class="font-bold">Network</h1><p class="text-xs text-white/60">Explore creators, inspect evidence, and find something to watch.</p></div>
-				<div class="flex flex-wrap gap-2 items-center">
-					<label class="text-xs">
-						Creator group
-						<select id="network-bundle" class="bg-black border border-white/30 p-2">
-							<option value="">All groups</option>
-							for _, b := range bundles {
-								<option value={ b.ID.String() } selected?={ bundleID==b.ID.String() }>{ b.Name }</option>
-							}
-						</select>
-					</label>
-					<label class="text-xs">Find <input id="network-filter" type="search" placeholder="Creator, channel, handle, or vault" class="bg-black border border-white/30 p-2"/></label>
-					<label class="text-xs"><input id="network-group" type="checkbox" checked/> Group by creator</label>
-					<label class="text-xs">Show <select id="network-mode" class="bg-black border border-white/30 p-2"><option value="graph">Graph</option><option value="list">Connections list</option></select></label>
-					<label class="text-xs">Order <select id="network-sort" class="bg-black border border-white/30 p-2"><option value="weight">Most evidence</option><option value="name">Name</option></select></label>
-					<button id="network-reset" class="ghost-btn-sm">Show all / fit</button>
-					<button id="network-expand" class="ghost-btn-sm">Expand one step</button>
+		<div class="flex-1 min-h-0 flex flex-col" id="network-workspace" data-network-workspace data-network-deferred={ len(edges) == 0 && len(channels) == 0 && len(wikiPages) == 0 && len(commenters) == 0 } data-signals="{networkNode: '', networkContextQuery: '', networkURL: '', networkLoading: false, networkFailed: false, networkCommenterURL: '', networkCommenterLoading: false, networkCommenterFailed: false}" data-on:network-refresh="@get($networkURL, {retry: 'never', filterSignals: {include: /^$/}})" data-init="el.dataset.networkDatastarReady='true'; window.RewindNetwork?.startDeferred()">
+			<div id="network-commenter-loader" class="hidden" data-on:network-commenter-refresh="@get($networkCommenterURL, {retry: 'never', filterSignals: {include: /^$/}})"></div>
+			<header class="network-toolbar">
+				<div>
+					<h1 class="font-bold text-lg">Network</h1>
+					<p class="text-xs text-muted">Find a creator or channel. Select a connection to see the source that links them.</p>
 				</div>
-				<div class="flex flex-wrap gap-3 text-xs">
-					<label><input type="checkbox" data-network-kind="outlink" checked/> Links</label>
-					<label><input type="checkbox" data-network-kind="mention" checked/> Mentions</label>
-					<label><input type="checkbox" data-network-kind="commented" checked/> Comments</label>
-					<label><input type="checkbox" data-network-kind="wiki" checked/> Vault</label>
-					<label><input id="network-commenters" type="checkbox" data-network-commenters/> Commenters</label>
-					<label><input id="network-hanging" type="checkbox"/> Unarchived URLs</label>
+				<div class="network-controls">
+					<label class="rw-field network-search">
+						<span>Find a creator or channel</span>
+						@components.SearchField("network-filter", "Find a creator or channel", "Name, channel, or handle", "", nil)
+					</label>
+					<label class="rw-field">
+						<span>View</span>
+						<select id="network-mode"><option value="graph">Graph</option><option value="list">List</option></select>
+					</label>
+					<details class="network-filter-menu">
+						<summary>Filters</summary>
+						<div class="network-filter-panel">
+							<label class="text-xs">
+								Creator group
+								<select id="network-bundle" class="bg-black border border-white/30 p-2">
+									<option value="">All groups</option>
+									for _, b := range bundles {
+										<option value={ b.ID.String() } selected?={ bundleID==b.ID.String() }>{ b.Name }</option>
+									}
+								</select>
+							</label>
+							<label class="text-xs"><input id="network-group" type="checkbox" checked/> Group by creator</label>
+							<label class="text-xs">Order <select id="network-sort" class="bg-black border border-white/30 p-2"><option value="weight">Most evidence</option><option value="name">Name</option></select></label>
+							<label><input type="checkbox" data-network-kind="outlink" checked/> Links</label>
+							<label><input type="checkbox" data-network-kind="mention" checked/> Mentions</label>
+							<label><input type="checkbox" data-network-kind="commented" checked/> Comments</label>
+							<label><input type="checkbox" data-network-kind="wiki" checked/> Wiki links</label>
+							<label><input id="network-commenters" type="checkbox" data-network-commenters/> Commenters</label>
+							<span data-show="$networkCommenterLoading" style="display:none" role="status">Loading commenter links…</span>
+							<span data-show="$networkCommenterFailed" style="display:none" role="alert">Could not load commenter links. <button type="button" class="ghost-btn-sm" data-on:click="window.RewindNetwork.loadCommenters()">Retry</button></span>
+							<label><input id="network-hanging" type="checkbox"/> Unarchived URLs</label>
+							<p class="text-muted">Wiki links come from the wiki. Links, mentions, and comments come from archived sources.</p>
+						</div>
+					</details>
+					<button type="button" id="network-reset" class="ghost-btn-sm">Clear focus</button>
+					<button type="button" id="network-expand" class="ghost-btn-sm" hidden>Expand connections</button>
+				</div>
+				<div class="flex flex-wrap items-center gap-2 text-xs text-muted">
 					<span id="network-count" role="status"></span>
-					<span class="text-white/50">Select a creator to focus. Select a connection to read its evidence. Vault edges are encyclopedia wikilinks, not harvested observations.</span>
+					<span data-show="$networkLoading" style="display:none" role="status">Loading connections…</span>
+					<span data-show="$networkFailed" style="display:none" role="alert">
+						Could not load connections.
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-on:click": "window.RewindNetwork.retry()"}) {
+							Retry
+						}
+					</span>
 				</div>
 			</header>
 			<div class="flex-1 min-h-0 flex flex-col lg:flex-row">
@@ -48,15 +73,40 @@ templ Network(edges []*db.ListChannelEdgesRow, bundles []*db.ListCreatorBundlesR
 					<div id="network-list" class="absolute inset-0 overflow-auto p-3 hidden"></div>
 				</div>
 				<aside id="network-inspector-panel" class="hidden fixed inset-x-0 bottom-0 h-[80dvh] z-40 bg-black lg:static lg:h-auto lg:w-96 w-full border-l border-t border-white/20 flex flex-col min-h-0" style="max-height:80dvh">
-					<div class="p-2 flex justify-between"><h2 class="font-bold text-sm">Connections & evidence</h2><button id="network-inspector-close" aria-label="Close details">Close</button></div>
+					<div class="p-2 flex justify-between">
+						<h2 class="font-bold text-sm">Connections & evidence</h2>@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"id": "network-inspector-close", "aria-label": "Close details"}) {
+	{ "Close" }
+}
+					</div>
 					<div id="network-inspector" class="p-3 overflow-auto"></div>
 				</aside>
 			</div>
 			<button class="hidden" data-network-inspect data-on:click="@get('/api/network/inspect?node=' + encodeURIComponent($networkNode))"></button>
 			@NetworkData(edges, channels, wikiPages, wikiLinks, commenters, commenterEdges)
+			@NetworkCommenterData(nil, nil)
 			<script src={ versionedAsset(ctx, "/static/dist/network-page.js") }></script>
 		</div>
 	}
+}
+
+templ NetworkCommenterData(commenters []NetworkCommenter, commenterEdges []NetworkCommenterEdge) {
+	<div id="network-commenter-graph-data" class="hidden" data-graph={ networkCommenterGraphJSON(commenters, commenterEdges) }></div>
+}
+
+func networkCommenterGraphJSON(commenters []NetworkCommenter, edges []NetworkCommenterEdge) string {
+	graph := networkGraph{Nodes: []networkNode{}, Links: []networkLink{}}
+	channels := map[string]bool{}
+	for _, edge := range edges {
+		id := strings.TrimSpace(edge.FromChannelID)
+		if id == "" || channels[id] {
+			continue
+		}
+		channels[id] = true
+		graph.Nodes = append(graph.Nodes, networkNode{ID: id, Label: id, Search: id})
+	}
+	attachCommentersToGraph(&graph, commenters, edges)
+	b, _ := json.Marshal(graph)
+	return string(b)
 }
 
 templ NetworkData(edges []*db.ListChannelEdgesRow, channels []*db.ListNetworkChannelsRow, wikiPages []*db.WikiPage, wikiLinks []*db.WikiLink, commenters []NetworkCommenter, commenterEdges []NetworkCommenterEdge) {
@@ -146,7 +196,7 @@ type networkLink struct {
 
 func networkGraphJSON(edges []*db.ListChannelEdgesRow) string {
 	nodes := map[string]networkNode{}
-	var links []networkLink
+	links := make([]networkLink, 0)
 	add := func(id, label, platform, creatorID, creatorName string, archived bool) {
 		if id == "" {
 			return

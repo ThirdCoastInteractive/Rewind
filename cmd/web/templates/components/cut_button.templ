@@ -1,36 +1,35 @@
 package components
 
-// CutButton - Reusable button component for Cut page controls
-// variant: "default" | "primary" | "danger"
-templ CutButton(label string, variant string, attrs templ.Attributes) {
-	<button
-		type="button"
-		class={
-			"btn btn-sm",
-			templ.KV("bg-black text-white border-white/20 hover:border-white/40", variant == "default" || variant == ""),
-			templ.KV("bg-white text-black border-black hover:bg-black hover:text-white", variant == "primary"),
-			templ.KV("bg-red-900 text-white border-red-600 hover:border-red-400", variant == "danger"),
-		}
-		{ attrs... }
-	>
-		{ label }
-	</button>
+func cutVariant(variant string) string {
+	switch variant {
+	case "primary", "danger":
+		return variant
+	default:
+		return "ghost"
+	}
 }
 
-// CutIconButton - Icon-only button for transport controls and toolbars
-// icon: Font Awesome icon name (e.g., "play", "pause", "backward-step")
-// variant: "default" | "primary" | "danger"
-templ CutIconButton(icon string, variant string, attrs templ.Attributes) {
-	<button
-		type="button"
-		class={
-			"w-8 h-8 flex items-center justify-center text-sm border-2 active:scale-95 transition-all",
-			templ.KV("bg-black text-white border-white/20 hover:border-white/40 hover:text-white", variant == "default" || variant == ""),
-			templ.KV("bg-white text-black border-black hover:bg-black hover:text-white", variant == "primary"),
-			templ.KV("bg-red-900 text-white border-red-600 hover:border-red-400", variant == "danger"),
+// CutButton adapts the cut editor's label and behavior attributes to the shared button system.
+templ CutButton(label, variant string, attrs templ.Attributes) {
+	@ButtonWithOptions(ButtonOptions{Variant: cutVariant(variant), Size: "sm"}, attrs) {
+		{ label }
+	}
+}
+
+// CutIconButton adapts an icon-only cut control to the shared button system.
+templ CutIconButton(icon, variant string, attrs templ.Attributes) {
+	@ButtonWithOptions(ButtonOptions{Variant: cutVariant(variant), Size: "icon", Icon: icon}, cutIconAttrs(attrs))
+}
+
+func cutIconAttrs(attrs templ.Attributes) templ.Attributes {
+	result := templ.Attributes{}
+	for key, value := range attrs {
+		result[key] = value
+	}
+	if _, exists := result["aria-label"]; !exists {
+		if title, ok := result["title"].(string); ok && title != "" {
+			result["aria-label"] = title
 		}
-		{ attrs... }
-	>
-		@Icon(icon, "")
-	</button>
+	}
+	return result
 }

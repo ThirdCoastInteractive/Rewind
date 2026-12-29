@@ -4,23 +4,185 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
+	"time"
 
 	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/search"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
-func videosSignalsJSON(query, creatorID, uploader string) string {
-	b, _ := json.Marshal(map[string]any{
-		"q": query, "sort": "newest", "duration": "", "uploader": uploader, "uploaderExcluded": false,
-		"creatorId": creatorID, "channelId": "", "tagsText": "", "tags": []string{}, "tagIds": []string{},
-		"selectedVideoIds": []string{}, "bulkTag": "", "bulkDeleteDisk": false,
-		"bulkDeleteActive": false, "bulkDeleteDone": 0, "bulkDeleteTotal": 0, "bulkDeleteSkipped": 0,
-		"bulkDeleteStatus": "", "dateType": "archived", "dateFrom": "", "dateTo": "",
-		"assetFilters": map[string]bool{"context": false, "transcript": false, "thumbnail": false, "preview": false, "waveform": false, "seek": false}, "hasClips": false, "hasMarkers": false, "showAdvanced": false, "page": 1, "pageSize": 48,
-	})
+var videoSelection = components.PageSelection{
+	ID: "video-select-mode", Mode: "$videoSelecting", IDs: "$selectedVideoIds", Reset: "$bulkTag = ''",
+}
+
+// cardPublished is the date the video was published, not the day Rewind saved it.
+func cardPublished(valid bool, when time.Time) string {
+	if !valid || when.IsZero() {
+		return ""
+	}
+	return when.Format("Jan 2, 2006")
+}
+
+// uploadDate parses a yt-dlp YYYYMMDD upload date. A bad value is the zero time.
+func uploadDate(raw string) time.Time {
+	parsed, err := time.Parse("20060102", strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
+}
+
+// cardViews formats a platform view count for a library card.
+func cardViews(count *int64) string {
+	if count == nil || *count <= 0 {
+		return ""
+	}
+	return format.Number(int(*count))
+}
+
+// UploaderChoice is one native datalist suggestion for the library filter.
+type UploaderChoice struct {
+	Name  string
+	Label string
+}
+
+templ UploaderOptions(options []UploaderChoice) {
+	<datalist id="uploader-options">
+		for _, option := range options {
+			<option value={ option.Name } label={ option.Label }></option>
+		}
+	</datalist>
+}
+
+// videoCardFacts is the useful line under a title: channel, publish date, views, clips.
+templ videoCardFacts(uploader, published, views string, clips, markers int64) {
+	if uploader != "" {
+		<p class="text-xs font-sans text-white/60 mb-1 truncate" title={ uploader }>{ uploader }</p>
+	}
+	if published != "" || views != "" || clips > 0 || markers > 0 {
+		<div class="meta-row">
+			if published != "" {
+				<span>{ published }</span>
+			}
+			if views != "" {
+				<span>{ views } views</span>
+			}
+			if clips > 0 {
+				<span>
+					@components.Icon("scissors", "mr-1")
+					{ strconv.FormatInt(clips, 10) }
+				</span>
+			}
+			if markers > 0 {
+				<span>
+					@components.Icon("bookmark", "mr-1")
+					{ strconv.FormatInt(markers, 10) }
+				</span>
+			}
+		</div>
+	}
+}
+
+func videosSignalsJSON(filters map[string]string, live bool) string {
+	if filters == nil {
+		filters = map[string]string{}
+	}
+	scope := "mine"
+	if live || filters["scope"] == "all" {
+		scope = "all"
+	}
+	sort := filters["sort"]
+	switch sort {
+	case "newest", "oldest", "published-newest", "published-oldest",
+		"alpha", "alpha-desc", "duration", "duration-desc",
+		"most-clips", "most-markers", "recently-clipped", "recently-marked",
+		"relevance", "largest":
+	default:
+		sort = "newest"
+		if strings.TrimSpace(filters["q"]) != "" {
+			sort = "relevance"
+		}
+	}
+	duration := videoFilterChoice(filters["duration"], "short", "medium", "long")
+	dateType := "archived"
+	if filters["dateType"] == "published" {
+		dateType = "published"
+	}
+	tags := splitFilterList(filters["tags"])
+	tagIDs := splitFilterList(filters["tagIds"])
+	assets := map[string]bool{"context": false, "transcript": false, "thumbnail": false, "preview": false, "waveform": false, "seek": false}
+	for _, name := range splitFilterList(filters["requiredAssets"]) {
+		if _, ok := assets[name]; ok {
+			assets[name] = true
+		}
+	}
+	page := 1
+	if parsed, err := strconv.Atoi(strings.TrimSpace(filters["page"])); err == nil && parsed > 1 {
+		page = parsed
+	}
+	pageSize := 48
+	switch strings.TrimSpace(filters["pageSize"]) {
+	case "24":
+		pageSize = 24
+	case "96":
+		pageSize = 96
+	}
+	signals := map[string]any{
+		"scope": scope, "q": filters["q"], "sort": sort, "duration": duration, "uploader": filters["uploader"],
+		"searchIn": videoSearchIn(filters["search_in"]), "searchError": "",
+		"_submittedVideoSearch": strings.TrimSpace(filters["q"]),
+		"_catalogRequested":     false, "_catalogError": false, "_catalogQuery": "",
+		"uploaderExcluded": filters["uploaderExcluded"] == "true",
+		"creatorId":        filters["creator_id"], "channelId": filters["channel_id"],
+		"tagsText": strings.Join(tags, ", "), "tags": tags, "tagIds": tagIDs,
+		"selectedVideoIds": []string{}, "bulkTag": "",
+		"deleteVideoIds": []string{}, "deleteGenerated": false, "deleteMetadata": false, "archiveProjects": false,
+		"confirmDisk": false, "deleteAllMatching": false, "deleteDialogClose": false, "deleteStatus": "",
+		"deleteDone": 0, "deleteTotal": 0, "deleteHasSource": false, "deleteHasGenerated": false,
+		"deleteSourceLabel": "", "deleteGeneratedLabel": "",
+		"dateType": dateType, "dateFrom": filters["dateFrom"], "dateTo": filters["dateTo"],
+		"assetFilters": assets, "hasClips": filters["hasClips"] == "true", "hasMarkers": filters["hasMarkers"] == "true",
+		"readyToClip":  filters["readyToClip"] == "true",
+		"showAdvanced": false, "videoSelecting": false, "page": page, "pageSize": pageSize,
+		"videoResultCount": -1, "videoSearchHint": "", "searching": false, "scopeChosen": false,
+	}
+	b, _ := json.Marshal(signals)
 	return string(b)
+}
+
+func videoSearchIn(value string) string {
+	if scope := videoFilterChoice(value, "transcript", "chapter", "comments"); scope != "" {
+		return scope
+	}
+	return "library"
+}
+
+func videoFilterChoice(value string, allowed ...string) string {
+	value = strings.TrimSpace(value)
+	for _, item := range allowed {
+		if value == item {
+			return value
+		}
+	}
+	return ""
+}
+
+func splitFilterList(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return []string{}
+	}
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // thumbGradient builds CSS gradient from video row fields
@@ -52,7 +214,7 @@ func searchMatchSourceLabel(source string) string {
 	case "title":
 		return "Title"
 	case "uploader":
-		return "Uploader"
+		return "Channel"
 	case "transcript":
 		return "Transcript"
 	case "comment":
@@ -62,7 +224,7 @@ func searchMatchSourceLabel(source string) string {
 	case "tags":
 		return "Tags"
 	case "context_window":
-		return "Context Window"
+		return "Chapter"
 	default:
 		return "Match"
 	}
@@ -72,45 +234,46 @@ func videoWatchHref(video *db.ListVideosPaginatedRow) templ.SafeURL {
 	if video == nil {
 		return templ.SafeURL("/videos")
 	}
-	path := "/videos/" + video.ID.String()
-	if t := searchMatchSeekSeconds(video); t > 0 {
-		path = fmt.Sprintf("%s?t=%.3f", path, t)
+	return templ.SafeURL("/videos/" + video.ID.String())
+}
+
+func videoMatchHref(video *db.ListVideosPaginatedRow) templ.SafeURL {
+	path := string(videoWatchHref(video))
+	switch video.SearchMatchSnippetSource {
+	case "transcript":
+		return templ.SafeURL(path + "?section=transcript#watch-explore")
+	case "comment":
+		return templ.SafeURL(path + "?section=comments#watch-explore")
+	case "context_window":
+		return templ.SafeURL(path + "?section=context#watch-explore")
 	}
 	return templ.SafeURL(path)
 }
 
-func searchMatchSeekSeconds(video *db.ListVideosPaginatedRow) float64 {
-	if video == nil {
-		return 0
-	}
-	switch video.SearchMatchSnippetSource {
-	case "transcript", "comment", "context_window":
-		return searchMatchSeekField(video, "SearchMatchStartTs", "SearchMatchTs", "SearchMatchSnippetTs")
-	default:
-		return 0
-	}
-}
-
-func searchMatchSeekField(video *db.ListVideosPaginatedRow, names ...string) float64 {
-	if video == nil {
-		return 0
-	}
-	raw, _ := json.Marshal(video)
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return 0
-	}
-	for _, name := range names {
-		if t, ok := jsonNumber(fields[name]); ok && t > 0 {
-			return t
+func videoMatchSources(video *db.ListVideosPaginatedRow) []string {
+	var sources []string
+	for _, match := range []struct {
+		source string
+		found  bool
+	}{
+		{"title", video.SearchMatchTitle}, {"uploader", video.SearchMatchUploader},
+		{"description", video.SearchMatchDescription}, {"tags", video.SearchMatchTags},
+		{"transcript", video.SearchMatchTranscript}, {"context_window", video.SearchMatchContextWindow},
+		{"comment", video.SearchMatchComment},
+	} {
+		if match.found {
+			sources = append(sources, match.source)
 		}
 	}
-	return 0
+	return sources
 }
 
-func jsonNumber(v any) (float64, bool) {
-	n, ok := v.(float64)
-	return n, ok
+templ videoDurationBadge(seconds *int32) {
+	if seconds != nil && *seconds > 0 {
+		<span class="video-duration absolute bottom-1 right-1 z-10 px-1.5 py-0.5 bg-black/80 text-xs font-sans tabular-nums text-white pointer-events-none">
+			{ format.DurationPtr(seconds) }
+		</span>
+	}
 }
 
 // RecentVideoCard is a compact video card for the home page recent videos section
@@ -125,7 +288,7 @@ templ RecentVideoCard(video *db.Video) {
 			style={ "background-image: " + thumbGradientVideo(video) + ";" }
 		>
 			<img
-				class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 group-hover:opacity-0"
+				class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
 				src={ "/api/videos/" + video.ID.String() + "/thumbnail?w=sm" }
 				srcset={ "/api/videos/" + video.ID.String() + "/thumbnail?w=xs 320w, /api/videos/" + video.ID.String() + "/thumbnail?w=sm 640w, /api/videos/" + video.ID.String() + "/thumbnail?w=md 768w, /api/videos/" + video.ID.String() + "/thumbnail?w=lg 1024w, /api/videos/" + video.ID.String() + "/thumbnail?w=xl 1280w, /api/videos/" + video.ID.String() + "/thumbnail?w=2xl 1536w" }
 				sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, (max-width: 1536px) 33vw, 20vw"
@@ -134,67 +297,43 @@ templ RecentVideoCard(video *db.Video) {
 				alt={ video.Title }
 			/>
 			<video
-				class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 opacity-0 group-hover:opacity-100"
+				class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 opacity-0"
 				data-preview-src={ "/api/videos/" + video.ID.String() + "/preview.mp4" }
 				muted
 				loop
 				playsinline
 				preload="none"
 			></video>
+			@videoDurationBadge(video.DurationSeconds)
 		</div>
 		<div class="video-card-body">
 			<h3
-				class="video-card-title line-clamp-2"
+				class="video-card-title"
 				title={ video.Title }
 			>
 				{ video.Title }
 			</h3>
-			<div class="meta-row">
-				<span>
-					@components.Icon("calendar", "mr-1")
-					{ video.CreatedAt.Time.Format("Jan 2") }
-				</span>
-			</div>
+			@videoCardFacts(video.Uploader, cardPublished(video.UploadDate.Valid, video.UploadDate.Time), cardViews(video.ViewCount), 0, 0)
 		</div>
 	</a>
 }
 
-templ Videos(videos []*db.ListVideosPaginatedRow, creators []*db.ListCreatorsRow, query string, creatorID string, uploader string, username string) {
-	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	{{ pageTitle := "My Videos" }}
-	if liveProduct {
-		{{ pageTitle = "Recordings" }}
-	}
-	@Layout(pageTitle, username) {
-		@VideosContent(videos, creators, query, creatorID, uploader)
+templ Videos(videos []*db.ListVideosPaginatedRow, creators []*db.ListCreatorsRow, username string, filters map[string]string) {
+	@Layout(libraryLabel, username) {
+		@VideosContent(videos, creators, filters)
 	}
 }
 
-templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCreatorsRow, query string, creatorID string, uploader string) {
+templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCreatorsRow, filters map[string]string) {
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	{{ searchPlaceholder := "Search or use intitle:, inurl:, incontext:, intranscript:" }}
-	{{ searchAriaLabel := "Search archived videos" }}
-	if liveProduct {
-		{{ searchPlaceholder = "Search recordings or use intitle:, inurl:, incontext:, intranscript:" }}
-		{{ searchAriaLabel = "Search recordings" }}
-	}
+	{{ searchIn := videoSearchIn(filters["search_in"]) }}
+	{{ searchPrompts := map[string]string{"library": "Search titles and descriptions", "transcript": "Words spoken in a video", "chapter": "Chapter title or summary", "comments": "Words in comments"} }}
+	{{ searchPromptsJSON, _ := json.Marshal(searchPrompts) }}
+	{{ searchPromptExpr := fmt.Sprintf("(%s)[$searchIn]", searchPromptsJSON) }}
+	{{ sources := []struct{ Key, Label string }{{"library", "Video details"}, {"transcript", "Transcripts"}, {"chapter", "Chapters"}, {"comments", "Comments"}} }}
+	{{ submitSearch := `if ($q.trim() !== $_submittedVideoSearch || $searchError) { window.refreshVideoIndex(); }` }}
+	{{ changeSource := `if ($q.trim() || $_submittedVideoSearch) { $page = 1; $selectedVideoIds = []; window.refreshVideoIndex(); } else { window.syncVideoListUrl?.(); }` }}
 	@Container("") {
-		<style>
-			html { overflow-y: scroll; }
-			@keyframes page-in {
-				from {
-					opacity: 0;
-					transform: translateX(30px);
-				}
-				to {
-					opacity: 1;
-					transform: translateX(0);
-				}
-			}
-			#videos-grid > div {
-				animation: page-in 0.25s ease-out both;
-			}
-		</style>
 		if liveProduct {
 			<script>
 				window.rewindLive = true;
@@ -205,197 +344,136 @@ templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCrea
 			</script>
 		}
 		<script>
-			// Parse comma-separated tags into array
-			window.parseTags = function(str) {
-				if (!str) return [];
-				return str.split(',').map(s => s.trim()).filter(s => s);
-			};
-			// Scroll to top
-			window.scrollTop = function() {
-				document.getElementById('videos-page')?.scrollIntoView({behavior: 'smooth'});
-			};
-			// Select every video card currently rendered on the page (current page only).
-			window.selectAllVideosOnPage = function() {
-				return Array.from(document.querySelectorAll('#videos-grid [data-video-id]'))
-					.map((el) => el.getAttribute('data-video-id'))
-					.filter(Boolean);
-			};
-			// Toggle one video id in/out of the selection array (returns a new array).
-			window.toggleVideoSelection = function(ids, id) {
-				const cur = Array.isArray(ids) ? ids : [];
-				return cur.includes(id) ? cur.filter((x) => x !== id) : cur.concat([id]);
-			};
-			// Instant intent: grey out + freeze selected cards before the server responds.
-			window.markVideosDeleting = function(ids) {
-				(Array.isArray(ids) ? ids : []).forEach((id) => {
-					const el = document.querySelector('#videos-grid [data-video-id="' + id + '"]');
-					if (!el) return;
-					el.classList.add('opacity-40', 'pointer-events-none', 'animate-pulse');
-					el.setAttribute('data-deleting', '1');
-					el.setAttribute('aria-busy', 'true');
-				});
-			};
-			// Kick off bulk delete with optimistic UI, then stream progress from the server.
-			window.beginBulkDelete = function(ids, diskToo) {
-				const list = Array.isArray(ids) ? ids.slice() : [];
-				if (!list.length) return false;
-				const live = !!window.rewindLive;
-				const disk = !live && !!diskToo;
-				const noun = live ? 'recording' : 'video';
-				const msg = live
-					? 'Delete ' + list.length + ' ' + noun + (list.length === 1 ? '' : 's') + '? This cannot be undone.'
-					: 'Delete ' + list.length + ' video(s) from the database'
-						+ (disk ? ' AND remove files from disk' : '')
-						+ '? This cannot be undone.';
-				if (!confirm(msg)) return false;
-				window.markVideosDeleting(list);
-				return true;
-			};
-			// Populate uploader choices only when the filter is used, keeping the
-			// initial page shell independent of the number of channels in the catalog.
-			window.loadUploaderOptions = function(value, immediate) {
-				clearTimeout(window.__rewindUploaderTimer);
-				window.__rewindUploaderTimer = setTimeout(async function() {
-					try {
-						const response = await fetch('/api/videos/uploaders?q=' + encodeURIComponent(value || ''), {credentials: 'same-origin'});
-						if (!response.ok) return;
-						const rows = await response.json();
-						const list = document.getElementById('uploader-options');
-						if (!list) return;
-						list.replaceChildren(...rows.map(function(row) {
-							const option = document.createElement('option');
-							option.value = row.name;
-							option.label = row.videoCount + (row.videoCount === 1 ? ' video' : ' videos');
-							return option;
-						}));
-					} catch (_) {}
-				}, immediate ? 0 : 120);
+			// One request owner lets DataStar cancel a stale grid refresh.
+			window.refreshVideoIndex = function() {
+				document.getElementById('videos-index-refresh')?.click();
 			};
 		</script>
 		<div
 			id="videos-page"
-			data-signals={ videosSignalsJSON(query, creatorID, uploader) }
-			data-init="@get('/api/videos/index')"
+			data-signals={ videosSignalsJSON(filters, liveProduct) }
+			data-computed:video-filter-summary={ `[
+				$creatorId && 'Creator', $channelId && 'Channel',
+				$duration && ({short:'Under 5 min',medium:'5–30 min',long:'Over 30 min'})[$duration],
+				$uploader && ($uploaderExcluded ? 'Excluding ' : '') + $uploader,
+				$tagsText, $tagIds.length && 'Tagged', $hasClips && 'Has clips', $hasMarkers && 'Has markers',
+				($dateFrom || $dateTo) && ($dateType === 'published' ? 'Published ' : 'Archived ') + ($dateFrom && $dateTo ? $dateFrom + ' – ' + $dateTo : ($dateFrom ? 'from ' + $dateFrom : 'through ' + $dateTo)),
+				...Object.keys($assetFilters).filter(k => $assetFilters[k]).map(k => ({context:'Context',transcript:'Transcript',thumbnail:'Thumbnail',preview:'Preview',waveform:'Waveform',seek:'Seek thumbnails'})[k])
+			].filter(Boolean).join(' · ')` }
+			data-computed:video-filters-active="Boolean($videoFilterSummary || $readyToClip)"
+			data-on:datastar-fetch={ `if (['error', 'retries-failed'].includes(evt.detail.type)) {
+				if (evt.detail.el?.id === 'videos-index-refresh') $searchError = 'Could not load videos. Try again.';
+				if (evt.detail.el?.id === 'videos-catalog-refresh') $_catalogError = true;
+			}` }
 		>
-			<div class="mb-6">
-				if liveProduct {
-					<h1 class="page-heading tracking-tight mb-1">RECORDINGS</h1>
-					<p class="text-sm font-mono text-white/60">Live recordings ready to clip, stitch, and export in the browser.</p>
-				} else {
-					<h1 class="page-heading tracking-tight mb-1">Archived Videos</h1>
-					<p class="text-sm font-mono text-white/60">Successfully downloaded videos</p>
+			<button
+				type="button"
+				id="videos-index-refresh"
+				hidden
+				tabindex="-1"
+				aria-hidden="true"
+				data-indicator:searching
+				data-init="@get('/api/videos/index?progressive=1', {filterSignals:{include:/^(scope|scopeChosen|searchIn|assetFilters\.(context|transcript|thumbnail|preview|waveform|seek)|requiredAssets|q|sort|duration|uploader|uploaderExcluded|creatorId|channelId|tags|tagsText|tagIds|dateType|dateFrom|dateTo|hasClips|hasMarkers|readyToClip|page|pageSize)$/}})"
+				data-on:click="if ($q.trim() !== $_submittedVideoSearch) {
+                    if ($q.trim() && !$_submittedVideoSearch && $sort === 'newest') $sort = 'relevance';
+                    if (!$q.trim() && $sort === 'relevance') $sort = 'newest';
+                    $_submittedVideoSearch = $q.trim();
+                    $page = 1;
+                    $selectedVideoIds = [];
+                }
+                window.syncVideoListUrl?.();
+                $videoSearchHint = ''; $searchError = ''; $_catalogRequested = false; $_catalogError = false; @get('/api/videos/index?progressive=1', {filterSignals:{include:/^(scope|scopeChosen|searchIn|assetFilters\.(context|transcript|thumbnail|preview|waveform|seek)|requiredAssets|q|sort|duration|uploader|uploaderExcluded|creatorId|channelId|tags|tagsText|tagIds|dateType|dateFrom|dateTo|hasClips|hasMarkers|readyToClip|page|pageSize)$/}})"
+			></button>
+			<div class="library-heading">
+				<h1 class="page-heading tracking-tight mb-1">{ libraryLabel }</h1>
+				if !liveProduct {
+					<div class="library-scope" role="group" aria-label="Library scope">
+						<button type="button" class="video-library-scope" data-attr:aria-pressed="$scope === 'mine' ? 'true' : 'false'" data-on:click="$scope = 'mine'; $scopeChosen = true; $page = 1; $selectedVideoIds = []; window.refreshVideoIndex()">Mine</button>
+						<button type="button" class="video-library-scope" data-attr:aria-pressed="$scope === 'all' ? 'true' : 'false'" data-on:click="$scope = 'all'; $scopeChosen = true; $page = 1; $selectedVideoIds = []; window.refreshVideoIndex()">Shared library</button>
+					</div>
 				}
+				@components.SelectionToggle(videoSelection, "Select videos")
 			</div>
-			<!-- User tag filter (loaded via SSE) -->
-			<div data-tag-filter-bar data-init="@get('/api/tags')"></div>
-			<!-- Bulk action bar (floats in when videos are selected).
-			     Note: Datastar excludes underscore-prefixed signals from requests by default,
-			     so bulkTag / bulkDeleteDisk intentionally have no leading underscore. -->
-			<div
-				data-show="$selectedVideoIds.length > 0 && !$bulkDeleteActive"
-				style="display: none"
-				class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-wrap items-center gap-2 px-4 py-2 bg-black border-2 border-white/30 shadow-lg max-w-[95vw]"
-			>
-				<span class="text-xs font-mono text-white/70" data-text="$selectedVideoIds.length + ' selected'"></span>
-				<button
-					type="button"
-					class="px-2 py-1 text-xs font-mono uppercase tracking-wider border-2 border-white/20 text-white/70 hover:border-white/40"
-					data-on:click="$selectedVideoIds = window.selectAllVideosOnPage()"
-					title="Select all videos on this page"
-				>Select page</button>
+			<p id="personal-library-status" role="status" class="text-sm mb-3"></p>
+			@components.PageSelectionBar(videoSelection) {
 				<input
 					type="text"
-					class="px-2 py-1 text-xs font-mono border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none"
+					class="px-2 py-1 text-xs font-sans border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none"
+					aria-label="Tag to apply"
 					placeholder="Tag name…"
+					data-show="$selectedVideoIds.length > 0"
 					data-bind="bulkTag"
 					data-on:keydown__stop="true"
 				/>
 				<button
 					type="button"
-					class="px-3 py-1 text-xs font-mono uppercase tracking-wider border-2 border-white/40 bg-white text-black hover:bg-white/80"
+					class="px-3 py-1 text-xs font-sans uppercase tracking-wider border-2 border-white/40 bg-white text-black hover:bg-white/80"
+					data-show="$selectedVideoIds.length > 0"
 					data-on:click="@post('/api/videos/bulk-tag')"
 				>Apply Tag</button>
-				if !liveProduct {
-					<label class="flex items-center gap-1.5 text-xs font-mono text-white/60 cursor-pointer select-none">
-						<input type="checkbox" class="w-3.5 h-3.5 accent-white" data-bind="bulkDeleteDisk"/>
-						Disk too
-					</label>
-				}
 				<button
 					type="button"
-					class="px-3 py-1 text-xs font-mono uppercase tracking-wider border-2 border-red-500/60 text-red-400 hover:bg-red-500/20"
-					data-attr:disabled="$bulkDeleteActive"
-					data-on:click="if (!window.beginBulkDelete($selectedVideoIds, $bulkDeleteDisk)) { } else { $bulkDeleteActive = true; $bulkDeleteTotal = $selectedVideoIds.length; $bulkDeleteDone = 0; $bulkDeleteSkipped = 0; $bulkDeleteStatus = 'Starting delete…'; @post('/api/videos/bulk-delete') }"
-				>Delete</button>
+					class="px-3 py-1 text-xs font-sans uppercase tracking-wider border-2 border-white/20 text-white/70 hover:border-white/40"
+					data-show="$selectedVideoIds.length > 0"
+					data-on:click="@post('/api/face-index-selection/bulk')"
+				>Find people</button>
 				<button
 					type="button"
-					class="px-3 py-1 text-xs font-mono uppercase tracking-wider border-2 border-white/20 text-white/60 hover:border-white/40"
-					data-on:click="$selectedVideoIds = []; $bulkDeleteDisk = false; $bulkTag = ''"
-				>Clear</button>
-			</div>
-			<!-- Live bulk-delete progress (stays up while work is in flight) -->
-			<div
-				data-show="$bulkDeleteActive"
-				style="display: none"
-				class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(36rem,95vw)] px-4 py-3 bg-black border-2 border-red-500/50 shadow-lg"
-				role="status"
-				aria-live="polite"
-			>
-				<div class="flex items-center justify-between gap-3 mb-2">
-					<span class="text-xs font-mono uppercase tracking-wider text-red-400">
-						@components.Icon("trash", "mr-1")
-						Deleting
-					</span>
-					<span
-						class="text-xs font-mono text-white/70 tabular-nums"
-						data-text="$bulkDeleteDone + '/' + $bulkDeleteTotal + ($bulkDeleteSkipped ? ' · ' + $bulkDeleteSkipped + ' skipped' : '')"
-					></span>
-				</div>
-				<div class="h-1.5 w-full bg-white/10 mb-2 overflow-hidden">
-					<div
-						class="h-full bg-red-500 transition-[width] duration-200 ease-out"
-						data-style:width="($bulkDeleteTotal > 0 ? Math.round(($bulkDeleteDone / $bulkDeleteTotal) * 100) : 0) + '%'"
-					></div>
-				</div>
-				<p class="text-xs font-mono text-white/60 truncate" data-text="$bulkDeleteStatus || 'Working…'"></p>
-			</div>
+					class="px-3 py-1 text-xs font-sans uppercase tracking-wider border-2 border-red-500/60 text-red-400 hover:bg-red-500/20"
+					data-show="$selectedVideoIds.length > 0"
+					data-on:click="$deleteVideoIds = $selectedVideoIds; $deleteAllMatching = false; $deleteDialogClose = false; $confirmDisk = false; @post('/api/videos/delete-preview')"
+				>Delete videos</button>
+			}
+			@DeleteVideoDialogClosed()
+			<div id="face-index-selection-results" role="status" aria-live="polite" class="text-xs font-sans"></div>
 			<!-- Filter Bar -->
-			<div class="mb-6 pb-4 border-b-2 border-white/10">
-				<!-- Primary row: Search, Sort, Page Size -->
-				<div class="flex flex-wrap items-center gap-3 mb-3">
-					<input
-						type="text"
-						placeholder={ searchPlaceholder }
-						aria-label={ searchAriaLabel }
-						aria-describedby="video-search-help"
-						class="flex-1 min-w-48 px-3 py-2 text-sm font-mono border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none placeholder:text-white/40"
-						data-bind="q"
-						data-on:input__debounce.450ms="window.scrollTop(); $page = 1; if ($q && $sort === 'newest') { $sort = 'relevance' }; @get('/api/videos/index')"
-					/>
-					<select
-						class="bg-black border-2 border-white/20 text-sm font-mono px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
-						data-bind="creatorId"
-						data-on:change="window.scrollTop(); $page = 1; @get('/api/videos/index')"
-					>
-						<option value="">All creators</option>
-						for _, creator := range creators {
-							<option value={ creator.ID.String() }>{ creator.Name }</option>
+			<div class="library-tools">
+				<div class="video-search-bar" role="search" aria-label="Video search">
+					<div class="library-query">
+						@components.Icon("magnifying-glass", "library-query-icon")
+						@components.SearchField("video-library-search", "Search videos", searchPrompts[searchIn], filters["q"], templ.Attributes{
+							"data-bind": "q", "autocomplete": "off", "enterkeyhint": "search",
+							"data-attr:placeholder":         searchPromptExpr,
+							"data-on:input__debounce.300ms": "if (!evt.isComposing && $q.trim().length !== 1) { " + submitSearch + " }",
+							"data-on:keydown":               "if (evt.key === 'Enter' && !evt.isComposing) { evt.preventDefault(); " + submitSearch + " }",
+						})
+						<button
+							type="button"
+							class="library-clear"
+							aria-label="Clear search"
+							data-show="$q.length > 0"
+							style="display:none"
+							data-on:click={ "$q = ''; " + submitSearch + "; document.getElementById('video-library-search')?.focus()" }
+						>Clear</button>
+					</div>
+					<button type="button" class="library-submit" data-on:click={ submitSearch }>Search</button>
+				</div>
+				<div class="library-search-row">
+					<div class="library-sources" role="group" aria-label="Search in">
+						for _, source := range sources {
+							<button
+								type="button"
+								data-attr:aria-pressed={ fmt.Sprintf("$searchIn === '%s' ? 'true' : 'false'", source.Key) }
+								data-on:click={ fmt.Sprintf("if ($searchIn !== '%s') { $searchIn = '%s'; %s }", source.Key, source.Key, changeSource) }
+							>{ source.Label }</button>
+						}
+					</div>
+					<label for="video-search-source" class="sr-only">Search in</label>
+					<select id="video-search-source" class="ui-search-field" data-bind="searchIn" data-on:change={ changeSource }>
+						for _, source := range sources {
+							<option value={ source.Key } selected?={ searchIn == source.Key }>{ source.Label }</option>
 						}
 					</select>
 					<select
-						class="bg-black border-2 border-white/20 text-sm font-mono px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
+						class="bg-black border-2 border-white/20 text-sm font-sans px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
+						aria-label="Sort videos"
 						data-bind="sort"
-						data-on:change="window.scrollTop(); $page = 1; @get('/api/videos/index')"
+						data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
 					>
 						<option value="relevance">Relevance</option>
 						<optgroup label="Date">
-							if liveProduct {
-								<option value="newest">Added: Newest</option>
-								<option value="oldest">Added: Oldest</option>
-							} else {
-								<option value="newest">Archived: Newest</option>
-								<option value="oldest">Archived: Oldest</option>
-							}
+							<option value="newest">Added: Newest</option>
+							<option value="oldest">Added: Oldest</option>
 							<option value="published-newest">Published: Newest</option>
 							<option value="published-oldest">Published: Oldest</option>
 						</optgroup>
@@ -407,6 +485,9 @@ templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCrea
 							<option value="duration">Duration: Shortest</option>
 							<option value="duration-desc">Duration: Longest</option>
 						</optgroup>
+						<optgroup label="Size">
+							<option value="largest">File: Largest</option>
+						</optgroup>
 						<optgroup label="Activity">
 							<option value="most-clips">Most Clips</option>
 							<option value="most-markers">Most Markers</option>
@@ -414,118 +495,183 @@ templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCrea
 							<option value="recently-marked">Recently Marked</option>
 						</optgroup>
 					</select>
-					@components.PageSizeSelector(48)
+					<label class="library-ready">
+						<input
+							type="checkbox"
+							class="w-4 h-4 bg-black border-2 border-white/20"
+							data-bind="readyToClip"
+							data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+							title="Transcript is in, and context windows cover at least 95% of it"
+						/>
+						Ready to clip
+					</label>
 					<button
 						type="button"
-						class="text-xs font-mono text-white/40 hover:text-white transition-colors"
+						class="ghost-btn-sm"
+						aria-controls="video-filters"
+						data-attr:aria-expanded="$showAdvanced ? 'true' : 'false'"
 						data-on:click="$showAdvanced = !$showAdvanced"
 					>
 						@components.Icon("sliders", "mr-1")
-						<span data-text="$showAdvanced ? 'Hide Filters' : 'More Filters'">More Filters</span>
+						<span data-text="$showAdvanced ? 'Hide filters' : 'Filters'">Filters</span>
 					</button>
 				</div>
-				<details id="video-search-help" class="text-xs font-mono text-white/60 mb-3">
-					<summary class="cursor-pointer hover:text-white">Search syntax</summary>
-					<p class="mt-2">Search a field with intitle:"interview", inurl:"youtube.com", incontext:"comedy", or intranscript:"Redbar is watching". Also supports indescription: and inuploader:.</p>
-					<p class="mt-1">Combine scopes to require every match. Unquoted scope text continues until the next scope: intranscript:Redbar is watching. Use quotes to end a scope before ordinary search words.</p>
-				</details>
-				<!-- Secondary row: Duration, Uploader, Clear -->
-				<div class="flex flex-wrap items-center gap-3">
-					<select
-						class="bg-black border-2 border-white/20 text-sm font-mono px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
-						data-bind="duration"
-						data-on:change="window.scrollTop(); $page = 1; @get('/api/videos/index')"
+				<div class="library-summary" data-show="$videoFiltersActive" style="display:none">
+					<span data-text="[$videoFilterSummary, $readyToClip ? 'Ready to clip' : ''].filter(Boolean).join(' · ')"></span>
+					<button
+						type="button"
+						class="ghost-btn-sm"
+						data-show="$videoFiltersActive"
+						style="display:none"
+						data-on:click="$selectedVideoIds = []; $duration = ''; $uploader = ''; $uploaderExcluded = false; $tagsText = ''; $tags = []; $hasClips = false; $hasMarkers = false; $readyToClip = false; $assetFilters = {context:false, transcript:false, thumbnail:false, preview:false, waveform:false, seek:false}; $creatorId = ''; $channelId = ''; $dateType = 'archived'; $dateFrom = ''; $dateTo = ''; $tagIds = []; $page = 1; window.refreshVideoIndex()"
 					>
-						<option value="">Any duration</option>
-						<option value="short">&lt;5 min</option>
-						<option value="medium">5-30 min</option>
-						<option value="long">&gt;30 min</option>
-					</select>
-					<div class="flex items-stretch" role="group" aria-label="Uploader filter">
-						<input
-							type="search"
-							list="uploader-options"
-							placeholder="Filter uploaders…"
-							autocomplete="off"
-							class="w-52 px-2 py-1.5 text-sm font-mono border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none placeholder:text-white/40"
-							data-bind="uploader"
-							data-on:focus="window.loadUploaderOptions($uploader, true)"
-							data-on:input__debounce.300ms="window.loadUploaderOptions($uploader, false); window.scrollTop(); $page = 1; @get('/api/videos/index')"
-						/>
-						<datalist id="uploader-options"></datalist>
-						<button
-							type="button"
-							class="px-2 text-xs font-mono uppercase tracking-wider border-y-2 border-r-2 border-white/20 text-white/60 hover:text-white hover:border-white/40"
-							data-class="{'bg-red-500/20': $uploaderExcluded, 'text-red-300': $uploaderExcluded, 'border-red-500/50': $uploaderExcluded}"
-							data-on:click="$uploaderExcluded = !$uploaderExcluded; window.scrollTop(); $page = 1; @get('/api/videos/index')"
-							data-text="$uploaderExcluded ? 'Exclude' : 'Include'"
-							title="Toggle whether this uploader is included or excluded"
-						>Include</button>
+						Clear filters
+					</button>
+				</div>
+				<div id="video-filters" data-show="$showAdvanced" style="display:none">
+					<div class="library-filter-fields">
+						<label>
+							Creator
+							<select
+								class="bg-black border-2 border-white/20 text-sm font-sans px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
+								aria-label="Filter by creator"
+								data-bind="creatorId"
+								data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+							>
+								<option value="">All creators</option>
+								for _, creator := range creators {
+									<option value={ creator.ID.String() }>{ creator.Name }</option>
+								}
+							</select>
+						</label>
+						<label>
+							Duration
+							<select
+								class="bg-black border-2 border-white/20 text-sm font-sans px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
+								aria-label="Filter by duration"
+								data-bind="duration"
+								data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+							>
+								<option value="">Any duration</option>
+								<option value="short">&lt;5 min</option>
+								<option value="medium">5-30 min</option>
+								<option value="long">&gt;30 min</option>
+							</select>
+						</label>
+						<div class="library-uploader">
+							<label for="video-uploader-search">Uploader</label>
+							<div class="flex items-stretch" role="group" aria-label="Uploader filter">
+								@components.SearchField("video-uploader-search", "Filter uploaders", "Filter uploaders…", filters["uploader"], templ.Attributes{
+									"list": "uploader-options", "autocomplete": "off", "class": "w-52", "data-bind": "uploader",
+									"data-on:focus":                 "@get('/api/videos/uploaders?render=1&q=' + encodeURIComponent($uploader || ''))",
+									"data-on:input__debounce.300ms": "@get('/api/videos/uploaders?render=1&q=' + encodeURIComponent($uploader || '')); $page = 1; $selectedVideoIds = []; window.refreshVideoIndex()",
+								})
+								<datalist id="uploader-options"></datalist>
+								<button
+									type="button"
+									class="px-2 text-xs font-sans uppercase tracking-wider border-y-2 border-r-2 border-white/20 text-white/60 hover:text-white hover:border-white/40"
+									data-class="{'bg-red-500/20': $uploaderExcluded, 'text-red-300': $uploaderExcluded, 'border-red-500/50': $uploaderExcluded}"
+									data-on:click="$uploaderExcluded = !$uploaderExcluded; $page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+									data-attr:aria-pressed="$uploaderExcluded ? 'true' : 'false'"
+									data-text="$uploaderExcluded ? 'Exclude' : 'Include'"
+									title="Toggle whether this uploader is included or excluded"
+								>Include</button>
+							</div>
+						</div>
+						<label>
+							Tags
+							<input
+								type="text"
+								placeholder="Separate with commas"
+								class="w-48 px-2 py-1.5 text-sm font-sans border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none placeholder:text-white/40"
+								data-bind="tagsText"
+								data-on:input__debounce.300ms="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+							/>
+						</label>
+						<label>
+							Date field
+							<select data-bind="dateType" data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()">
+								<option value="archived">Date archived</option>
+								<option value="published">Date published</option>
+							</select>
+						</label>
+						<label>
+							From
+							<input type="date" data-bind="dateFrom" data-attr:max="$dateTo || null" data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"/>
+						</label>
+						<label>
+							Through
+							<input type="date" data-bind="dateTo" data-attr:min="$dateFrom || null" data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"/>
+						</label>
+						<label>
+							Videos per page
+							<select data-bind="pageSize" data-on:change="$pageSize = Number(evt.target.value); $page = 1; $selectedVideoIds = []; window.refreshVideoIndex()">
+								<option value="24">24</option><option value="48">48</option><option value="96">96</option>
+							</select>
+						</label>
 					</div>
-					<input
-						type="text"
-						placeholder="Tags (comma-separated)..."
-						class="w-48 px-2 py-1.5 text-sm font-mono border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none placeholder:text-white/40"
-						data-bind="tagsText"
-						data-on:input__debounce.300ms="$tags = window.parseTags($tagsText); window.scrollTop(); $page = 1; @get('/api/videos/index')"
-					/>
-					<label class="flex items-center gap-2 text-xs font-mono text-white/60 cursor-pointer">
-						<input
-							type="checkbox"
-							class="w-4 h-4 bg-black border-2 border-white/20"
-							data-bind="hasClips"
-							data-on:change="window.scrollTop(); $page = 1; @get('/api/videos/index')"
-						/>
-						Has clips
-					</label>
-					<label class="flex items-center gap-2 text-xs font-mono text-white/60 cursor-pointer">
-						<input
-							type="checkbox"
-							class="w-4 h-4 bg-black border-2 border-white/20"
-							data-bind="hasMarkers"
-							data-on:change="window.scrollTop(); $page = 1; @get('/api/videos/index')"
-						/>
-						Has markers
-					</label>
-					<button
-						type="button"
-						class="text-xs font-mono text-white/40 hover:text-white transition-colors"
-						data-show="$q || $duration || $uploader || $tagsText || $hasClips || $hasMarkers || Object.values($assetFilters).some(Boolean) || $creatorId || $channelId || $dateFrom || $dateTo"
-						data-on:click="window.scrollTop(); $q = ''; $duration = ''; $uploader = ''; $uploaderExcluded = false; $tagsText = ''; $tags = []; $hasClips = false; $hasMarkers = false; $assetFilters = {context:false, transcript:false, thumbnail:false, preview:false, waveform:false, seek:false}; $creatorId = ''; $channelId = ''; $dateFrom = ''; $dateTo = ''; $tagIds = []; $page = 1; @get('/api/videos/index')"
-					>
-						@components.Icon("xmark", "mr-1")
-						Clear All
-					</button>
-					<button
-						type="button"
-						class="text-xs font-mono text-white/40 hover:text-white transition-colors ml-auto"
-						data-on:click="$selectedVideoIds = window.selectAllVideosOnPage()"
-						title="Select all videos on this page for bulk tag/delete"
-					>
-						@components.Icon("square-check", "mr-1")
-						Select page
-					</button>
-				</div>
-				<div class="flex flex-wrap gap-3 mt-3" role="group" aria-label="Generated asset filters">
-					for _, asset := range []struct{ Key, Label string }{
+					<div class="library-checks" role="group" aria-label="Activity and generated assets">
+						<label class="flex items-center gap-2 text-xs font-sans text-white/60 cursor-pointer">
+							<input
+								type="checkbox"
+								class="w-4 h-4 bg-black border-2 border-white/20"
+								data-bind="hasClips"
+								data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+							/>
+							Has clips
+						</label>
+						<label class="flex items-center gap-2 text-xs font-sans text-white/60 cursor-pointer">
+							<input
+								type="checkbox"
+								class="w-4 h-4 bg-black border-2 border-white/20"
+								data-bind="hasMarkers"
+								data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+							/>
+							Has markers
+						</label>
+						for _, asset := range []struct{ Key, Label string }{
                         {"context", "Has context"}, {"transcript", "Has transcript"},
                         {"thumbnail", "Has thumbnail"}, {"preview", "Has preview"},
                         {"waveform", "Has waveform"}, {"seek", "Has seek thumbnails"},
                     } {
-						<label class="flex items-center gap-2 text-xs font-mono text-white/60 cursor-pointer" data-show={ fmt.Sprintf("%t || $showAdvanced || $assetFilters.%s", asset.Key == "context" || asset.Key == "transcript", asset.Key) }>
-							<input
-								type="checkbox"
-								class="w-4 h-4 bg-black border-2 border-white/20"
-								data-bind={ "assetFilters." + asset.Key }
-								data-on:change="$page = 1; @get('/api/videos/index')"
-							/>
-							{ asset.Label }
-						</label>
-					}
+							<label class="flex items-center gap-2 text-xs font-sans text-white/60 cursor-pointer">
+								<input
+									type="checkbox"
+									class="w-4 h-4 bg-black border-2 border-white/20"
+									data-bind={ "assetFilters." + asset.Key }
+									data-on:change="$page = 1; $selectedVideoIds = []; window.refreshVideoIndex()"
+								/>
+								{ asset.Label }
+							</label>
+						}
+					</div>
+					<div class="mt-3" data-tag-filter-bar data-init="@get('/api/tags', {filterSignals:{include:/^$/}})"></div>
+				</div>
+			</div>
+			<div id="videos-search-feedback">
+				<div class="library-feedback-row">
+					<p
+						id="videos-search-status"
+						role="status"
+						aria-atomic="true"
+						data-text="$q.trim() !== $_submittedVideoSearch ? ($q.trim().length === 1 ? 'Press Enter or Search for one character' : 'Typing…') : $searching ? 'Searching…' : $searchError || $videoSearchHint || $videoResultCount < 0 ? '' : $videoResultCount.toLocaleString() + ($videoResultCount === 1 ? ' video' : ' videos')"
+					></p>
+					<details id="video-search-help">
+						<summary>Search tips</summary>
+						<div>
+							<p>Use quotes for a phrase like <strong>“summer break”</strong>. Add <strong>-trailer</strong> to exclude a word.</p>
+							<p>Combine fields to narrow results. Try <strong>intitle:"interview" intranscript:"summer break"</strong>.</p>
+							<p>Other fields include <strong>inuploader:</strong>, <strong>indescription:</strong>, <strong>incontext:</strong> and <strong>inurl:</strong>. Unquoted values continue to the next field.</p>
+						</div>
+					</details>
+				</div>
+				<div class="mb-3 flex items-center gap-2 text-sm" data-show="Boolean($searchError)" style="display:none">
+					<p role="alert" data-text="$searchError"></p>
+					<button type="button" class="ghost-btn-sm" data-on:click="window.refreshVideoIndex()">Retry search</button>
 				</div>
 			</div>
 			if videos == nil {
-				<div id="videos-grid">
+				<div id="videos-grid" data-attr:aria-busy="$searching ? 'true' : 'false'">
 					@ResponsiveGrid("videos") {
 						for i := 0; i < 24; i++ {
 							@VideoCardSkeleton()
@@ -536,7 +682,24 @@ templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCrea
 				@VideosGrid(videos)
 			}
 			<div id="videos-pagination"></div>
-			<div id="catalog-candidates"></div>
+			if !liveProduct {
+				<div class="mt-6" data-show="$scope === 'all' && $searchIn === 'library' && !$readyToClip && !$videoSearchHint && $q.trim() === $_submittedVideoSearch && Boolean($q.trim())" style="display:none">
+					<button
+						type="button"
+						id="videos-catalog-refresh"
+						class="ghost-btn-sm"
+						aria-controls="catalog-candidates"
+						data-indicator:catalog-searching
+						data-show="!$_catalogRequested || $_catalogError"
+						data-on:click="$_catalogRequested = true; $_catalogQuery = $q.trim(); $_catalogError = false; @get('/api/videos/catalog', {filterSignals:{include:/^(scope|scopeChosen|searchIn|assetFilters\.(context|transcript|thumbnail|preview|waveform|seek)|requiredAssets|q|sort|duration|uploader|uploaderExcluded|creatorId|channelId|tags|tagsText|tagIds|dateType|dateFrom|dateTo|hasClips|hasMarkers|page|pageSize)$/}})"
+					>Search catalog</button>
+					<p class="text-sm text-muted" role="status" data-show="$_catalogRequested && $catalogSearching && $q.trim() === $_catalogQuery" style="display:none">Searching catalog…</p>
+					<p class="text-sm text-muted" role="alert" data-show="$_catalogRequested && $_catalogError && $q.trim() === $_catalogQuery" style="display:none">Could not load catalog matches.</p>
+					<div data-show="$_catalogRequested && !$catalogSearching && !$_catalogError && $q.trim() === $_catalogQuery" style="display:none">
+						<div id="catalog-candidates"></div>
+					</div>
+				</div>
+			}
 		</div>
 	}
 }
@@ -544,14 +707,14 @@ templ VideosContent(videos []*db.ListVideosPaginatedRow, creators []*db.ListCrea
 templ CatalogCandidates(videos []*db.ListCatalogCandidatesRow) {
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 	if !liveProduct {
-		<section id="catalog-candidates" class="mt-8">
+		<section id="catalog-candidates" aria-label="Catalog suggestions">
 			if len(videos) > 0 {
 				<div class="flex items-baseline justify-between gap-3 mb-3">
 					<div>
 						<h2 class="sub-heading">Catalog candidates</h2>
-						<p class="font-mono text-xs text-white/40">Transcript or metadata matches that are not downloaded.</p>
+						<p class="font-sans text-xs text-white/40">Matching videos available to archive.</p>
 					</div>
-					<span class="font-mono text-xs text-white/40">{ fmt.Sprintf("%d matches", videos[0].TotalCount) }</span>
+					<span class="font-sans text-xs text-white/40">{ fmt.Sprintf("%d matches", videos[0].TotalCount) }</span>
 				</div>
 				<div class="border-2 border-white/10 divide-y-2 divide-white/10">
 					for _, video := range videos {
@@ -569,8 +732,8 @@ templ CatalogCandidates(videos []*db.ListCatalogCandidatesRow) {
 										<span class="badge">Context Window</span>
 									}
 								</div>
-								<p class="font-mono text-sm text-white mt-1 truncate">{ video.Title }</p>
-								<p class="font-mono text-xs text-white/40 truncate">{ video.Uploader }</p>
+								<p class="font-sans text-sm text-white mt-1 truncate">{ video.Title }</p>
+								<p class="font-sans text-xs text-white/40 truncate">{ video.Uploader }</p>
 							</div>
 							<form method="POST" action="/archive" class="shrink-0">
 								<input type="hidden" name="url" value={ video.Src }/>
@@ -579,36 +742,66 @@ templ CatalogCandidates(videos []*db.ListCatalogCandidatesRow) {
 						</div>
 					}
 				</div>
+			} else {
+				<p class="text-sm text-muted" role="status">No matching videos in the catalog.</p>
 			}
 		</section>
 	}
 }
 
 templ VideosGrid(videos []*db.ListVideosPaginatedRow) {
+	@VideoSearchGrid(videos, search.Result{})
+}
+
+templ VideoSearchGrid(videos []*db.ListVideosPaginatedRow, query search.Result) {
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	<div id="videos-grid">
+	<div id="videos-grid" data-attr:aria-busy="$searching ? 'true' : 'false'">
 		if len(videos) > 0 {
 			@ResponsiveGrid("videos") {
 				for _, video := range videos {
-					@VideoCard(video)
+					@videoSearchCard(video, true, query)
 				}
 			}
 		} else {
-			if liveProduct {
-				<div class="empty-state">
-					<i class="fa-sharp fa-solid fa-video empty-state-icon" aria-hidden="true"></i>
-					<h3 class="empty-state-title">No recordings found</h3>
-					<p class="empty-state-description">Try adjusting your search or filters. New live recordings appear here after processing finishes.</p>
-					<a href="/live" class="btn btn-primary btn-sm">Go to Studio</a>
-				</div>
-			} else {
-				@EmptyState("video", "No videos match your filters", "Try adjusting your search or filters.")
-			}
+			<div class="empty-state" data-show="Boolean($_submittedVideoSearch)" style="display:none">
+				<h3 class="empty-state-title" data-text="$videoSearchHint ? 'Check your search' : 'No matches for “' + $_submittedVideoSearch + '”'"></h3>
+				<p class="empty-state-description" role="status" data-text="$videoSearchHint || ($videoFiltersActive ? 'Try clearing filters or searching another source.' : 'Try fewer words or search another source.')"></p>
+				<button type="button" class="ghost-btn-sm" data-on:click="document.querySelector('.library-clear')?.click()">Clear search</button>
+				if !liveProduct {
+					<button type="button" class="ghost-btn-sm" data-show="$scope === 'mine' && !$videoSearchHint" data-on:click="$scope = 'all'; $scopeChosen = true; $page = 1; $selectedVideoIds = []; window.refreshVideoIndex()">Search shared library</button>
+				}
+			</div>
+			<div data-show="!$_submittedVideoSearch">
+				if liveProduct {
+					<div class="empty-state">
+						<i class="fa-sharp fa-solid fa-video empty-state-icon" aria-hidden="true"></i>
+						<h3 class="empty-state-title">No recordings found</h3>
+						<p class="empty-state-description">Try adjusting your search or filters. New live recordings appear here after processing finishes.</p>
+						<a href="/live" class="btn btn-primary btn-sm">Open Live</a>
+					</div>
+				} else {
+					@EmptyState("video", "No videos match your filters", "Try adjusting your search or filters.")
+				}
+			</div>
 		}
 	</div>
 }
 
-templ VideoCard(video *db.ListVideosPaginatedRow) {
+templ VideoCard(video *db.ListVideosPaginatedRow, selectable bool) {
+	@videoSearchCard(video, selectable, search.Result{})
+}
+
+templ videoMatchText(text string, query search.Result) {
+	{{ start := 0 }}
+	for _, span := range query.MatchRanges(text) {
+		{ text[start:span[0]] }<mark>{ text[span[0]:span[1]] }</mark>
+		{{ start = span[1] }}
+	}
+	{ text[start:] }
+}
+
+templ videoSearchCard(video *db.ListVideosPaginatedRow, selectable bool, query search.Result) {
+	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 	// Card is a div (not an <a>) so the select checkbox is a real control, not
 	// nested interactive content. Thumb + title link to the detail page.
 	<div
@@ -628,7 +821,7 @@ templ VideoCard(video *db.ListVideosPaginatedRow) {
 				aria-label={ video.Title }
 			>
 				<img
-					class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 group-hover:opacity-0"
+					class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
 					src={ "/api/videos/" + video.ID.String() + "/thumbnail?w=sm" }
 					srcset={ "/api/videos/" + video.ID.String() + "/thumbnail?w=xs 320w, /api/videos/" + video.ID.String() + "/thumbnail?w=sm 640w, /api/videos/" + video.ID.String() + "/thumbnail?w=md 768w, /api/videos/" + video.ID.String() + "/thumbnail?w=lg 1024w, /api/videos/" + video.ID.String() + "/thumbnail?w=xl 1280w, /api/videos/" + video.ID.String() + "/thumbnail?w=2xl 1536w" }
 					sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, (max-width: 1536px) 33vw, 20vw"
@@ -638,7 +831,7 @@ templ VideoCard(video *db.ListVideosPaginatedRow) {
 				/>
 				if video.Media != "metadata" {
 					<video
-						class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 opacity-0 group-hover:opacity-100"
+						class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 opacity-0"
 						data-preview-src={ "/api/videos/" + video.ID.String() + "/preview.mp4" }
 						muted
 						loop
@@ -648,29 +841,14 @@ templ VideoCard(video *db.ListVideosPaginatedRow) {
 				}
 			</a>
 			if video.Media == "metadata" {
-				<div class="absolute top-1 right-1 z-10 px-1.5 py-0.5 bg-black/80 text-xs font-mono uppercase tracking-wider text-white pointer-events-none">
-					meta
+				<div class="absolute top-1 right-1 z-10 px-1.5 py-0.5 bg-black/80 text-xs font-sans uppercase tracking-wider text-white pointer-events-none">
+					Metadata only
 				</div>
 			}
-			if video.DurationSeconds != nil {
-				<div class="absolute bottom-1 right-1 z-10 px-1.5 py-0.5 bg-black/80 text-xs font-mono text-white pointer-events-none">
-					{ format.DurationPtr(video.DurationSeconds) }
-				</div>
+			@videoDurationBadge(video.DurationSeconds)
+			if selectable {
+				@components.CardSelection(videoSelection, video.ID.String(), video.Title)
 			}
-			// Checkbox: hover-only when idle; always visible once anything is selected.
-			// data-style:opacity overrides CSS so selected/active states actually show
-			// (Tailwind opacity-0 vs opacity-100 class fights are unreliable).
-			<button
-				type="button"
-				class="absolute top-1 left-1 z-20 w-5 h-5 flex items-center justify-center border-2 border-white/40 bg-black/70 text-transparent opacity-0 group-hover:opacity-100 transition-opacity"
-				data-class={ fmt.Sprintf("{'ring-2': $selectedVideoIds.includes('%s'), 'ring-white': $selectedVideoIds.includes('%s'), 'border-white': $selectedVideoIds.includes('%s'), 'text-white': $selectedVideoIds.includes('%s')}", video.ID.String(), video.ID.String(), video.ID.String(), video.ID.String()) }
-				data-style:opacity={ fmt.Sprintf("($selectedVideoIds.includes('%s') || $selectedVideoIds.length > 0) ? '1' : null", video.ID.String()) }
-				data-on:click__prevent__stop={ fmt.Sprintf("$selectedVideoIds = window.toggleVideoSelection($selectedVideoIds, '%s')", video.ID.String()) }
-				title="Select video"
-				aria-label="Select video"
-			>
-				<i class="fa-sharp fa-solid fa-check text-xs" aria-hidden="true"></i>
-			</button>
 		</div>
 		<div class="video-card-body">
 			<a href={ videoWatchHref(video) } class="block">
@@ -678,80 +856,75 @@ templ VideoCard(video *db.ListVideosPaginatedRow) {
 					class="video-card-title"
 					title={ video.Title }
 				>
-					{ video.Title }
+					if video.SearchMatchTitle {
+						@videoMatchText(video.Title, query)
+					} else {
+						{ video.Title }
+					}
 				</h3>
 			</a>
+			if !liveProduct {
+				<button type="button" class="library-save" title={ personalVideoActionLabel(video.SavedToMine) } aria-label={ personalVideoActionLabel(video.SavedToMine) } data-on:click={ personalVideoAction(video) }>
+					if video.SavedToMine {
+						@components.Icon("check", "mr-1")
+						<span>Saved</span>
+					} else {
+						@components.Icon("plus", "mr-1")
+						<span>Save</span>
+					}
+				</button>
+			}
 			if video.Uploader != "" {
-				<p class="text-xs font-mono text-white/60 mb-2 truncate" title={ video.Uploader }>
+				<p class="video-library-meta text-xs font-sans mb-2 truncate" title={ video.Uploader }>
 					{ video.Uploader }
 				</p>
 			}
-			if video.SearchMatchTitle || video.SearchMatchUploader || video.SearchMatchDescription || video.SearchMatchTags || video.SearchMatchComment || video.SearchMatchTranscript || video.SearchMatchContextWindow {
-				<div class="mb-2 border-l-2 border-white/30 pl-2" data-search-match-details>
-					<div class="flex flex-wrap items-center gap-1 mb-1">
-						<span class="text-xs font-mono uppercase tracking-wider text-white/40">Found in</span>
-						if video.SearchMatchTitle {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="title">Title</span>
+			{{ matchSources := videoMatchSources(video) }}
+			if len(matchSources) > 0 {
+				<div class="mb-2 border-l border-white/30 pl-2 text-xs font-sans" data-search-match-details>
+					<p class="text-muted mb-1">
+						<span class="sr-only">Matched in </span>
+						for i, source := range matchSources {
+							if i > 0 {
+								{ " · " }
+							}
+							<span data-search-match-source={ source }>{ searchMatchSourceLabel(source) }</span>
 						}
-						if video.SearchMatchUploader {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="uploader">Uploader</span>
-						}
-						if video.SearchMatchDescription {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="description">Description</span>
-						}
-						if video.SearchMatchTags {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="tags">Tags</span>
-						}
-						if video.SearchMatchComment {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="comment">Comment</span>
-						}
-						if video.SearchMatchTranscript {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="transcript">Transcript</span>
-						}
-						if video.SearchMatchContextWindow {
-							<span class="px-1 py-0.5 border border-white/20 bg-white/10 text-xs font-mono text-white/80" data-search-match-source="context_window">Context Window</span>
-						}
-					</div>
-					if video.SearchMatchSnippet != "" {
-						<a href={ videoWatchHref(video) } class="block" data-search-match-snippet-link>
-							<p class="text-xs font-mono text-white/60 line-clamp-3" data-search-match-snippet>
-								<span class="text-white/80">{ searchMatchSourceLabel(video.SearchMatchSnippetSource) }:</span>
-								{ " " + video.SearchMatchSnippet }
-							</p>
+					</p>
+					if video.SearchMatchSnippetSource=="transcript" {
+						@videoTranscriptExcerpt(video, query)
+					} else if video.SearchMatchSnippet != "" && video.SearchMatchSnippetSource != "title" {
+						<a href={ videoMatchHref(video) } class="line-clamp-2 hover:underline focus-visible:underline" data-search-match-snippet-link data-search-match-snippet>
+							@videoMatchText(video.SearchMatchSnippet, query)
 						</a>
 					}
 				</div>
 			}
-			<div class="border-t border-white/10 pt-2 mt-2">
-				<div class="meta-row">
-					<span>
-						@components.Icon("calendar", "mr-1")
-						{ video.CreatedAt.Time.Format("Jan 2") }
-					</span>
-					<span>
-						@components.Icon("user", "mr-1")
-						{ video.ArchivedByUsername }
-					</span>
-				</div>
-				if format.ToInt64(video.ClipCount) > 0 || format.ToInt64(video.MarkerCount) > 0 {
-					<div class="meta-row mt-1">
-						if format.ToInt64(video.ClipCount) > 0 {
-							<span>
-								@components.Icon("scissors", "mr-1")
-								{ strconv.FormatInt(format.ToInt64(video.ClipCount), 10) }
-							</span>
-						}
-						if format.ToInt64(video.MarkerCount) > 0 {
-							<span>
-								@components.Icon("bookmark", "mr-1")
-								{ strconv.FormatInt(format.ToInt64(video.MarkerCount), 10) }
-							</span>
-						}
-					</div>
-				}
-			</div>
+			@videoCardFacts("", cardPublished(video.UploadDate.Valid, video.UploadDate.Time), cardViews(video.ViewCount), format.ToInt64(video.ClipCount), format.ToInt64(video.MarkerCount))
 		</div>
 	</div>
+}
+
+// Keep a stable target for each excerpt so the second SSE patch leaves
+// thumbnails, focus and selections alone.
+templ videoTranscriptExcerpt(video *db.ListVideosPaginatedRow, query search.Result) {
+	<div id={ "library-excerpt-" + video.ID.String() } class="library-excerpt">
+		if video.SearchMatchSnippet!="" {
+			<a href={ videoMatchHref(video) } class="line-clamp-2 hover:underline focus-visible:underline" data-search-match-snippet-link data-search-match-snippet>
+				@videoMatchText(video.SearchMatchSnippet, query)
+			</a>
+		} else {
+			<div class="skeleton-text" aria-hidden="true"></div>
+		}
+	</div>
+}
+
+templ VideoTranscriptExcerpts(videos []*db.ListVideosPaginatedRow, query search.Result) {
+	for _,video:=range videos {
+		if video.SearchMatchSnippetSource=="transcript" {
+			@videoTranscriptExcerpt(video, query)
+		}
+	}
 }
 
 templ VideoCardSkeleton() {
@@ -778,4 +951,18 @@ templ VideoCardSkeletonID(id string) {
 			</div>
 		</div>
 	</div>
+}
+
+func personalVideoActionLabel(saved bool) string {
+	if saved {
+		return "Remove from Mine"
+	}
+	return "Save to Mine"
+}
+
+func personalVideoAction(video *db.ListVideosPaginatedRow) string {
+	if video.SavedToMine {
+		return fmt.Sprintf("(async () => { await @delete('/api/videos/%s/save'); window.refreshVideoIndex?.() })()", video.ID.String())
+	}
+	return fmt.Sprintf("(async () => { await @post('/api/videos/%s/save'); window.refreshVideoIndex?.() })()", video.ID.String())
 }

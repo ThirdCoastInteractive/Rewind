@@ -3,11 +3,14 @@ package stitch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
@@ -91,8 +94,8 @@ func hydrateLegacySegments(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, ra
 		clipQuery := `SELECT c.video_id,c.start_ts,c.end_ts,c.duration,c.crops,c.shot_list,c.filter_stack,v.tenant_id FROM clips c JOIN videos v ON v.id=c.video_id WHERE c.id=$1`
 		clipArgs := []any{id}
 		if !enforceTenant {
-			clipQuery += ` AND c.created_by=$2`
-			clipArgs = append(clipArgs, owner)
+			clipQuery += ` AND v.tenant_id=$2`
+			clipArgs = append(clipArgs, db.OSSTenant())
 		}
 		if err = tx.QueryRow(ctx, clipQuery, clipArgs...).Scan(&vid, &start, &end, &dur, &crops, &shotList, &filters, &videoTenant); err != nil {
 			return nil, err
@@ -106,7 +109,7 @@ func hydrateLegacySegments(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, ra
 		if _, ok := row["end_ts"]; !ok {
 			row["end_ts"] = end
 		}
-		meta, _ := json.Marshal(frozenClip{ClipID: cid, VideoID: vid.String(), StartUS: int64(start * 1e6), DurationUS: int64(dur * 1e6), EndUS: end, Crops: crops, ShotList: shotList, FilterStack: filters})
+		meta, _ := json.Marshal(frozenClip{ClipID: cid, VideoID: vid.String(), StartUS: SourceTimeUS(start), DurationUS: SourceTimeUS(dur), EndUS: end, Crops: crops, ShotList: shotList, FilterStack: filters})
 		row["legacy_metadata"] = json.RawMessage(meta)
 		if _, ok := row["start"]; !ok {
 			row["start"] = start
@@ -137,10 +140,28 @@ func validateNestedRenderJob(ctx context.Context, tx pgx.Tx, owner, jobID pgtype
 	defer delete(seen, jobID.String())
 	var creator string
 	var snapshot, legacy []byte
-	if err := tx.QueryRow(ctx, `SELECT created_by::text,document_snapshot,segments FROM stitch_jobs WHERE id=$1`, jobID).Scan(&creator, &snapshot, &legacy); err != nil {
+	if err := func() error {
+		v, err := sqlcQueries(tx).StoreSourcesValidateNestedRenderJobArgs(ctx, jobID)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&creator, v.CreatedBy); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&snapshot, v.DocumentSnapshot); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&legacy, v.Segments); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
 		return fmt.Errorf("export %s is unavailable", jobID)
 	}
-	if creator != owner.String() && !sameWorkspaceCreator(ctx, owner, creator) {
+	if plugin.LiveIngest() != nil && creator != owner.String() && !sameWorkspaceCreator(ctx, owner, creator) {
 		return fmt.Errorf("export %s is outside workspace", jobID)
 	}
 	var doc Document
@@ -229,7 +250,7 @@ func nestedVideoInWorkspace(ctx context.Context, tx pgx.Tx, owner, videoID pgtyp
 	if enforce {
 		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM videos WHERE id=$1 AND tenant_id=$2)`, videoID, tenant).Scan(&ok)
 	} else {
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM videos WHERE id=$1)`, videoID).Scan(&ok)
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM videos WHERE id=$1 AND tenant_id=$2)`, videoID, db.OSSTenant()).Scan(&ok)
 	}
 	return err == nil && ok
 }
@@ -243,17 +264,62 @@ func nestedClipInWorkspace(ctx context.Context, tx pgx.Tx, owner, clipID pgtype.
 	if enforce {
 		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clips c JOIN videos v ON v.id=c.video_id WHERE c.id=$1 AND v.tenant_id=$2)`, clipID, tenant).Scan(&ok)
 	} else {
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clips WHERE id=$1 AND created_by=$2)`, clipID, owner).Scan(&ok)
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clips c JOIN videos v ON v.id=c.video_id WHERE c.id=$1 AND v.tenant_id=$2)`, clipID, db.OSSTenant()).Scan(&ok)
 	}
 	return err == nil && ok
 }
 
 // validateSources checks references and freezes mutable clip metadata in segments.
 func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Document) (Document, error) {
+	return validateSourcesWithExistingExports(ctx, tx, owner, d, documentExportIDs(d))
+}
+
+func documentExportIDs(d Document) map[string]bool {
+	ids := make(map[string]bool)
+	for _, segment := range d.Segments {
+		if segment.ExportJobID != "" {
+			if id, err := parseUUID(segment.ExportJobID); err == nil {
+				ids[id.String()] = true
+			}
+		}
+	}
+	return ids
+}
+
+// validateSourcesWithExistingExports rejects adding a reference to a retired
+// export while preserving references already present in the project's prior
+// document. The export-row lock is shared with supersession cleanup so a
+// successful project commit becomes visible before cleanup decides to unlink.
+func validateSourcesWithExistingExports(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Document, existing map[string]bool) (Document, error) {
 	tenant, enforceTenant, err := workspaceTenant(ctx, owner)
 	if err != nil {
 		return d, err
 	}
+	// Acquire export locks in stable UUID order. Editors may reference several
+	// exports and concurrent edits can otherwise take the same locks in reverse
+	// segment order while cleanup is waiting on one of them.
+	lockIDs := make(map[string]pgtype.UUID)
+	for _, segment := range d.Segments {
+		if segment.ExportJobID == "" {
+			continue
+		}
+		id, parseErr := parseUUID(segment.ExportJobID)
+		if parseErr != nil {
+			continue
+		}
+		lockIDs[id.String()] = id
+	}
+	ordered := make([]string, 0, len(lockIDs))
+	for id := range lockIDs {
+		ordered = append(ordered, id)
+	}
+	sort.Strings(ordered)
+	for _, id := range ordered {
+		if _, lockErr := sqlcQueries(tx).StoreSourcesValidateSourcesWithExistingExportsArgs(ctx, lockIDs[id]); lockErr != nil {
+			return d, lockErr
+		}
+	}
+	videoDurations := make(map[pgtype.UUID]*int32)
 	for i := range d.Segments {
 		s := &d.Segments[i]
 		if s.ClipID != "" {
@@ -272,8 +338,8 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 			clipQuery := `SELECT c.video_id,c.start_ts,c.end_ts,c.duration,c.crops,c.shot_list,c.filter_stack,v.tenant_id FROM clips c JOIN videos v ON v.id=c.video_id WHERE c.id=$1`
 			clipArgs := []any{cid}
 			if !enforceTenant {
-				clipQuery += ` AND c.created_by=$2`
-				clipArgs = append(clipArgs, owner)
+				clipQuery += ` AND v.tenant_id=$2`
+				clipArgs = append(clipArgs, db.OSSTenant())
 			}
 			err = tx.QueryRow(ctx, clipQuery, clipArgs...).Scan(&vid, &start, &end, &duration, &crops, &shotList, &filters, &videoTenant)
 			if err != nil {
@@ -286,10 +352,10 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 				return d, fmt.Errorf("clip %s source is outside workspace", s.ClipID)
 			}
 			if !frozenExisting && s.DurationUS <= 0 {
-				s.DurationUS = int64(duration * 1e6)
+				s.DurationUS = SourceTimeUS(duration)
 			}
 			if !frozenExisting && s.SourceInUS == 0 {
-				s.SourceInUS = int64(start * 1e6)
+				s.SourceInUS = SourceTimeUS(start)
 			}
 			if !frozenExisting && s.VideoID != "" && s.VideoID != vid.String() {
 				return d, fmt.Errorf("clip %s video reference mismatch", s.ClipID)
@@ -297,10 +363,13 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 			if !frozenExisting && (s.DurationUS <= 0 || float64(s.SourceInUS)/1e6 < start-0.000001 || float64(s.SourceInUS+s.DurationUS)/1e6 > end+0.000001) {
 				return d, fmt.Errorf("clip %s exceeds source bounds", s.ClipID)
 			}
+			if !frozenExisting && s.AudioSplit && (float64(s.AudioInUS)/1e6 < start-0.000001 || float64(s.AudioOutUS)/1e6 > end+0.000001) {
+				return d, fmt.Errorf("clip %s exceeds source bounds", s.ClipID)
+			}
 			if !frozenExisting {
 				s.VideoID = vid.String()
 				if s.ClipStartUS == 0 {
-					s.ClipStartUS = int64(start * 1e6)
+					s.ClipStartUS = SourceTimeUS(start)
 				}
 				if len(s.Crops) == 0 && nonEmptyJSONArray(crops) {
 					_ = json.Unmarshal(crops, &s.Crops)
@@ -308,7 +377,7 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 				if len(s.Shots) == 0 && nonEmptyJSONArray(shotList) {
 					_ = json.Unmarshal(shotList, &s.Shots)
 				}
-				metadata, _ := json.Marshal(frozenClip{ClipID: s.ClipID, VideoID: s.VideoID, StartUS: int64(start * 1e6), DurationUS: int64(duration * 1e6), EndUS: end, Crops: crops, ShotList: shotList, FilterStack: filters})
+				metadata, _ := json.Marshal(frozenClip{ClipID: s.ClipID, VideoID: s.VideoID, StartUS: SourceTimeUS(start), DurationUS: SourceTimeUS(duration), EndUS: end, Crops: crops, ShotList: shotList, FilterStack: filters})
 				raw := legacyRaw
 				if raw == nil {
 					raw = map[string]json.RawMessage{}
@@ -323,8 +392,11 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 				if s.VideoID != "" && s.VideoID != meta.VideoID {
 					return d, fmt.Errorf("clip %s video reference mismatch", s.ClipID)
 				}
-				lo, hi := meta.StartUS, int64(meta.EndUS*1e6)
+				lo, hi := meta.StartUS, SourceTimeUS(meta.EndUS)
 				if s.SourceInUS < lo || s.DurationUS <= 0 || s.SourceInUS+s.DurationUS > hi {
+					return d, fmt.Errorf("clip %s exceeds frozen source bounds", s.ClipID)
+				}
+				if s.AudioSplit && (s.AudioInUS < lo || s.AudioOutUS > hi) {
 					return d, fmt.Errorf("clip %s exceeds frozen source bounds", s.ClipID)
 				}
 				if s.ClipStartUS == 0 {
@@ -343,16 +415,21 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 			if err != nil {
 				return d, fmt.Errorf("invalid video id: %w", err)
 			}
-			var exists bool
-			var videoDuration *int
-			if err = tx.QueryRow(ctx, `SELECT duration_seconds FROM videos WHERE id=$1 AND ($2::boolean = false OR tenant_id=$3)`, vid, enforceTenant, tenant).Scan(&videoDuration); err != nil && err != pgx.ErrNoRows {
-				return d, err
-			}
-			exists = videoDuration != nil || err == nil
-			if !exists {
-				return d, fmt.Errorf("video %s is unavailable", s.VideoID)
+			videoDuration, checked := videoDurations[vid]
+			if !checked {
+				videoDuration, err = sqlcQueries(tx).StoreSourcesValidateSourcesWithExistingExports2Args(ctx, vid, sourceTenant(tenant, enforceTenant))
+				if errors.Is(err, pgx.ErrNoRows) {
+					return d, fmt.Errorf("video %s is unavailable", s.VideoID)
+				}
+				if err != nil {
+					return d, err
+				}
+				videoDurations[vid] = videoDuration
 			}
 			if videoDuration != nil && (s.SourceInUS < 0 || s.SourceInUS+s.DurationUS > int64(*videoDuration)*1_000_000) {
+				return d, fmt.Errorf("video %s exceeds source bounds", s.VideoID)
+			}
+			if videoDuration != nil && s.AudioSplit && (s.AudioInUS < 0 || s.AudioOutUS > int64(*videoDuration)*1_000_000) {
 				return d, fmt.Errorf("video %s exceeds source bounds", s.VideoID)
 			}
 		}
@@ -361,13 +438,37 @@ func validateSources(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Docume
 			if err != nil {
 				return d, fmt.Errorf("invalid export id: %w", err)
 			}
-			var exists bool
+			var exists, superseded, fileDeleted bool
 			var creator string
-			if err = tx.QueryRow(ctx, `SELECT created_by::text FROM stitch_jobs WHERE id=$1`, jid).Scan(&creator); err != nil && err != pgx.ErrNoRows {
+			if err = func() error {
+				v, err := sqlcQueries(tx).StoreSourcesValidateSourcesWithExistingExports3Args(ctx, jid)
+				if err != nil {
+					return err
+				}
+				if v == nil {
+					return err
+				}
+				if err = sqlcAssign(&creator, v.CreatedBy); err != nil {
+					return err
+				}
+				if err = sqlcAssign(&superseded, v.Column2); err != nil {
+					return err
+				}
+				if err = sqlcAssign(&fileDeleted, v.Column3); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil && err != pgx.ErrNoRows {
 				return d, err
 			}
 			if err == nil {
-				exists = creator == owner.String() || sameWorkspaceCreator(ctx, owner, creator)
+				if superseded && fileDeleted {
+					return d, fmt.Errorf("export %s was superseded and its file was retired", jid.String())
+				}
+				if superseded && !existing[jid.String()] {
+					return d, fmt.Errorf("export %s was superseded and cannot be newly selected", jid.String())
+				}
+				exists = !fileDeleted && (!superseded || existing[jid.String()]) && (plugin.LiveIngest() == nil || creator == owner.String() || sameWorkspaceCreator(ctx, owner, creator))
 				if exists {
 					if nestedErr := validateNestedRenderJob(ctx, tx, owner, jid, map[string]bool{}, 0); nestedErr != nil {
 						return d, nestedErr
@@ -391,4 +492,11 @@ func nonEmptyJSONArray(raw []byte) bool {
 		return false
 	}
 	return true
+}
+
+func sourceTenant(tenant pgtype.UUID, enforce bool) pgtype.UUID {
+	if enforce {
+		return tenant
+	}
+	return db.OSSTenant()
 }

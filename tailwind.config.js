@@ -31,13 +31,14 @@ module.exports = {
         surface: 'rgb(var(--rw-surface-rgb) / <alpha-value>)',
         ink: 'rgb(var(--rw-ink-rgb) / <alpha-value>)',
         muted: 'rgb(var(--rw-muted-rgb) / <alpha-value>)',
+        line: 'rgb(var(--rw-line-rgb) / <alpha-value>)',
         primary: 'rgb(var(--rw-accent-rgb) / <alpha-value>)',
         secondary: 'rgb(var(--rw-accent-rgb) / <alpha-value>)',
       },
       fontFamily: {
-        'mono': ['Tomorrow', 'Courier New', 'monospace'],
-        'sans': ['Tomorrow', 'system-ui', 'sans-serif'],
-        'display': ['Orbitron', 'Tomorrow', 'system-ui', 'sans-serif'],
+        'mono': ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+        'sans': ['system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        'display': ['system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
         'emoji': ['Blobmoji', 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol'],
       },
       screens: {
@@ -49,7 +50,7 @@ module.exports = {
       },
       borderRadius: {
         'none': '0',
-        DEFAULT: '0', sm: '0', md: '0', lg: '0', xl: '0', '2xl': '0', '3xl': '0',
+        DEFAULT: '.375rem', sm: '.25rem', md: '.375rem', lg: '.5rem', xl: '.75rem', '2xl': '1rem', '3xl': '1.5rem',
       },
     }
   },

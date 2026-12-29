@@ -23,9 +23,42 @@ SERVICE_DOCKERFILES=(
   docker/postgres-vector.Dockerfile
 )
 
-# Paths that belong on the private repo only. Root-only; vendor copies are OK.
-PRIVATE_PATHS=(AGENTS.md CLAUDE.md .grok .claude .codex .agents)
-PRIVATE_PATH_GREP='^(AGENTS\.md$|CLAUDE\.md$|\.(grok|claude|codex|agents)(/|$))'
+# Paths that belong in the private repo only. Vendor copies are OK.
+# Local demos and template captures are scratch output. Stripping preserves working files.
+PRIVATE_PATHS=(
+  AGENTS.md CLAUDE.md .grok .claude .codex scratch/stitch-demo cmd/web/templates/.tmp
+  docker-compose.override.yml docs/engineering/censor-timing-handoff.md
+  # Only the Windows and Linux launchers ship.
+  'Start Rewind.command'
+  # The legacy publisher assumes the private checkout's two remotes.
+  scripts/release.sh
+  # One-off repair tools contain a specific recording's identity and file hashes.
+  cmd/repair-publish scripts/repair-kick-video.py scripts/assemble-kick-repair.py
+  scripts/finalize-kick-repair-manifest.py scripts/test-assemble-kick-repair.py
+  scripts/test_finalize_kick_repair_manifest.py
+)
+
+is_public_agent_path() {
+  # Keep product skills and their explicitly reviewed public references. Do not
+  # expose arbitrary sibling notes or a future references directory wholesale.
+  case "$1" in
+    .agents/skills/rewind-clip/references/mcp-tools.md|\
+    .agents/skills/rewind-clip/references/audio-review.md|\
+    .agents/skills/rewind-clip/references/titles-and-covers.md|\
+    .agents/skills/rewind-longform/references/episode-coverage.md) return 0 ;;
+  esac
+  [[ "$1" =~ ^\.agents/skills/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]/SKILL\.md$ ]]
+}
+
+disallowed_agent_paths() {
+  local paths="$1" p
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    if ! is_public_agent_path "$p"; then
+      printf '%s\n' "$p"
+    fi
+  done <<< "$paths"
+}
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -59,12 +92,14 @@ check_dockerfiles_commit() {
 
 check_private_files() {
   local ref="$1"
-  local hits paths
-  paths="$(git ls-tree -r --name-only "$ref")" || fail "cannot read tree: $ref"
-  hits="$(printf '%s\n' "$paths" | grep -E "$PRIVATE_PATH_GREP" || true)"
-  if [[ -n "$hits" ]]; then
-    echo "$hits" >&2
-    fail "$ref contains private agent/docs paths. Strip them before pushing public/main."
+  local hits agent_paths agent_hits
+  hits="$(git ls-tree -r --name-only "$ref" -- "${PRIVATE_PATHS[@]}")" || fail "cannot read tree: $ref"
+  agent_paths="$(git ls-tree -r --name-only "$ref" -- .agents)" || fail "cannot read skills: $ref"
+  agent_hits="$(disallowed_agent_paths "$agent_paths")"
+  if [[ -n "$hits" || -n "$agent_hits" ]]; then
+    [[ -n "$hits" ]] && printf '%s\n' "$hits" >&2
+    [[ -n "$agent_hits" ]] && printf '%s\n' "$agent_hits" >&2
+    fail "$ref contains private paths. Strip them before pushing public/main."
   fi
 }
 
@@ -82,8 +117,15 @@ check_identity() {
 }
 
 strip_index() {
+  local p
   git rm -r --cached -f --ignore-unmatch -- "${PRIVATE_PATHS[@]}" >/dev/null || \
     fail "cannot strip private paths from index"
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    if ! is_public_agent_path "$p"; then
+      git rm --cached -f -- "$p" >/dev/null || fail "cannot strip $p"
+    fi
+  done < <(git ls-files -- '.agents')
 }
 
 usage() {

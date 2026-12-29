@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rewind</title>
+  <link rel="stylesheet" href="common/presentation.css">
+</head>
+<body class="popup">
+  <main class="wrap">
+    <header>
+      <div class="brand"><svg aria-hidden="true" viewBox="0 0 32 24"><path d="M16 2v20L1 12zM31 2v20L16 12z"/></svg>Rewind</div>
+      <button type="button" id="settingsBtn" class="quiet" aria-label="Extension settings">
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 6h5m4 0h7M2 14h8m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
+        Settings
+      </button>
+    </header>
+    <section aria-label="Current tab" class="capture">
+      <div class="eyebrow"><span id="liveBadge" hidden>Live</span><span id="site"></span></div>
+      <h1 id="pageStatus" class="tab-title">Checking this tab…</h1>
+      <p id="guide" class="muted" hidden></p>
+      <div id="liveOpts" hidden>
+        <label class="toggle"><input id="liveFromStart" type="checkbox">Archive from the beginning</label>
+        <p id="kickHint" class="muted" hidden>Kick may only allow recording from now.</p>
+        <label class="kv">Wait for stream (minutes)<input id="waitMinutes" class="num" type="number" min="0" step="1" value="0" required></label>
+      </div>
+      <details id="cookieOptions" hidden>
+        <summary>Site cookies <span id="cookieState">Off</span></summary>
+        <label class="toggle"><input id="sendCookies" type="checkbox">Send cookies for this site</label>
+        <p class="muted">Cookies can give your server access to your account on this site. Only share them with a server you trust.</p>
+        <div class="kv muted">Saved on server <span id="cookieCount">—</span></div>
+      </details>
+      <div id="error" class="err" role="alert" hidden></div>
+      <p id="cookieLine" class="phase" role="status" hidden></p>
+      <div id="result" class="result" role="status" hidden></div>
+      <div class="actions">
+        <button id="archiveBtn" class="btn primary" disabled>Archive video</button>
+        <button id="loginBtn" class="btn primary" hidden>Connect Rewind</button>
+        <button id="retryBtn" class="btn primary" hidden>Try again</button>
+        <a id="progressLink" class="btn primary" target="_blank" rel="noopener" hidden>View downloads</a>
+      </div>
+      <p id="markStatus" role="status" class="muted" hidden></p>
+    </section>
+    <footer id="connection" hidden>
+      <div class="kv"><strong id="server"></strong><span id="phase" class="phase" role="status" hidden></span></div>
+      <div class="kv muted"><span id="auth"></span><span id="jobs"></span></div>
+      <nav class="instance-links" aria-label="Open Rewind" hidden>
+        <a data-instance-path="/videos" aria-disabled="true">Library</a>
+        <a data-instance-path="/jobs" aria-disabled="true">Downloads</a>
+        <a data-instance-path="/settings" aria-disabled="true">Rewind settings</a>
+      </nav>
+    </footer>
+  </main>
+  <script src="adapter.js"></script>
+  <script src="common/rewind_common.js"></script>
+  <script src="common/popup_impl.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

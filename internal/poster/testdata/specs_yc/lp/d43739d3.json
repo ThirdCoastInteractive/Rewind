@@ -1,0 +1,173 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/d43739d3/thumb_916.jpg",
+ "video": "dspbegv4-yt",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#1E90FF",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#1E90FF"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#06111C"
+  },
+  {
+   "type": "frame",
+   "t": 1.0,
+   "crop": [
+    0.0,
+    924.4,
+    1920.0,
+    2488.9
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 2.0,
+   "crop": [
+    0.0,
+    1197.5,
+    1920.0,
+    2311.1
+   ],
+   "box": [
+    40,
+    1300,
+    1000,
+    580
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#1E90FF",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "HOW TO",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    540,
+    870
+   ],
+   "size": 209,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "PAY HIM?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    540,
+    1095
+   ],
+   "size": 190,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#1E90FF"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#1E90FF"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#1E90FF"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#1E90FF"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#1E90FF"
+  }
+ ]
+}

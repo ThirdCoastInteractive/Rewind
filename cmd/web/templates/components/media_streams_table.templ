@@ -17,7 +17,7 @@ templ VideoStreamSummary(rows []videoinfo.InfoPair, hdrRows []videoinfo.InfoPair
 			<span class="px-1.5 py-0.5 text-xs font-bold uppercase font-mono bg-blue-500/20 text-blue-400">VIDEO</span>
 			<span class="text-white/40 text-xs font-mono uppercase tracking-wider">Primary Video Track</span>
 		</div>
-		<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-6 gap-y-1 px-3 py-3 text-xs font-mono">
+		<div class="stream-summary-grid gap-x-6 gap-y-1 px-3 py-3 text-xs font-mono">
 			for _, row := range rows {
 				<div class="flex items-baseline gap-2">
 					<span class="text-white/40 uppercase tracking-wider shrink-0">{ row.Label }</span>

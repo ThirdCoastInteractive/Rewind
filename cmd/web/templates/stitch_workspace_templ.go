@@ -8,9 +8,20 @@ package templates
 import "github.com/a-h/templ"
 import templruntime "github.com/a-h/templ/runtime"
 
-import "strconv"
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+	"thirdcoast.systems/rewind/pkg/audiobeds"
+)
 
-func StitchWorkspacePage(projectID, username string, readOnly bool) templ.Component {
+// StitchWorkspacePreviewPending labels the preview while the event stream prepares it.
+const StitchWorkspacePreviewPending = "Preparing preview…"
+
+func StitchWorkspacePage(projectID, username string, readOnly bool, revision int64, width, height int, initialStyle stitch.CaptionStyle, initialCaptionID string, fonts []string, presets []StitchCaptionPresetOption, timeline stitch.Timeline, previewError, censorConfig string, snapshot stitch.Snapshot, history []stitch.Event, parentID, parentTitle, youtubeID string, uploads []YouTubeUploadView, operationKey string) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -43,7 +54,7 @@ func StitchWorkspacePage(projectID, username string, readOnly bool) templ.Compon
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = StitchWorkspace(projectID, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = StitchWorkspace(projectID, readOnly, revision, width, height, initialStyle, initialCaptionID, fonts, presets, timeline, previewError, censorConfig, snapshot, history, parentID, parentTitle, youtubeID, uploads, operationKey).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -58,8 +69,8 @@ func StitchWorkspacePage(projectID, username string, readOnly bool) templ.Compon
 }
 
 // StitchWorkspace renders the real-time Stitch non-linear editing workspace.
-// The document and revision are loaded by stitch-workspace.js from the project API.
-func StitchWorkspace(projectID string, readOnly bool) templ.Component {
+// The document and revision are rendered by the server and patched over SSE.
+func StitchWorkspace(projectID string, readOnly bool, revision int64, width, height int, initialStyle stitch.CaptionStyle, initialCaptionID string, fonts []string, presets []StitchCaptionPresetOption, timeline stitch.Timeline, previewError, censorConfig string, snapshot stitch.Snapshot, history []stitch.Event, parentID, parentTitle, youtubeID string, uploads []YouTubeUploadView, operationKey string) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
 		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
@@ -87,7 +98,7 @@ func StitchWorkspace(projectID string, readOnly bool) templ.Component {
 		var templ_7745c5c3_Var4 templ.SafeURL
 		templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.JoinURLErrs(versionedAsset(ctx, "/static/dist/stitch-workspace.css"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 14, Col: 87}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 25, Col: 87}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var4))
 		if templ_7745c5c3_Err != nil {
@@ -100,7 +111,7 @@ func StitchWorkspace(projectID string, readOnly bool) templ.Component {
 		var templ_7745c5c3_Var5 string
 		templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.ResolveAttributeValue(projectID)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 15, Col: 80}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 29, Col: 29}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var5)
 		if templ_7745c5c3_Err != nil {
@@ -113,81 +124,1028 @@ func StitchWorkspace(projectID string, readOnly bool) templ.Component {
 		var templ_7745c5c3_Var6 string
 		templ_7745c5c3_Var6, templ_7745c5c3_Err = templ.ResolveAttributeValue(strconv.FormatBool(readOnly))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 15, Col: 127}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 30, Col: 46}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var6)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\"><header class=\"stitch-topbar\"><a href=\"/stitch\" class=\"stitch-back\" title=\"Back to STITCH\"><i class=\"fa-sharp fa-solid fa-arrow-left\" aria-hidden=\"true\"></i> STITCH</a> <span class=\"stitch-project-id\" data-project-label>PROJECT</span> ")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		if readOnly {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "<span class=\"stitch-readonly-flag\">View only</span>")
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "<div class=\"stitch-doc-state\" role=\"status\" aria-live=\"polite\"><span data-sync-state>Loading…</span><span data-revision></span></div><div class=\"stitch-top-actions\"><button type=\"button\" class=\"stitch-button\" data-action=\"undo\" disabled title=\"Undo\"><i class=\"fa-sharp fa-solid fa-rotate-left\" aria-hidden=\"true\"></i></button> <button type=\"button\" class=\"stitch-button\" data-action=\"redo\" disabled title=\"Redo\"><i class=\"fa-sharp fa-solid fa-rotate-right\" aria-hidden=\"true\"></i></button> <button type=\"button\" class=\"stitch-button\" data-action=\"history\">History</button> <button type=\"button\" class=\"stitch-button stitch-button-primary\" data-action=\"export\">Export</button></div></header><div class=\"stitch-shell\"><aside class=\"stitch-sidebar\" aria-label=\"Workspace tools\"><section class=\"stitch-inspector\" data-conflict hidden role=\"alert\"><p data-conflict-message></p><div class=\"stitch-inspector-actions\"><button type=\"button\" data-action=\"reload-latest\">Reload latest</button> <button type=\"button\" data-action=\"apply-draft\">Apply draft</button></div></section><nav class=\"stitch-tabs\" aria-label=\"Editor sections\"><button class=\"stitch-tab is-active\" data-tab=\"edit\">Edit</button><button class=\"stitch-tab\" data-tab=\"captions\">Captions</button><button class=\"stitch-tab\" data-tab=\"layers\">Layers</button><button class=\"stitch-tab\" data-tab=\"assist\">Assist</button><button class=\"stitch-tab\" data-tab=\"youtube\">YouTube</button></nav><section class=\"stitch-inspector\" data-panel=\"edit\"><div class=\"stitch-section-heading\">Inspector <span data-selection-count>0 selected</span></div><div data-inspector-content><p class=\"stitch-muted\">Select a segment, caption, or layer to inspect it.</p></div></section><details class=\"stitch-list-panel\" open><summary class=\"stitch-section-heading\">Sources</summary><input class=\"stitch-source-search\" data-source-search placeholder=\"Search sources\"><div class=\"stitch-list\" data-source-list><p class=\"stitch-muted\">Loading sources…</p></div></details> <details class=\"stitch-list-panel\"><summary class=\"stitch-section-heading\">History</summary><div class=\"stitch-list\" data-history-list><p class=\"stitch-muted\">Loading history…</p></div></details> <details class=\"stitch-list-panel\" open><summary class=\"stitch-section-heading\">Export</summary><form class=\"stitch-export-form\" data-export-form><label>Format <select name=\"format\"><option value=\"mp4\">MP4</option> <option value=\"webm\">WebM</option></select></label> <label>Quality <select name=\"quality\"><option value=\"high\">High</option> <option value=\"max\">Max</option></select></label> <label>Captions <select name=\"caption_mode\" data-caption-mode><option value=\"none\">None</option> <option value=\"burn\">Burn in</option> <option value=\"srt\">SRT sidecar</option> <option value=\"vtt\">VTT sidecar</option></select></label> <label>Caption font <select name=\"caption_font\" data-font-select=\"caption\"></select></label> <label>Scope <select name=\"scope\"><option value=\"all\">Entire sequence</option> <option value=\"selection\">Selection</option></select></label> <label>Loudness <input name=\"loudness\" type=\"number\" step=\"1\" value=\"-14\"></label> <button class=\"stitch-button stitch-button-primary\" type=\"submit\">Export</button></form><p class=\"stitch-muted\" data-export-status role=\"status\"></p><div class=\"stitch-list\" data-export-list><p class=\"stitch-muted\">No exports yet</p></div></details><section class=\"stitch-list-panel\" data-list=\"segments\"><div class=\"stitch-section-heading\">Sequence <button class=\"stitch-icon-button\" data-action=\"add-segment\" title=\"Add source\">＋</button></div><div class=\"stitch-list\" data-segment-list><p class=\"stitch-muted\">Loading sequence…</p></div></section><section class=\"stitch-list-panel\" data-panel=\"captions\" hidden><div class=\"stitch-section-heading\">Captions <span><button class=\"stitch-icon-button\" data-action=\"add-caption\" title=\"Add caption\">＋</button> <button class=\"stitch-icon-button\" data-action=\"import-captions\" title=\"Import from transcript\">⇧</button></span></div><form class=\"stitch-export-form stitch-caption-settings\" data-caption-settings><label>Burn-in <select name=\"caption_mode\" data-caption-mode><option value=\"none\">Off (preview only)</option> <option value=\"burn\">Burn in</option> <option value=\"srt\">SRT sidecar</option> <option value=\"vtt\">VTT sidecar</option></select></label> <label>Font <select name=\"caption_font\" data-font-select=\"caption\"></select></label><p class=\"stitch-muted\">Burn-in writes captions into the export. Install more faces in Settings → Fonts.</p></form><div class=\"stitch-list\" data-caption-list></div></section><section class=\"stitch-list-panel\" data-panel=\"layers\" hidden><div class=\"stitch-section-heading\">Layers</div><div class=\"stitch-overlay-tools\"><button type=\"button\" data-overlay-kind=\"text\">Text</button><button type=\"button\" data-overlay-kind=\"image\">Image</button><button type=\"button\" data-overlay-kind=\"callout\">Callout</button><button type=\"button\" data-overlay-kind=\"arrow\">Arrow</button><button type=\"button\" data-overlay-kind=\"rectangle\">Rect</button><button type=\"button\" data-overlay-kind=\"ellipse\">Ellipse</button><button type=\"button\" data-overlay-kind=\"freehand\">Draw</button></div><p class=\"stitch-muted\" data-overlay-hint>Click a tool to add it on the current frame.</p><div class=\"stitch-list\" data-layer-list></div></section><section class=\"stitch-assist-panel\" data-panel=\"assist\" hidden><div class=\"stitch-section-heading\">Assist</div><div id=\"stitch-assist-mount\"><p class=\"stitch-muted\">Assistant tools will appear here.</p></div></section><section class=\"stitch-list-panel stitch-youtube-panel\" data-panel=\"youtube\" hidden><div class=\"stitch-section-heading\">YouTube</div><p class=\"stitch-muted\">Copy these into YouTube Studio. Saving description and tags does not re-export.</p><form class=\"stitch-export-form\" data-youtube-form onsubmit=\"return false;\"><label class=\"stitch-field\">Title <input type=\"text\" data-youtube-title readonly></label><div class=\"stitch-youtube-actions\"><button type=\"button\" class=\"stitch-button\" data-action=\"youtube-copy-title\">Copy</button></div><label class=\"stitch-field\">Description <textarea data-youtube-description rows=\"10\"")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		if readOnly {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, " readonly")
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "></textarea></label><div class=\"stitch-youtube-actions\" data-youtube-description-actions><button type=\"button\" class=\"stitch-button\" data-action=\"youtube-copy-description\">Copy</button> ")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		if !readOnly {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "<button type=\"button\" class=\"stitch-button stitch-button-primary\" data-action=\"youtube-save\">Save</button>")
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</div><label class=\"stitch-field\">Tags <textarea data-youtube-tags rows=\"3\"")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		if readOnly {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, " readonly")
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "></textarea></label><div class=\"stitch-youtube-actions\" data-youtube-tags-actions><button type=\"button\" class=\"stitch-button\" data-action=\"youtube-copy-tags\">Copy</button> ")
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		if !readOnly {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "<button type=\"button\" class=\"stitch-button stitch-button-primary\" data-action=\"youtube-save\">Save</button>")
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "</div><p class=\"stitch-muted\" data-youtube-status role=\"status\"></p></form></section></aside><section class=\"stitch-stage\" aria-label=\"Preview and timeline\"><div class=\"stitch-preview-wrap\"><div class=\"stitch-preview\" data-preview><video data-preview-video playsinline preload=\"metadata\"></video><svg class=\"stitch-overlay\" data-overlay-svg viewBox=\"0 0 1920 1080\" aria-label=\"Overlay canvas\"></svg><div class=\"stitch-live-caption\" data-live-caption aria-live=\"polite\"></div><div class=\"stitch-preview-empty\" data-preview-empty>Choose a segment to preview</div><div class=\"stitch-playhead-readout\" data-timecode>00:00:00:00</div></div></div><div class=\"stitch-transport\"><button type=\"button\" data-transport=\"start\" title=\"Go to start\"><i class=\"fa-sharp fa-solid fa-backward-step\" aria-hidden=\"true\"></i></button> <button type=\"button\" data-transport=\"prev\" title=\"Previous frame\"><i class=\"fa-sharp fa-solid fa-caret-left\" aria-hidden=\"true\"></i></button> <button type=\"button\" class=\"transport-play\" data-transport=\"play\" title=\"Play/Pause\"><i class=\"fa-sharp fa-solid fa-play\" aria-hidden=\"true\"></i></button> <button type=\"button\" data-transport=\"next\" title=\"Next frame\"><i class=\"fa-sharp fa-solid fa-caret-right\" aria-hidden=\"true\"></i></button> <button type=\"button\" data-transport=\"end\" title=\"Go to end\"><i class=\"fa-sharp fa-solid fa-forward-step\" aria-hidden=\"true\"></i></button> <span class=\"transport-spacer\"></span> <label>Snap <input type=\"checkbox\" data-snap checked></label> <span data-transport-time>00:00:00:00 / 00:00:00:00</span></div><div class=\"stitch-timeline\" data-timeline><div class=\"timeline-ruler\" data-ruler></div><div class=\"timeline-tracks\" data-track-list><p class=\"stitch-muted\">Timeline is loading…</p></div><div class=\"timeline-playhead\" data-playhead></div></div><footer class=\"stitch-timeline-footer\"><div class=\"timeline-tools\"><button data-action=\"zoom-out\" title=\"Zoom out\">−</button><input type=\"range\" min=\"0\" max=\"1000\" value=\"565\" data-zoom aria-label=\"Timeline zoom\" title=\"80 px/s\"><button data-action=\"zoom-in\" title=\"Zoom in\">＋</button><button data-action=\"fit\" title=\"Fit sequence\">Fit</button><button data-action=\"fit-selection\" title=\"Fit selection\">Selection</button></div><div class=\"timeline-status\"><span data-duration>Duration 00:00:00:00</span><span data-error role=\"alert\"></span></div></footer></section></div></div><script src=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\" data-signals=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var7 string
-		templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.ResolveAttributeValue(versionedAsset(ctx, "/static/dist/stitch-workspace.js"))
+		templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("{expected_revision:%d, action:'', target_id:'', text:'', title:'', start_seconds:0, end_seconds:0, delta_us:0, active_tab:(['edit','sources','captions','layers','assist','youtube','settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'edit'), tools_open:['edit','sources','captions','layers','assist','youtube','settings'].includes(location.hash.slice(1)) || matchMedia('(min-width: 801px)').matches}", revision))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 164, Col: 70}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 31, Col: 460}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var7)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "\"></script>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "\" data-class:tools-open=\"$tools_open\" data-on:hashchange__window=\"const tool = location.hash.slice(1); if (tool === 'exports') { const dialog = el.querySelector('[data-export-dialog]'); if (dialog && !dialog.open) dialog.showModal() } else { $active_tab = ['edit','sources','captions','layers','assist','youtube','settings'].includes(tool) ? tool : 'edit'; $tools_open = ['edit','sources','captions','layers','assist','youtube','settings'].includes(tool) || matchMedia('(min-width: 801px)').matches; if (tool === 'settings') el.querySelector('#stitch-settings-panel')?.setAttribute('open', '') }\"><div class=\"sr-only\" data-init=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var8 string
+		templ_7745c5c3_Var8, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("@get('/api/stitch/projects/%s/events', {filterSignals:{include:/^$/}, retry:'always', openWhenHidden:false})", projectID))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 35, Col: 169}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var8)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "\"></div><header class=\"stitch-topbar\"><a href=\"/stitch\" class=\"stitch-back\" aria-label=\"Back to Projects\"><i class=\"fa-sharp fa-solid fa-arrow-left\" aria-hidden=\"true\"></i> Projects</a>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchWorkspaceTitle(snapshot.Document.Title).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEditorDocState(revision).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<div class=\"stitch-top-actions\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly {
+			templ_7745c5c3_Err = stitchPendingEdit().Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = StitchEditorHistoryActions(projectID, revision, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "<a class=\"stitch-settings-link\" href=\"#settings\" aria-controls=\"stitch-workspace-tools\" data-tab=\"settings\" data-attr:aria-current=\"$active_tab === 'settings' && $tools_open ? 'true' : null\" data-on:click=\"$active_tab = 'settings'; $tools_open = true; document.querySelector('#stitch-settings-panel')?.setAttribute('open', '')\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon("gear", "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "Settings</a> <details class=\"stitch-tool-menu stitch-project-menu\" data-on:toggle=\"if (el.open) { const input = el.querySelector('#stitch-title-input'); const title = document.getElementById('stitch-workspace-title').dataset.savedTitle; if (input && (input.value === input.defaultValue || input.value === title)) { input.defaultValue = title; input.value = title } }\"><summary>Project</summary><div class=\"stitch-tool-panel\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<form id=\"stitch-project-title\" class=\"stitch-inline-title\" data-indicator:project-title-saving data-attr:aria-busy=\"$projectTitleSaving\" data-on:submit__prevent=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var9 string
+			templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.ResolveAttributeValue(editorFormAction(projectID, "stitch-project-title"))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 53, Col: 222}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var9)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = StitchEditorRevisionField(revision).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<input type=\"hidden\" name=\"action\" value=\"set_title\"> <label for=\"stitch-title-input\">Project title</label> <input id=\"stitch-title-input\" name=\"title\" maxlength=\"200\" value=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var10 string
+			templ_7745c5c3_Var10, templ_7745c5c3_Err = templ.ResolveAttributeValue(snapshot.Document.Title)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 57, Col: 99}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var10)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "\" placeholder=\"Project title\" data-attr:disabled=\"$projectTitleSaving\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Var11 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+				templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+				if !templ_7745c5c3_IsBuffer {
+					defer func() {
+						templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+						if templ_7745c5c3_Err == nil {
+							templ_7745c5c3_Err = templ_7745c5c3_BufErr
+						}
+					}()
+				}
+				ctx = templ.InitializeContext(ctx)
+				var templ_7745c5c3_Var12 string
+				templ_7745c5c3_Var12, templ_7745c5c3_Err = templ.JoinStringErrs("Save title")
+				if templ_7745c5c3_Err != nil {
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 59, Col: 23}
+				}
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var12))
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				return nil
+			})
+			templ_7745c5c3_Err = components.FormButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Class: "stitch-button", PendingSignal: "projectTitleSaving", PendingLabel: "Saving…"}, nil).Render(templ.WithChildren(ctx, templ_7745c5c3_Var11), templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<span data-request-status role=\"status\" aria-live=\"polite\"></span></form>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<button type=\"button\" class=\"stitch-button\" data-action=\"history\" data-on:click=\"el.closest('details').open = false; $active_tab = 'edit'; $tools_open = true; requestAnimationFrame(() => { const history = document.getElementById('stitch-history-panel'); history.open = true; history.querySelector('summary').focus() })\">Revision history</button></div></details> ")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly {
+			templ_7745c5c3_Var13 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+				templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+				if !templ_7745c5c3_IsBuffer {
+					defer func() {
+						templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+						if templ_7745c5c3_Err == nil {
+							templ_7745c5c3_Err = templ_7745c5c3_BufErr
+						}
+					}()
+				}
+				ctx = templ.InitializeContext(ctx)
+				var templ_7745c5c3_Var14 string
+				templ_7745c5c3_Var14, templ_7745c5c3_Err = templ.JoinStringErrs("Export")
+				if templ_7745c5c3_Err != nil {
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 69, Col: 16}
+				}
+				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var14))
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+				return nil
+			})
+			templ_7745c5c3_Err = components.ButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", Class: "stitch-button stitch-button-primary", Disabled: isStitchDemo(ctx)}, templ.Attributes{"data-action": "export", "title": stitchDemoUnavailable(ctx)}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var13), templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "<span class=\"stitch-readonly-flag\">View only</span><form id=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var15 string
+			templ_7745c5c3_Var15, templ_7745c5c3_Err = templ.ResolveAttributeValue("copy-workspace-" + projectID)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 73, Col: 45}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var15)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "\" data-studio-action data-on:submit__prevent=\"window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Studio-Action':'true'},filterSignals:{include:/^$/},retry:'never'})\" method=\"POST\" action=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var16 templ.SafeURL
+			templ_7745c5c3_Var16, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL("/api/stitch/projects/" + projectID + "/copy"))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 73, Col: 356}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var16))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "\"><button type=\"submit\" class=\"stitch-button\">Copy to Mine</button>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.ActionError().Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "</form>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "</div><p id=\"stitch-editor-error\" class=\"stitch-error\" role=\"alert\"></p></header><nav class=\"stitch-workspace-toolbar\" aria-label=\"Stitch tools\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchWorkspaceTool("edit", "Edit", "scissors").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchWorkspaceTool("sources", "Sources", "folder-open").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchWorkspaceTool("captions", "Captions", "closed-captioning").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchWorkspaceTool("layers", "Layers", "layer-group").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 21, "<a class=\"stitch-workspace-tool stitch-tool-group-start\" href=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var17 templ.SafeURL
+			templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.JoinURLErrs("/stitch/projects/" + projectID + "/thumbnail#thumbnail")
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 86, Col: 124}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var17))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 22, "\" data-native-navigation>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("image", "").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "Thumbnail</a> <span class=\"stitch-workspace-tool\" aria-disabled=\"true\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("wand-magic-sparkles", "").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "Assist</span> <span class=\"stitch-workspace-tool\" aria-disabled=\"true\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("upload", "").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 25, "YouTube</span> ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 26, "<a class=\"stitch-workspace-tool stitch-tool-group-start\" href=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var18 templ.SafeURL
+			templ_7745c5c3_Var18, templ_7745c5c3_Err = templ.JoinURLErrs("/stitch/projects/" + projectID + "/thumbnail#thumbnail")
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 99, Col: 124}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var18))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 27, "\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("image", "").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 28, "Thumbnail</a>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = stitchWorkspaceTool("assist", "Assist", "wand-magic-sparkles").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 29, " ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = stitchWorkspaceTool("youtube", "YouTube", "upload").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 30, "<button type=\"button\" class=\"stitch-workspace-tool stitch-inspector-toggle\" data-tools-toggle aria-controls=\"stitch-workspace-tools\" data-attr:aria-expanded=\"$tools_open ? 'true' : 'false'\" data-on:click=\"$tools_open = !$tools_open\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon("sliders", "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 31, "Inspector</button></nav><div class=\"stitch-shell\"><aside id=\"stitch-workspace-tools\" class=\"stitch-sidebar\" aria-labelledby=\"stitch-inspector-title\"><header class=\"stitch-inspector-header\"><h2 id=\"stitch-inspector-title\" data-text=\"({edit:'Edit',sources:'Sources',captions:'Captions',layers:'Layers',assist:'Assist',youtube:'YouTube',settings:'Settings'})[$active_tab]\">Edit</h2><button type=\"button\" class=\"stitch-inspector-close\" aria-label=\"Close inspector\" title=\"Close inspector\" data-tools-close data-on:click=\"$tools_open = false; document.querySelector('[data-tools-toggle]')?.focus()\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon("xmark", "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 32, "</button></header><div class=\"stitch-tab-scroll\"><section class=\"stitch-inspector\" data-panel=\"edit\" data-attr:hidden=\"$active_tab !== 'edit' ? 'hidden' : null\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly && !isStitchDemo(ctx) {
+			templ_7745c5c3_Err = chooseEndCard().Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 33, "<div class=\"stitch-section-heading\">Selection <span data-selection-count>0 selected</span></div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEditorInspector(projectID, revision, snapshot, "", readOnly).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "</section>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEffects(projectID, revision, snapshot.Document, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 35, "<section class=\"stitch-list-panel\" data-list=\"segments\" data-panel=\"edit\" data-attr:hidden=\"$active_tab !== 'edit' ? 'hidden' : null\"><div class=\"stitch-section-heading\">Clips</div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEditorSegments(projectID, revision, snapshot.Document, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 36, "</section><section id=\"sources\" class=\"stitch-list-panel stitch-source-panel\" data-panel=\"sources\" data-attr:hidden=\"$active_tab !== 'sources' ? 'hidden' : null\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = StitchDemoSources(snapshot.Document).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			if !readOnly {
+				templ_7745c5c3_Err = chooseEndCard().Render(ctx, templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 37, " <div class=\"stitch-sources-search-row\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.SearchField("stitch-source-search", "Search sources", "Search sources", "", templ.Attributes{"class": "stitch-source-search", "data-bind": "source_query", "data-on:input__debounce.300ms": editorSourceAction(projectID)}).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 38, "<button type=\"button\" class=\"stitch-icon-button\" title=\"Refresh sources\" data-on:click=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var19 string
+			templ_7745c5c3_Var19, templ_7745c5c3_Err = templ.ResolveAttributeValue(editorSourceAction(projectID))
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 153, Col: 126}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var19)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 39, "\" aria-label=\"Refresh sources\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("rotate", "").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 40, "</button></div><div id=\"stitch-source-list\" class=\"stitch-list stitch-source-results\" data-source-list><p class=\"stitch-muted\">Open Sources to load matching videos and clips.</p></div>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 41, "</section><details id=\"stitch-history-panel\" class=\"stitch-list-panel\" data-panel=\"edit\" data-attr:hidden=\"$active_tab !== 'edit' ? 'hidden' : null\"><summary class=\"stitch-section-heading\">History</summary>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEditorHistory(history).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 42, "</details> <details class=\"stitch-list-panel\" data-panel=\"edit\" data-attr:hidden=\"$active_tab !== 'edit' ? 'hidden' : null\"><summary class=\"stitch-section-heading\">Safe zone</summary>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchSafeZonePanel(projectID).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 43, "</details><section class=\"stitch-list-panel\" data-panel=\"captions\" data-attr:hidden=\"$active_tab !== 'captions' ? 'hidden' : null\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = StitchDemoCaptions(snapshot.Document).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			templ_7745c5c3_Err = StitchCaptionPreview(projectID, revision, readOnly, fonts, presets, width, height, initialStyle, initialCaptionID).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 44, " ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = StitchEditorCaptionAdd(projectID, revision, snapshot.Document, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 45, " ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = StitchEditorCaptionImport(projectID, revision, snapshot.Document, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 46, " ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = StitchEditorCaptions(projectID, revision, snapshot.Document, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 47, "</section><section class=\"stitch-list-panel stitch-layer-panel\" data-panel=\"layers\" data-attr:hidden=\"$active_tab !== 'layers' ? 'hidden' : null\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = StitchDemoLayers(snapshot.Document).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			templ_7745c5c3_Err = StitchOverlayEditor(projectID, revision, snapshot.Document, "", readOnly, snapshot.Document.Width, snapshot.Document.Height).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 48, "</section>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 49, "<section class=\"stitch-list-panel\" data-panel=\"settings\" data-attr:hidden=\"$active_tab !== 'settings' ? 'hidden' : null\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = StitchDemoLook(snapshot).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 50, "</section>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 51, "<details open id=\"stitch-settings-panel\" class=\"stitch-list-panel\" data-panel=\"settings\" data-attr:hidden=\"$active_tab !== 'settings' ? 'hidden' : null\"><summary class=\"stitch-section-heading\">Project settings</summary> ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			if !readOnly {
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 52, "<label class=\"stitch-settings-jump\">Jump to <select data-on:change=\"const target = document.getElementById(el.value); target?.scrollIntoView({block:'start'}); target?.querySelector('input:not([type=hidden]),select,summary,button')?.focus({preventScroll:true}); el.selectedIndex = 0\"><option value=\"\">Choose a section</option> <option value=\"stitch-output-settings\">Video and audio</option> <option value=\"stitch-picture-settings\">Picture adjustments</option> <option value=\"stitch-caption-settings\">Caption output</option> <option value=\"stitch-word-settings\">Word censor</option> <option value=\"stitch-canvas-editor\">Canvas dimensions</option> <option value=\"stitch-share-panel\">Sharing</option></select></label>")
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+			}
+			templ_7745c5c3_Err = StitchSettingsFragment(projectID, snapshot, audiobeds.List(), fonts, censorConfig, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = StitchEditorCanvas(projectID, revision, snapshot.Document, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 53, "</details>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 54, "<section class=\"stitch-assist-panel\" data-panel=\"assist\" data-attr:hidden=\"$active_tab !== 'assist' ? 'hidden' : null\"><div id=\"stitch-assist-mount\"></div></section><section class=\"stitch-list-panel\" data-panel=\"youtube\" data-attr:hidden=\"$active_tab !== 'youtube' ? 'hidden' : null\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchYouTubeMetadata(projectID, snapshot, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchProjectLinks(projectID, snapshot, parentID, parentTitle, youtubeID, uploads, readOnly, "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 55, "</section></div></aside><section class=\"stitch-stage\" aria-label=\"Preview and timeline\"><div class=\"stitch-preview-wrap\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 56, "<button type=\"button\" class=\"stitch-button demo-preview-expand\" data-demo-preview-expand aria-label=\"Enlarge preview\" title=\"Enlarge preview\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("expand", "").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 57, "</button>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 58, "<div id=\"stitch-preview\" class=\"stitch-preview\" data-preview>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if previewError == StitchWorkspacePreviewPending {
+			templ_7745c5c3_Err = StitchLivePreview(-1, timeline, previewError, width, height).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		} else {
+			templ_7745c5c3_Err = StitchLivePreview(revision, timeline, previewError, width, height).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 59, "<svg class=\"stitch-overlay\" data-overlay-svg viewBox=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var20 string
+		templ_7745c5c3_Var20, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("0 0 %d %d", width, height))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 229, Col: 100}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var20)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 60, "\" aria-label=\"Overlay canvas\"></svg><div class=\"stitch-frame-preview-result\" data-frame-preview-result hidden><button type=\"button\" data-frame-preview-close>Close frame</button><img data-frame-preview-image alt=\"Rendered frame preview\"></div><div class=\"stitch-playhead-readout\" data-timecode>00:00:00:00</div></div></div><dialog data-proxy-preview-dialog aria-label=\"Video preview\"><form method=\"dialog\"><button aria-label=\"Close video preview\">Close</button></form><video data-proxy-preview-video controls playsinline></video></dialog><div class=\"stitch-transport\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchPictureReadout().Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchLiveTransportButtons().Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 61, "<div class=\"transport-audio-controls\" aria-label=\"Preview audio and captions\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchLiveMuteControl().Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchLiveCaptionsControl().Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 62, "</div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = stitchLiveRateSelect().Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 63, "<details class=\"stitch-tool-menu stitch-preview-menu\"><summary>Preview options</summary><div class=\"stitch-tool-panel\"><label class=\"transport-volume\">Volume <input type=\"range\" min=\"0\" max=\"1\" step=\"0.01\" value=\"1\" data-transport-volume aria-label=\"Preview volume\"><output data-transport-volume-value>100%</output></label> <button type=\"button\" class=\"stitch-button\" data-action=\"proxy-preview\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 64, " disabled")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 65, " title=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var21 string
+		templ_7745c5c3_Var21, templ_7745c5c3_Err = templ.ResolveAttributeValue(stitchRenderTitle(ctx, "Render a processed 3-second sample beginning at the playhead"))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 247, Col: 205}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var21)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 66, "\"><span data-render-label>Render 3-second sample</span><span data-render-loading hidden>Rendering preview…</span></button> <button type=\"button\" class=\"stitch-button\" data-action=\"frame-preview\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if isStitchDemo(ctx) {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 67, " disabled")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 68, " title=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var22 string
+		templ_7745c5c3_Var22, templ_7745c5c3_Err = templ.ResolveAttributeValue(stitchRenderTitle(ctx, "Render one processed image at the playhead"))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 248, Col: 187}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var22)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 69, "\"><span data-render-label>Render frame</span><span data-render-loading hidden>Rendering frame…</span></button></div></details> <span data-transport-time>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var23 string
+		templ_7745c5c3_Var23, templ_7745c5c3_Err = templ.JoinStringErrs(stitchTimecode(timeline.DurationUS, timeline.FPS))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 251, Col: 82}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var23))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 70, " / ")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var24 string
+		templ_7745c5c3_Var24, templ_7745c5c3_Err = templ.JoinStringErrs(stitchTimecode(timeline.DurationUS, timeline.FPS))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 251, Col: 138}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var24))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 71, "</span></div><div class=\"stitch-timeline-divider\" data-timeline-divider role=\"separator\" aria-label=\"Resize preview and timeline\" aria-orientation=\"horizontal\" tabindex=\"0\"></div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEditorTimeline(timeline).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchTimelineCommandForm(projectID, revision, readOnly).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 72, "<footer class=\"stitch-timeline-footer\"><div class=\"timeline-tools\"><div class=\"stitch-timeline-zoom\" aria-label=\"Timeline zoom\" role=\"group\"><button type=\"button\" data-action=\"zoom-out\" aria-label=\"Zoom timeline out\" title=\"Zoom timeline out\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon("minus", "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 73, "</button> <input type=\"range\" min=\"0.001\" max=\"2000\" step=\"any\" value=\"565\" data-zoom aria-label=\"Timeline zoom\" title=\"Timeline zoom\"> <button type=\"button\" data-action=\"zoom-in\" aria-label=\"Zoom timeline in\" title=\"Zoom timeline in\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon("plus", "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 74, "</button> <button type=\"button\" data-action=\"fit\" title=\"Fit the full sequence in the timeline\">Fit sequence</button></div><div class=\"stitch-timeline-edit\" aria-label=\"Clip edits\" role=\"group\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 75, "<button type=\"button\" data-action=\"split-selected\" aria-label=\"Split at playhead\" title=\"Split at playhead\" disabled>Split</button> <button type=\"button\" data-action=\"duplicate-selected\" aria-label=\"Duplicate selected\" title=\"Duplicate selected\" disabled>Duplicate</button> <button type=\"button\" data-action=\"remove-selected\" disabled>Ripple remove</button> ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 76, "<details class=\"stitch-tool-menu stitch-timeline-menu\"><summary>Timeline tools</summary><div class=\"stitch-tool-panel\"><button type=\"button\" data-action=\"fit-selection\" title=\"Fit selected clips\">Fit selection</button> <label><input type=\"checkbox\" data-snap checked> Snap to frames</label> ")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 77, "<button type=\"button\" data-action=\"j-cut\" data-split-ms=\"250\" title=\"The next clip’s audio starts 250 ms before the picture cut\">J-cut</button> <button type=\"button\" data-action=\"l-cut\" data-split-ms=\"250\" title=\"Audio continues for 250 ms under the next clip\">L-cut</button> <button type=\"button\" data-action=\"bleep-playhead\" data-bleep-ms=\"400\" data-bleep-label=\"bleep\">Bleep at playhead</button> <button type=\"button\" data-action=\"remove-gap-selected\" disabled>Remove, leave gap</button>")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 78, "</div></details></div><span data-selection-count></span></div><div class=\"timeline-status\"><span data-duration class=\"sr-only\">Duration ")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var25 string
+		templ_7745c5c3_Var25, templ_7745c5c3_Err = templ.JoinStringErrs(stitchTimecode(timeline.DurationUS, timeline.FPS))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 290, Col: 130}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var25))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 79, "</span><span data-error role=\"alert\"></span></div></footer></section></div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		if !readOnly && !isStitchDemo(ctx) {
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 80, "<dialog class=\"br-picker\" data-brand-picker aria-labelledby=\"br-title\">")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = brandingBrowser(true).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 81, "</dialog> ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 82, "<dialog class=\"stitch-export-dialog\" data-export-dialog aria-labelledby=\"stitch-export-heading\"><div class=\"stitch-export-dialog-header\"><h2 id=\"stitch-export-heading\">Export project</h2>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Var26 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+			templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+			templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+			if !templ_7745c5c3_IsBuffer {
+				defer func() {
+					templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+					if templ_7745c5c3_Err == nil {
+						templ_7745c5c3_Err = templ_7745c5c3_BufErr
+					}
+				}()
+			}
+			ctx = templ.InitializeContext(ctx)
+			var templ_7745c5c3_Var27 string
+			templ_7745c5c3_Var27, templ_7745c5c3_Err = templ.JoinStringErrs("Close ")
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 302, Col: 11}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var27))
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			return nil
+		})
+		templ_7745c5c3_Err = components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-export-close": "", "aria-label": "Close export dialog"}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var26), templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 83, "</div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = StitchEditorExportForm(projectID, snapshot, audiobeds.List(), censorConfig, readOnly, operationKey).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 84, "</dialog></div><script src=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var28 string
+		templ_7745c5c3_Var28, templ_7745c5c3_Err = templ.ResolveAttributeValue(versionedAsset(ctx, "/static/dist/stitch-workspace.js"))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 308, Col: 70}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var28)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 85, "\"></script>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		return nil
 	})
+}
+
+func stitchWorkspaceTool(panel, label, icon string) templ.Component {
+	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
+			return templ_7745c5c3_CtxErr
+		}
+		templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+		if !templ_7745c5c3_IsBuffer {
+			defer func() {
+				templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err == nil {
+					templ_7745c5c3_Err = templ_7745c5c3_BufErr
+				}
+			}()
+		}
+		ctx = templ.InitializeContext(ctx)
+		templ_7745c5c3_Var29 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var29 == nil {
+			templ_7745c5c3_Var29 = templ.NopComponent
+		}
+		ctx = templ.ClearChildren(ctx)
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 86, "<a class=\"stitch-workspace-tool\" href=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var30 templ.SafeURL
+		templ_7745c5c3_Var30, templ_7745c5c3_Err = templ.JoinURLErrs(templ.SafeURL("#" + panel))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 314, Col: 35}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var30))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 87, "\" data-tab=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var31 string
+		templ_7745c5c3_Var31, templ_7745c5c3_Err = templ.ResolveAttributeValue(panel)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 315, Col: 18}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var31)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 88, "\" aria-controls=\"stitch-workspace-tools\" data-attr:aria-current=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var32 string
+		templ_7745c5c3_Var32, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("$active_tab === '%s' ? 'true' : null", panel))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 317, Col: 85}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var32)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 89, "\" data-attr:aria-expanded=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var33 string
+		templ_7745c5c3_Var33, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("$tools_open && $active_tab === '%s' ? 'true' : 'false'", panel))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 318, Col: 104}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var33)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 90, "\" data-on:click=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var34 string
+		templ_7745c5c3_Var34, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("$active_tab = '%s'; $tools_open = true", panel))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 319, Col: 78}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var34)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 91, "\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon(icon, "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var35 string
+		templ_7745c5c3_Var35, templ_7745c5c3_Err = templ.JoinStringErrs(label)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 322, Col: 9}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var35))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 92, "</a>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		return nil
+	})
+}
+
+func StitchWorkspaceTitle(title string) templ.Component {
+	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
+			return templ_7745c5c3_CtxErr
+		}
+		templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+		if !templ_7745c5c3_IsBuffer {
+			defer func() {
+				templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err == nil {
+					templ_7745c5c3_Err = templ_7745c5c3_BufErr
+				}
+			}()
+		}
+		ctx = templ.InitializeContext(ctx)
+		templ_7745c5c3_Var36 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var36 == nil {
+			templ_7745c5c3_Var36 = templ.NopComponent
+		}
+		ctx = templ.ClearChildren(ctx)
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 93, "<h1 id=\"stitch-workspace-title\" class=\"stitch-project-title-heading\" data-project-label data-saved-title=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var37 string
+		templ_7745c5c3_Var37, templ_7745c5c3_Err = templ.ResolveAttributeValue(title)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 327, Col: 113}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var37)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 94, "\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var38 string
+		templ_7745c5c3_Var38, templ_7745c5c3_Err = templ.JoinStringErrs(projectTitleLabel(title))
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `stitch_workspace.templ`, Line: 327, Col: 142}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var38))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 95, "</h1>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		return nil
+	})
+}
+
+func stitchPreviewDimensions(timeline stitch.Timeline, sourceWidth, sourceHeight int) (int, int) {
+	width, height := timeline.Width, timeline.Height
+	if width <= 0 || height <= 0 {
+		width, height = sourceWidth, sourceHeight
+	}
+	if width <= 0 || height <= 0 {
+		return 1920, 1080
+	}
+	return width, height
+}
+
+func projectTitleLabel(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "Untitled project"
+	}
+	return title
+}
+
+func stitchTimecode(durationUS int64, fps float64) string {
+	if fps <= 0 {
+		fps = 30
+	}
+	framesPerSecond := int64(math.Round(fps))
+	if framesPerSecond < 1 {
+		framesPerSecond = 30
+	}
+	frames := int64(math.Round(float64(durationUS) / 1_000_000 * fps))
+	seconds := frames / framesPerSecond
+	return fmt.Sprintf("%02d:%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60, frames%framesPerSecond)
 }
 
 var _ = templruntime.GeneratedTemplate

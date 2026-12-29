@@ -76,6 +76,30 @@ func (q *Queries) AssignAutomaticFace(ctx context.Context, arg *AssignAutomaticF
 	return err
 }
 
+const autoSelectFaceVideo = `-- name: AutoSelectFaceVideo :exec
+INSERT INTO face_index_selections(video_id,enabled)
+SELECT $1,true
+WHERE NOT EXISTS (
+ SELECT 1 FROM videos v JOIN face_index_selections s ON s.channel_id=v.channel_row_id
+ WHERE v.id=$1 AND s.enabled=false
+)
+ON CONFLICT(video_id) DO NOTHING
+`
+
+// AutoSelectFaceVideo
+//
+//	INSERT INTO face_index_selections(video_id,enabled)
+//	SELECT $1,true
+//	WHERE NOT EXISTS (
+//	 SELECT 1 FROM videos v JOIN face_index_selections s ON s.channel_id=v.channel_row_id
+//	 WHERE v.id=$1 AND s.enabled=false
+//	)
+//	ON CONFLICT(video_id) DO NOTHING
+func (q *Queries) AutoSelectFaceVideo(ctx context.Context, videoID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, autoSelectFaceVideo, videoID)
+	return err
+}
+
 const correctFace = `-- name: CorrectFace :exec
 UPDATE face_observations SET person_id=$1,dismissed=$2,assignment='manual' WHERE id=$3
 `
@@ -95,7 +119,7 @@ func (q *Queries) CorrectFace(ctx context.Context, arg *CorrectFaceParams) error
 }
 
 const createPerson = `-- name: CreatePerson :one
-INSERT INTO people(name,representative_id) VALUES($1,$2) RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at
+INSERT INTO people(name,representative_id) VALUES($1,$2) RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at, aliases, wiki_slug, wiki_tree, text_style, color
 `
 
 type CreatePersonParams struct {
@@ -105,7 +129,7 @@ type CreatePersonParams struct {
 
 // CreatePerson
 //
-//	INSERT INTO people(name,representative_id) VALUES($1,$2) RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at
+//	INSERT INTO people(name,representative_id) VALUES($1,$2) RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at, aliases, wiki_slug, wiki_tree, text_style, color
 func (q *Queries) CreatePerson(ctx context.Context, arg *CreatePersonParams) (*Person, error) {
 	row := q.db.QueryRow(ctx, createPerson, arg.Name, arg.RepresentativeID)
 	var i Person
@@ -118,6 +142,11 @@ func (q *Queries) CreatePerson(ctx context.Context, arg *CreatePersonParams) (*P
 		&i.Revision,
 		&i.MergedInto,
 		&i.CreatedAt,
+		&i.Aliases,
+		&i.WikiSlug,
+		&i.WikiTree,
+		&i.TextStyle,
+		&i.Color,
 	)
 	return &i, err
 }
@@ -238,12 +267,12 @@ func (q *Queries) EnsureVisualIndexSet(ctx context.Context, arg *EnsureVisualInd
 }
 
 const faceIndexEnabled = `-- name: FaceIndexEnabled :one
-SELECT EXISTS(SELECT 1 FROM face_index_selections s JOIN videos v ON s.video_id=v.id OR s.channel_id=v.channel_row_id WHERE s.enabled AND v.id=$1)::boolean
+SELECT COALESCE((SELECT s.enabled FROM face_index_selections s WHERE s.video_id=$1), (SELECT s.enabled FROM face_index_selections s JOIN videos v ON v.channel_row_id=s.channel_id WHERE v.id=$1), false)::boolean
 `
 
 // FaceIndexEnabled
 //
-//	SELECT EXISTS(SELECT 1 FROM face_index_selections s JOIN videos v ON s.video_id=v.id OR s.channel_id=v.channel_row_id WHERE s.enabled AND v.id=$1)::boolean
+//	SELECT COALESCE((SELECT s.enabled FROM face_index_selections s WHERE s.video_id=$1), (SELECT s.enabled FROM face_index_selections s JOIN videos v ON v.channel_row_id=s.channel_id WHERE v.id=$1), false)::boolean
 func (q *Queries) FaceIndexEnabled(ctx context.Context, videoID pgtype.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, faceIndexEnabled, videoID)
 	var column_1 bool
@@ -251,31 +280,133 @@ func (q *Queries) FaceIndexEnabled(ctx context.Context, videoID pgtype.UUID) (bo
 	return column_1, err
 }
 
+const faceIndexHasEligibleFaces = `-- name: FaceIndexHasEligibleFaces :one
+SELECT EXISTS(SELECT 1 FROM face_observations WHERE set_id=$1 AND eligible AND NOT dismissed)
+`
+
+// FaceIndexHasEligibleFaces
+//
+//	SELECT EXISTS(SELECT 1 FROM face_observations WHERE set_id=$1 AND eligible AND NOT dismissed)
+func (q *Queries) FaceIndexHasEligibleFaces(ctx context.Context, setID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, faceIndexHasEligibleFaces, setID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const facePersonCandidates = `-- name: FacePersonCandidates :many
-SELECT p.id AS person_id,(f.embedding <=> $1::text::vector)::float8 AS distance FROM people p
-JOIN face_observations f ON f.id=p.representative_id JOIN face_index_sets s ON s.id=f.set_id
-WHERE s.model_id=$2 AND NOT f.dismissed AND f.eligible AND p.merged_into IS NULL
-AND f.embedding <=> $1::text::vector <= 0.4 ORDER BY distance LIMIT 2
+WITH configured AS MATERIALIZED (
+ SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan,
+        set_config('hnsw.ef_search', '100', true) AS ef,
+        set_config('hnsw.max_scan_tuples', '60000', true) AS cap
+),
+sets AS MATERIALIZED (
+ SELECT COALESCE(array_agg(s.id), '{}'::uuid[]) AS ids
+ FROM face_index_sets s
+ JOIN videos v ON v.id = s.video_id
+ WHERE s.model_id = $1
+   AND s.active AND s.status = 'succeeded'
+   AND v.deleted_at IS NULL
+   AND COALESCE(v.tenant_id, '00000000-0000-0000-0000-000000000000'::uuid) = $2
+),
+knn AS MATERIALIZED (
+ SELECT f.person_id,
+        (f.embedding <=> $3::text::vector)::float8 AS distance
+ FROM face_observations f
+ WHERE f.person_id IS NOT NULL
+   AND f.eligible AND NOT f.dismissed
+   AND f.set_id = ANY ((SELECT ids FROM sets)::uuid[])
+   AND (SELECT scan FROM configured) IS NOT NULL
+ ORDER BY f.embedding <=> $3::text::vector
+ LIMIT $4::int
+),
+window_state AS (
+ SELECT (count(*) = $4::int AND COALESCE(max(distance), 1) <= 0.4) AS saturated
+ FROM knn
+),
+grouped AS (
+ SELECT knn.person_id, min(knn.distance)::float8 AS distance
+ FROM knn
+ JOIN people p ON p.id = knn.person_id AND p.merged_into IS NULL
+ WHERE knn.distance <= 0.4
+ GROUP BY knn.person_id
+ ORDER BY distance, knn.person_id
+ LIMIT 2
+)
+SELECT grouped.person_id, grouped.distance, window_state.saturated
+FROM window_state
+LEFT JOIN grouped ON true
+ORDER BY grouped.distance NULLS LAST, grouped.person_id
 `
 
 type FacePersonCandidatesParams struct {
-	Embedding string `db:"embedding" json:"Embedding"`
-	ModelID   string `db:"model_id" json:"ModelID"`
+	ModelID    string      `db:"model_id" json:"ModelID"`
+	TenantID   pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Embedding  string      `db:"embedding" json:"Embedding"`
+	MatchLimit int32       `db:"match_limit" json:"MatchLimit"`
 }
 
 type FacePersonCandidatesRow struct {
-	PersonID pgtype.UUID `db:"person_id" json:"PersonID"`
-	Distance float64     `db:"distance" json:"Distance"`
+	PersonID  pgtype.UUID `db:"person_id" json:"PersonID"`
+	Distance  *float64    `db:"distance" json:"Distance"`
+	Saturated *bool       `db:"saturated" json:"Saturated"`
 }
 
-// FacePersonCandidates
+// Nearest assigned faces of this model. HNSW is used only for ORDER BY distance LIMIT.
+// The model filter has to be an index qual: a join does not keep iterative_scan walking
+// past other models. Callers discourage bitmap scans and sorts, or Postgres walks
+// every assigned face of those sets and sorts. iterative_scan is set in this statement
+// because a filtered HNSW scan stops early without it.
 //
-//	SELECT p.id AS person_id,(f.embedding <=> $1::text::vector)::float8 AS distance FROM people p
-//	JOIN face_observations f ON f.id=p.representative_id JOIN face_index_sets s ON s.id=f.set_id
-//	WHERE s.model_id=$2 AND NOT f.dismissed AND f.eligible AND p.merged_into IS NULL
-//	AND f.embedding <=> $1::text::vector <= 0.4 ORDER BY distance LIMIT 2
+//	WITH configured AS MATERIALIZED (
+//	 SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan,
+//	        set_config('hnsw.ef_search', '100', true) AS ef,
+//	        set_config('hnsw.max_scan_tuples', '60000', true) AS cap
+//	),
+//	sets AS MATERIALIZED (
+//	 SELECT COALESCE(array_agg(s.id), '{}'::uuid[]) AS ids
+//	 FROM face_index_sets s
+//	 JOIN videos v ON v.id = s.video_id
+//	 WHERE s.model_id = $1
+//	   AND s.active AND s.status = 'succeeded'
+//	   AND v.deleted_at IS NULL
+//	   AND COALESCE(v.tenant_id, '00000000-0000-0000-0000-000000000000'::uuid) = $2
+//	),
+//	knn AS MATERIALIZED (
+//	 SELECT f.person_id,
+//	        (f.embedding <=> $3::text::vector)::float8 AS distance
+//	 FROM face_observations f
+//	 WHERE f.person_id IS NOT NULL
+//	   AND f.eligible AND NOT f.dismissed
+//	   AND f.set_id = ANY ((SELECT ids FROM sets)::uuid[])
+//	   AND (SELECT scan FROM configured) IS NOT NULL
+//	 ORDER BY f.embedding <=> $3::text::vector
+//	 LIMIT $4::int
+//	),
+//	window_state AS (
+//	 SELECT (count(*) = $4::int AND COALESCE(max(distance), 1) <= 0.4) AS saturated
+//	 FROM knn
+//	),
+//	grouped AS (
+//	 SELECT knn.person_id, min(knn.distance)::float8 AS distance
+//	 FROM knn
+//	 JOIN people p ON p.id = knn.person_id AND p.merged_into IS NULL
+//	 WHERE knn.distance <= 0.4
+//	 GROUP BY knn.person_id
+//	 ORDER BY distance, knn.person_id
+//	 LIMIT 2
+//	)
+//	SELECT grouped.person_id, grouped.distance, window_state.saturated
+//	FROM window_state
+//	LEFT JOIN grouped ON true
+//	ORDER BY grouped.distance NULLS LAST, grouped.person_id
 func (q *Queries) FacePersonCandidates(ctx context.Context, arg *FacePersonCandidatesParams) ([]*FacePersonCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, facePersonCandidates, arg.Embedding, arg.ModelID)
+	rows, err := q.db.Query(ctx, facePersonCandidates,
+		arg.ModelID,
+		arg.TenantID,
+		arg.Embedding,
+		arg.MatchLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +414,7 @@ func (q *Queries) FacePersonCandidates(ctx context.Context, arg *FacePersonCandi
 	var items []*FacePersonCandidatesRow
 	for rows.Next() {
 		var i FacePersonCandidatesRow
-		if err := rows.Scan(&i.PersonID, &i.Distance); err != nil {
+		if err := rows.Scan(&i.PersonID, &i.Distance, &i.Saturated); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
@@ -295,33 +426,146 @@ func (q *Queries) FacePersonCandidates(ctx context.Context, arg *FacePersonCandi
 }
 
 const faceSupportCount = `-- name: FaceSupportCount :one
-SELECT count(DISTINCT (s.video_id,floor(f.sample_ts/30)))::int FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id
-WHERE s.model_id=$1 AND s.active AND f.eligible AND NOT f.dismissed AND f.embedding <=> $2::text::vector <= 0.4
+WITH configured AS MATERIALIZED (
+ SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan,
+        set_config('hnsw.ef_search', '100', true) AS ef,
+        set_config('hnsw.max_scan_tuples', '60000', true) AS cap
+),
+sets AS MATERIALIZED (
+ SELECT COALESCE(array_agg(s.id), '{}'::uuid[]) AS ids
+ FROM face_index_sets s
+ JOIN videos v ON v.id = s.video_id
+ WHERE s.model_id = $2
+   AND s.active AND s.status = 'succeeded'
+   AND v.deleted_at IS NULL
+   AND COALESCE(v.tenant_id, '00000000-0000-0000-0000-000000000000'::uuid) = $3
+),
+knn AS MATERIALIZED (
+ SELECT f.set_id, f.sample_ts,
+        (f.embedding <=> $4::text::vector)::float8 AS distance
+ FROM face_observations f
+ WHERE f.person_id IS NULL
+   AND f.assignment = 'unassigned'
+   AND f.eligible AND NOT f.dismissed
+   AND f.set_id = ANY ((SELECT ids FROM sets)::uuid[])
+   AND (SELECT scan FROM configured) IS NOT NULL
+ ORDER BY f.embedding <=> $4::text::vector
+ LIMIT $1::int
+)
+SELECT (
+ SELECT count(DISTINCT (s.video_id, floor(knn.sample_ts / 30)))::int
+ FROM knn
+ JOIN face_index_sets s ON s.id = knn.set_id
+ WHERE knn.distance <= 0.4
+) AS support,
+(
+ SELECT count(*) = $1::int AND COALESCE(max(knn.distance), 1) <= 0.4
+ FROM knn
+) AS saturated
 `
 
 type FaceSupportCountParams struct {
-	ModelID   string `db:"model_id" json:"ModelID"`
-	Embedding string `db:"embedding" json:"Embedding"`
+	MatchLimit int32       `db:"match_limit" json:"MatchLimit"`
+	ModelID    string      `db:"model_id" json:"ModelID"`
+	TenantID   pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Embedding  string      `db:"embedding" json:"Embedding"`
 }
 
-// FaceSupportCount
+type FaceSupportCountRow struct {
+	Support   int32 `db:"support" json:"Support"`
+	Saturated *bool `db:"saturated" json:"Saturated"`
+}
+
+// Same index shape as FacePersonCandidates, over unassigned faces. saturated is true when
+// the limit was filled entirely inside the 0.4 radius, so the count is a lower bound.
 //
-//	SELECT count(DISTINCT (s.video_id,floor(f.sample_ts/30)))::int FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id
-//	WHERE s.model_id=$1 AND s.active AND f.eligible AND NOT f.dismissed AND f.embedding <=> $2::text::vector <= 0.4
-func (q *Queries) FaceSupportCount(ctx context.Context, arg *FaceSupportCountParams) (int32, error) {
-	row := q.db.QueryRow(ctx, faceSupportCount, arg.ModelID, arg.Embedding)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
+//	WITH configured AS MATERIALIZED (
+//	 SELECT set_config('hnsw.iterative_scan', 'strict_order', true) AS scan,
+//	        set_config('hnsw.ef_search', '100', true) AS ef,
+//	        set_config('hnsw.max_scan_tuples', '60000', true) AS cap
+//	),
+//	sets AS MATERIALIZED (
+//	 SELECT COALESCE(array_agg(s.id), '{}'::uuid[]) AS ids
+//	 FROM face_index_sets s
+//	 JOIN videos v ON v.id = s.video_id
+//	 WHERE s.model_id = $2
+//	   AND s.active AND s.status = 'succeeded'
+//	   AND v.deleted_at IS NULL
+//	   AND COALESCE(v.tenant_id, '00000000-0000-0000-0000-000000000000'::uuid) = $3
+//	),
+//	knn AS MATERIALIZED (
+//	 SELECT f.set_id, f.sample_ts,
+//	        (f.embedding <=> $4::text::vector)::float8 AS distance
+//	 FROM face_observations f
+//	 WHERE f.person_id IS NULL
+//	   AND f.assignment = 'unassigned'
+//	   AND f.eligible AND NOT f.dismissed
+//	   AND f.set_id = ANY ((SELECT ids FROM sets)::uuid[])
+//	   AND (SELECT scan FROM configured) IS NOT NULL
+//	 ORDER BY f.embedding <=> $4::text::vector
+//	 LIMIT $1::int
+//	)
+//	SELECT (
+//	 SELECT count(DISTINCT (s.video_id, floor(knn.sample_ts / 30)))::int
+//	 FROM knn
+//	 JOIN face_index_sets s ON s.id = knn.set_id
+//	 WHERE knn.distance <= 0.4
+//	) AS support,
+//	(
+//	 SELECT count(*) = $1::int AND COALESCE(max(knn.distance), 1) <= 0.4
+//	 FROM knn
+//	) AS saturated
+func (q *Queries) FaceSupportCount(ctx context.Context, arg *FaceSupportCountParams) (*FaceSupportCountRow, error) {
+	row := q.db.QueryRow(ctx, faceSupportCount,
+		arg.MatchLimit,
+		arg.ModelID,
+		arg.TenantID,
+		arg.Embedding,
+	)
+	var i FaceSupportCountRow
+	err := row.Scan(&i.Support, &i.Saturated)
+	return &i, err
+}
+
+const getActiveFaceIndexSummary = `-- name: GetActiveFaceIndexSummary :one
+SELECT s.id,
+       s.status::text AS status,
+       (SELECT count(*)::bigint FROM face_observations f WHERE f.set_id = s.id AND NOT f.dismissed) AS face_count
+FROM face_index_sets s
+WHERE s.video_id = $1 AND s.active AND s.status = 'succeeded'
+ORDER BY s.updated_at DESC
+LIMIT 1
+`
+
+type GetActiveFaceIndexSummaryRow struct {
+	ID        pgtype.UUID `db:"id" json:"ID"`
+	Status    string      `db:"status" json:"Status"`
+	FaceCount int64       `db:"face_count" json:"FaceCount"`
+}
+
+// GetActiveFaceIndexSummary
+//
+//	SELECT s.id,
+//	       s.status::text AS status,
+//	       (SELECT count(*)::bigint FROM face_observations f WHERE f.set_id = s.id AND NOT f.dismissed) AS face_count
+//	FROM face_index_sets s
+//	WHERE s.video_id = $1 AND s.active AND s.status = 'succeeded'
+//	ORDER BY s.updated_at DESC
+//	LIMIT 1
+func (q *Queries) GetActiveFaceIndexSummary(ctx context.Context, videoID pgtype.UUID) (*GetActiveFaceIndexSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getActiveFaceIndexSummary, videoID)
+	var i GetActiveFaceIndexSummaryRow
+	err := row.Scan(&i.ID, &i.Status, &i.FaceCount)
+	return &i, err
 }
 
 const getActivePerson = `-- name: GetActivePerson :one
-SELECT id, name, creator_id, representative_id, hidden, revision, merged_into, created_at FROM people WHERE id=$1 AND merged_into IS NULL FOR UPDATE
+SELECT id, name, creator_id, representative_id, hidden, revision, merged_into, created_at, aliases, wiki_slug, wiki_tree, text_style, color FROM people WHERE id=$1 AND merged_into IS NULL FOR UPDATE
 `
 
 // GetActivePerson
 //
-//	SELECT id, name, creator_id, representative_id, hidden, revision, merged_into, created_at FROM people WHERE id=$1 AND merged_into IS NULL FOR UPDATE
+//	SELECT id, name, creator_id, representative_id, hidden, revision, merged_into, created_at, aliases, wiki_slug, wiki_tree, text_style, color FROM people WHERE id=$1 AND merged_into IS NULL FOR UPDATE
 func (q *Queries) GetActivePerson(ctx context.Context, id pgtype.UUID) (*Person, error) {
 	row := q.db.QueryRow(ctx, getActivePerson, id)
 	var i Person
@@ -334,6 +578,44 @@ func (q *Queries) GetActivePerson(ctx context.Context, id pgtype.UUID) (*Person,
 		&i.Revision,
 		&i.MergedInto,
 		&i.CreatedAt,
+		&i.Aliases,
+		&i.WikiSlug,
+		&i.WikiTree,
+		&i.TextStyle,
+		&i.Color,
+	)
+	return &i, err
+}
+
+const getActiveVisualIndexSet = `-- name: GetActiveVisualIndexSet :one
+SELECT id, video_id, model_id, asset_fingerprint, interval_seconds, start_ts, end_ts, status, active, next_sample, error, updated_at FROM visual_index_sets
+WHERE video_id = $1 AND status = 'succeeded' AND active
+ORDER BY updated_at DESC
+LIMIT 1
+`
+
+// GetActiveVisualIndexSet
+//
+//	SELECT id, video_id, model_id, asset_fingerprint, interval_seconds, start_ts, end_ts, status, active, next_sample, error, updated_at FROM visual_index_sets
+//	WHERE video_id = $1 AND status = 'succeeded' AND active
+//	ORDER BY updated_at DESC
+//	LIMIT 1
+func (q *Queries) GetActiveVisualIndexSet(ctx context.Context, videoID pgtype.UUID) (*VisualIndexSet, error) {
+	row := q.db.QueryRow(ctx, getActiveVisualIndexSet, videoID)
+	var i VisualIndexSet
+	err := row.Scan(
+		&i.ID,
+		&i.VideoID,
+		&i.ModelID,
+		&i.AssetFingerprint,
+		&i.IntervalSeconds,
+		&i.StartTs,
+		&i.EndTs,
+		&i.Status,
+		&i.Active,
+		&i.NextSample,
+		&i.Error,
+		&i.UpdatedAt,
 	)
 	return &i, err
 }
@@ -414,73 +696,43 @@ func (q *Queries) GetVisualReference(ctx context.Context, arg *GetVisualReferenc
 }
 
 const listFaceCandidates = `-- name: ListFaceCandidates :many
-SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='face_index' WHERE v.media='file' AND v.duration_seconds>0
-AND EXISTS(SELECT 1 FROM face_index_selections s WHERE s.enabled AND (s.video_id=v.id OR s.channel_id=v.channel_row_id))
-AND (a.checked_at IS NULL OR a.checked_at<now()-interval '1 hour')
-ORDER BY a.checked_at NULLS FIRST,v.created_at DESC LIMIT 50
+SELECT v.id
+FROM videos v
+LEFT JOIN face_index_selections individual ON individual.video_id = v.id
+LEFT JOIN face_index_selections channel ON channel.channel_id = v.channel_row_id
+LEFT JOIN vision_asset_checks a ON a.video_id = v.id AND a.kind = 'face_index'
+WHERE v.media = 'file' AND v.duration_seconds > 0
+  AND v.deleted_at IS NULL AND v.storage_purge_claimed_at IS NULL
+  AND COALESCE(individual.enabled, channel.enabled, false)
+  AND (a.checked_at IS NULL OR a.checked_at < now() - interval '1 hour')
+ORDER BY a.checked_at NULLS FIRST, v.created_at DESC LIMIT 50
 `
 
 // ListFaceCandidates
 //
-//	SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='face_index' WHERE v.media='file' AND v.duration_seconds>0
-//	AND EXISTS(SELECT 1 FROM face_index_selections s WHERE s.enabled AND (s.video_id=v.id OR s.channel_id=v.channel_row_id))
-//	AND (a.checked_at IS NULL OR a.checked_at<now()-interval '1 hour')
-//	ORDER BY a.checked_at NULLS FIRST,v.created_at DESC LIMIT 50
-func (q *Queries) ListFaceCandidates(ctx context.Context) ([]*Video, error) {
+//	SELECT v.id
+//	FROM videos v
+//	LEFT JOIN face_index_selections individual ON individual.video_id = v.id
+//	LEFT JOIN face_index_selections channel ON channel.channel_id = v.channel_row_id
+//	LEFT JOIN vision_asset_checks a ON a.video_id = v.id AND a.kind = 'face_index'
+//	WHERE v.media = 'file' AND v.duration_seconds > 0
+//	  AND v.deleted_at IS NULL AND v.storage_purge_claimed_at IS NULL
+//	  AND COALESCE(individual.enabled, channel.enabled, false)
+//	  AND (a.checked_at IS NULL OR a.checked_at < now() - interval '1 hour')
+//	ORDER BY a.checked_at NULLS FIRST, v.created_at DESC LIMIT 50
+func (q *Queries) ListFaceCandidates(ctx context.Context) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, listFaceCandidates)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*Video
+	var items []pgtype.UUID
 	for rows.Next() {
-		var i Video
-		if err := rows.Scan(
-			&i.ID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Src,
-			&i.ArchivedBy,
-			&i.Title,
-			&i.Info,
-			&i.Comments,
-			&i.VideoPath,
-			&i.ThumbnailPath,
-			&i.Description,
-			&i.Tags,
-			&i.Uploader,
-			&i.UploaderID,
-			&i.ChannelID,
-			&i.UploadDate,
-			&i.DurationSeconds,
-			&i.ViewCount,
-			&i.LikeCount,
-			&i.ThumbGradientStart,
-			&i.ThumbGradientEnd,
-			&i.ThumbGradientAngle,
-			&i.FileHash,
-			&i.FileSize,
-			&i.AssetsStatus,
-			&i.Search,
-			&i.ProbeData,
-			&i.CommentsCheckedAt,
-			&i.ChannelURL,
-			&i.UploaderURL,
-			&i.ChannelRowID,
-			&i.Format,
-			&i.MetadataRefreshedAt,
-			&i.LinksHarvestedAt,
-			&i.Media,
-			&i.SubtitleState,
-			&i.SubtitleCheckedAt,
-			&i.SubtitleLastError,
-			&i.TranscriptVersion,
-			&i.CommentCount,
-			&i.TenantID,
-		); err != nil {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, &i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -489,23 +741,32 @@ func (q *Queries) ListFaceCandidates(ctx context.Context) ([]*Video, error) {
 }
 
 const listUngroupedFaces = `-- name: ListUngroupedFaces :many
-SELECT f.id,f.embedding::text AS embedding,f.sample_ts,s.video_id FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id
-WHERE s.model_id=$1 AND s.active AND f.eligible AND NOT f.dismissed AND f.person_id IS NULL AND f.assignment='unassigned' ORDER BY f.grouping_checked_at NULLS FIRST,f.id LIMIT 1000
+SELECT id,embedding::text AS embedding
+FROM face_observations
+WHERE set_id=$1 AND eligible AND NOT dismissed AND person_id IS NULL
+  AND assignment='unassigned' AND grouping_checked_at IS NULL
+ORDER BY sample_index,face_index LIMIT $2::int
 `
+
+type ListUngroupedFacesParams struct {
+	SetID      pgtype.UUID `db:"set_id" json:"SetID"`
+	BatchLimit int32       `db:"batch_limit" json:"BatchLimit"`
+}
 
 type ListUngroupedFacesRow struct {
 	ID        pgtype.UUID `db:"id" json:"ID"`
 	Embedding string      `db:"embedding" json:"Embedding"`
-	SampleTs  float64     `db:"sample_ts" json:"SampleTs"`
-	VideoID   pgtype.UUID `db:"video_id" json:"VideoID"`
 }
 
 // ListUngroupedFaces
 //
-//	SELECT f.id,f.embedding::text AS embedding,f.sample_ts,s.video_id FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id
-//	WHERE s.model_id=$1 AND s.active AND f.eligible AND NOT f.dismissed AND f.person_id IS NULL AND f.assignment='unassigned' ORDER BY f.grouping_checked_at NULLS FIRST,f.id LIMIT 1000
-func (q *Queries) ListUngroupedFaces(ctx context.Context, modelID string) ([]*ListUngroupedFacesRow, error) {
-	rows, err := q.db.Query(ctx, listUngroupedFaces, modelID)
+//	SELECT id,embedding::text AS embedding
+//	FROM face_observations
+//	WHERE set_id=$1 AND eligible AND NOT dismissed AND person_id IS NULL
+//	  AND assignment='unassigned' AND grouping_checked_at IS NULL
+//	ORDER BY sample_index,face_index LIMIT $2::int
+func (q *Queries) ListUngroupedFaces(ctx context.Context, arg *ListUngroupedFacesParams) ([]*ListUngroupedFacesRow, error) {
+	rows, err := q.db.Query(ctx, listUngroupedFaces, arg.SetID, arg.BatchLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -513,12 +774,7 @@ func (q *Queries) ListUngroupedFaces(ctx context.Context, modelID string) ([]*Li
 	var items []*ListUngroupedFacesRow
 	for rows.Next() {
 		var i ListUngroupedFacesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Embedding,
-			&i.SampleTs,
-			&i.VideoID,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Embedding); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
@@ -619,7 +875,18 @@ func (q *Queries) ListVideoFaces(ctx context.Context, arg *ListVideoFacesParams)
 }
 
 const listVisionChannels = `-- name: ListVisionChannels :many
-SELECT id,coalesce(nullif(uploader,''),canonical_url) AS label FROM channels ORDER BY uploader LIMIT 1000
+SELECT c.id, btrim(c.uploader) AS label
+FROM channels c
+WHERE nullif(btrim(c.uploader), '') IS NOT NULL
+  AND position('://' IN btrim(c.uploader)) = 0
+  AND EXISTS (
+    SELECT 1
+    FROM videos v
+    JOIN visual_index_sets s ON s.video_id = v.id AND s.active
+    WHERE v.channel_row_id = c.id
+  )
+ORDER BY label
+LIMIT 200
 `
 
 type ListVisionChannelsRow struct {
@@ -627,9 +894,20 @@ type ListVisionChannelsRow struct {
 	Label string      `db:"label" json:"Label"`
 }
 
-// ListVisionChannels
+// These lists are filters over the visual index, not a dump of every channel in the archive.
 //
-//	SELECT id,coalesce(nullif(uploader,''),canonical_url) AS label FROM channels ORDER BY uploader LIMIT 1000
+//	SELECT c.id, btrim(c.uploader) AS label
+//	FROM channels c
+//	WHERE nullif(btrim(c.uploader), '') IS NOT NULL
+//	  AND position('://' IN btrim(c.uploader)) = 0
+//	  AND EXISTS (
+//	    SELECT 1
+//	    FROM videos v
+//	    JOIN visual_index_sets s ON s.video_id = v.id AND s.active
+//	    WHERE v.channel_row_id = c.id
+//	  )
+//	ORDER BY label
+//	LIMIT 200
 func (q *Queries) ListVisionChannels(ctx context.Context) ([]*ListVisionChannelsRow, error) {
 	rows, err := q.db.Query(ctx, listVisionChannels)
 	if err != nil {
@@ -651,7 +929,19 @@ func (q *Queries) ListVisionChannels(ctx context.Context) ([]*ListVisionChannels
 }
 
 const listVisionCreators = `-- name: ListVisionCreators :many
-SELECT id,name AS label FROM creators ORDER BY name LIMIT 1000
+SELECT r.id, btrim(r.name) AS label
+FROM creators r
+WHERE nullif(btrim(r.name), '') IS NOT NULL
+  AND position('://' IN btrim(r.name)) = 0
+  AND EXISTS (
+    SELECT 1
+    FROM channels c
+    JOIN videos v ON v.channel_row_id = c.id
+    JOIN visual_index_sets s ON s.video_id = v.id AND s.active
+    WHERE c.creator_id = r.id
+  )
+ORDER BY label
+LIMIT 200
 `
 
 type ListVisionCreatorsRow struct {
@@ -659,9 +949,21 @@ type ListVisionCreatorsRow struct {
 	Label string      `db:"label" json:"Label"`
 }
 
-// ListVisionCreators
+// These lists are filters over the visual index, not a dump of every channel in the archive.
 //
-//	SELECT id,name AS label FROM creators ORDER BY name LIMIT 1000
+//	SELECT r.id, btrim(r.name) AS label
+//	FROM creators r
+//	WHERE nullif(btrim(r.name), '') IS NOT NULL
+//	  AND position('://' IN btrim(r.name)) = 0
+//	  AND EXISTS (
+//	    SELECT 1
+//	    FROM channels c
+//	    JOIN videos v ON v.channel_row_id = c.id
+//	    JOIN visual_index_sets s ON s.video_id = v.id AND s.active
+//	    WHERE c.creator_id = r.id
+//	  )
+//	ORDER BY label
+//	LIMIT 200
 func (q *Queries) ListVisionCreators(ctx context.Context) ([]*ListVisionCreatorsRow, error) {
 	rows, err := q.db.Query(ctx, listVisionCreators)
 	if err != nil {
@@ -715,14 +1017,14 @@ func (q *Queries) ListVisionVideos(ctx context.Context, query string) ([]*ListVi
 }
 
 const listVisualCandidates = `-- name: ListVisualCandidates :many
-SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='visual_index'
+SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id, v.availability, v.availability_at, v.transcript_coverage, v.protected, v.show_creator_id, v.deleted_at, v.purge_after, v.automation_hold, v.playable_through, v.ingest_open, v.episode_ready_eligible_at, v.comment_lexemes, v.storage_purge_claimed_at FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='visual_index'
 WHERE v.media='file' AND v.duration_seconds>0 AND (a.checked_at IS NULL OR a.checked_at<now()-interval '1 hour')
 ORDER BY a.checked_at NULLS FIRST,v.created_at DESC LIMIT 50
 `
 
 // ListVisualCandidates
 //
-//	SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='visual_index'
+//	SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id, v.availability, v.availability_at, v.transcript_coverage, v.protected, v.show_creator_id, v.deleted_at, v.purge_after, v.automation_hold, v.playable_through, v.ingest_open, v.episode_ready_eligible_at, v.comment_lexemes, v.storage_purge_claimed_at FROM videos v LEFT JOIN vision_asset_checks a ON a.video_id=v.id AND a.kind='visual_index'
 //	WHERE v.media='file' AND v.duration_seconds>0 AND (a.checked_at IS NULL OR a.checked_at<now()-interval '1 hour')
 //	ORDER BY a.checked_at NULLS FIRST,v.created_at DESC LIMIT 50
 func (q *Queries) ListVisualCandidates(ctx context.Context) ([]*Video, error) {
@@ -776,6 +1078,19 @@ func (q *Queries) ListVisualCandidates(ctx context.Context) ([]*Video, error) {
 			&i.TranscriptVersion,
 			&i.CommentCount,
 			&i.TenantID,
+			&i.Availability,
+			&i.AvailabilityAt,
+			&i.TranscriptCoverage,
+			&i.Protected,
+			&i.ShowCreatorID,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.AutomationHold,
+			&i.PlayableThrough,
+			&i.IngestOpen,
+			&i.EpisodeReadyEligibleAt,
+			&i.CommentLexemes,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -828,6 +1143,46 @@ func (q *Queries) ListVisualProgress(ctx context.Context) ([]*ListVisualProgress
 			&i.Error,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVisualSampleDistances = `-- name: ListVisualSampleDistances :many
+SELECT b.sample_ts::float8 AS sample_ts, (a.embedding <=> b.embedding)::float8 AS distance
+FROM visual_frame_embeddings a
+JOIN visual_frame_embeddings b ON b.set_id = a.set_id AND b.sample_index = a.sample_index + 1
+WHERE a.set_id = $1
+ORDER BY b.sample_index
+`
+
+type ListVisualSampleDistancesRow struct {
+	SampleTs float64 `db:"sample_ts" json:"SampleTs"`
+	Distance float64 `db:"distance" json:"Distance"`
+}
+
+// ListVisualSampleDistances
+//
+//	SELECT b.sample_ts::float8 AS sample_ts, (a.embedding <=> b.embedding)::float8 AS distance
+//	FROM visual_frame_embeddings a
+//	JOIN visual_frame_embeddings b ON b.set_id = a.set_id AND b.sample_index = a.sample_index + 1
+//	WHERE a.set_id = $1
+//	ORDER BY b.sample_index
+func (q *Queries) ListVisualSampleDistances(ctx context.Context, setID pgtype.UUID) ([]*ListVisualSampleDistancesRow, error) {
+	rows, err := q.db.Query(ctx, listVisualSampleDistances, setID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListVisualSampleDistancesRow
+	for rows.Next() {
+		var i ListVisualSampleDistancesRow
+		if err := rows.Scan(&i.SampleTs, &i.Distance); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
@@ -916,7 +1271,7 @@ func (q *Queries) NotifyVisualChange(ctx context.Context) error {
 const queueVisualRange = `-- name: QueueVisualRange :one
 INSERT INTO ml_jobs(video_id,kind,priority,transcript_hash,model_digest,prompt_version,checkpoint)
 VALUES($1,'visual_index',300,$2,$3,$4,$5)
-ON CONFLICT(video_id,kind,transcript_hash,model_digest,prompt_version) DO UPDATE SET retry_at=now(),status=CASE WHEN ml_jobs.status IN ('failed','waiting_assets','waiting_model') THEN 'queued' ELSE ml_jobs.status END
+ON CONFLICT(video_id,kind,transcript_hash,model_digest,prompt_version,input_hash) DO UPDATE SET retry_at=now(),status=CASE WHEN ml_jobs.status IN ('failed','waiting_assets','waiting_model') THEN 'queued' ELSE ml_jobs.status END
 RETURNING id
 `
 
@@ -932,7 +1287,7 @@ type QueueVisualRangeParams struct {
 //
 //	INSERT INTO ml_jobs(video_id,kind,priority,transcript_hash,model_digest,prompt_version,checkpoint)
 //	VALUES($1,'visual_index',300,$2,$3,$4,$5)
-//	ON CONFLICT(video_id,kind,transcript_hash,model_digest,prompt_version) DO UPDATE SET retry_at=now(),status=CASE WHEN ml_jobs.status IN ('failed','waiting_assets','waiting_model') THEN 'queued' ELSE ml_jobs.status END
+//	ON CONFLICT(video_id,kind,transcript_hash,model_digest,prompt_version,input_hash) DO UPDATE SET retry_at=now(),status=CASE WHEN ml_jobs.status IN ('failed','waiting_assets','waiting_model') THEN 'queued' ELSE ml_jobs.status END
 //	RETURNING id
 func (q *Queries) QueueVisualRange(ctx context.Context, arg *QueueVisualRangeParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, queueVisualRange,
@@ -961,6 +1316,78 @@ type RecordVisionAssetCheckParams struct {
 //	INSERT INTO vision_asset_checks(video_id,kind) VALUES($1,$2) ON CONFLICT(video_id,kind) DO UPDATE SET checked_at=now()
 func (q *Queries) RecordVisionAssetCheck(ctx context.Context, arg *RecordVisionAssetCheckParams) error {
 	_, err := q.db.Exec(ctx, recordVisionAssetCheck, arg.VideoID, arg.Kind)
+	return err
+}
+
+const refreshFaceRepresentatives = `-- name: RefreshFaceRepresentatives :exec
+WITH video_faces AS MATERIALIZED (
+ SELECT f.id,f.person_id FROM face_index_sets s JOIN face_observations f ON f.set_id=s.id
+ WHERE s.video_id=$2
+), video_people AS MATERIALIZED (
+ SELECT person_id AS id FROM video_faces WHERE person_id IS NOT NULL
+ UNION
+ SELECT p.id FROM video_faces f JOIN people p ON p.representative_id=f.id
+), needs_repair AS MATERIALIZED (
+ SELECT p.id FROM video_people scoped JOIN people p ON p.id=scoped.id
+ WHERE p.merged_into IS NULL AND (p.representative_id IS NULL OR NOT EXISTS(
+  SELECT 1 FROM face_observations old_face
+  JOIN face_index_sets old_set ON old_set.id=old_face.set_id
+  JOIN videos old_video ON old_video.id=old_set.video_id
+  WHERE old_face.id=p.representative_id AND old_face.person_id=p.id
+  AND old_face.eligible AND NOT old_face.dismissed AND old_set.active
+  AND old_set.status='succeeded' AND old_video.deleted_at IS NULL
+  AND COALESCE(old_video.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$1
+ ))
+)
+UPDATE people p SET representative_id=replacement.id,revision=revision+1
+FROM needs_repair affected_person
+JOIN LATERAL (
+ SELECT f.id FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+ WHERE f.person_id=affected_person.id AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$1
+ AND v.deleted_at IS NULL AND s.active AND s.status='succeeded' AND f.eligible AND NOT f.dismissed
+ ORDER BY f.score DESC,s.updated_at DESC,f.sample_ts,f.id LIMIT 1
+) replacement ON true
+WHERE p.id=affected_person.id AND p.merged_into IS NULL
+`
+
+type RefreshFaceRepresentativesParams struct {
+	TenantID pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	VideoID  pgtype.UUID `db:"video_id" json:"VideoID"`
+}
+
+// Repair people affected by this video, including representatives from retired
+// sets. A replacement may come from any current index in the same tenant.
+//
+//	WITH video_faces AS MATERIALIZED (
+//	 SELECT f.id,f.person_id FROM face_index_sets s JOIN face_observations f ON f.set_id=s.id
+//	 WHERE s.video_id=$2
+//	), video_people AS MATERIALIZED (
+//	 SELECT person_id AS id FROM video_faces WHERE person_id IS NOT NULL
+//	 UNION
+//	 SELECT p.id FROM video_faces f JOIN people p ON p.representative_id=f.id
+//	), needs_repair AS MATERIALIZED (
+//	 SELECT p.id FROM video_people scoped JOIN people p ON p.id=scoped.id
+//	 WHERE p.merged_into IS NULL AND (p.representative_id IS NULL OR NOT EXISTS(
+//	  SELECT 1 FROM face_observations old_face
+//	  JOIN face_index_sets old_set ON old_set.id=old_face.set_id
+//	  JOIN videos old_video ON old_video.id=old_set.video_id
+//	  WHERE old_face.id=p.representative_id AND old_face.person_id=p.id
+//	  AND old_face.eligible AND NOT old_face.dismissed AND old_set.active
+//	  AND old_set.status='succeeded' AND old_video.deleted_at IS NULL
+//	  AND COALESCE(old_video.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$1
+//	 ))
+//	)
+//	UPDATE people p SET representative_id=replacement.id,revision=revision+1
+//	FROM needs_repair affected_person
+//	JOIN LATERAL (
+//	 SELECT f.id FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+//	 WHERE f.person_id=affected_person.id AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$1
+//	 AND v.deleted_at IS NULL AND s.active AND s.status='succeeded' AND f.eligible AND NOT f.dismissed
+//	 ORDER BY f.score DESC,s.updated_at DESC,f.sample_ts,f.id LIMIT 1
+//	) replacement ON true
+//	WHERE p.id=affected_person.id AND p.merged_into IS NULL
+func (q *Queries) RefreshFaceRepresentatives(ctx context.Context, arg *RefreshFaceRepresentativesParams) error {
+	_, err := q.db.Exec(ctx, refreshFaceRepresentatives, arg.TenantID, arg.VideoID)
 	return err
 }
 
@@ -1012,15 +1439,52 @@ func (q *Queries) RestoreFaceCorrections(ctx context.Context, setID pgtype.UUID)
 	return err
 }
 
+const restoreNamedFaceAssignments = `-- name: RestoreNamedFaceAssignments :exec
+WITH matches AS (
+ SELECT f.id,old.person_id,row_number() OVER(PARTITION BY f.id ORDER BY face_box_iou(f.box,old.box) DESC,old.id) AS rank
+ FROM face_observations f JOIN face_index_sets current ON current.id=f.set_id
+ JOIN face_index_sets prior ON prior.video_id=current.video_id AND prior.asset_fingerprint=current.asset_fingerprint
+ AND prior.id<>current.id AND prior.active AND prior.status='succeeded'
+ JOIN face_observations old ON old.set_id=prior.id AND old.person_id IS NOT NULL AND NOT old.dismissed
+ JOIN people p ON p.id=old.person_id AND p.merged_into IS NULL AND NOT p.hidden AND btrim(p.name)<>''
+ WHERE current.id=$1 AND f.assignment='unassigned' AND f.person_id IS NULL AND NOT f.dismissed
+ AND abs(f.sample_ts-old.sample_ts)<0.2 AND face_box_iou(f.box,old.box)>0.5
+), unambiguous AS (SELECT id FROM matches GROUP BY id HAVING count(DISTINCT person_id)=1)
+UPDATE face_observations f SET person_id=m.person_id,assignment='automatic'
+FROM matches m JOIN unambiguous u ON u.id=m.id WHERE f.id=m.id AND m.rank=1
+`
+
+// Carry a named identity across model recipes by the same source frame and box,
+// never by comparing embeddings from different models. Manual corrections run next.
+//
+//	WITH matches AS (
+//	 SELECT f.id,old.person_id,row_number() OVER(PARTITION BY f.id ORDER BY face_box_iou(f.box,old.box) DESC,old.id) AS rank
+//	 FROM face_observations f JOIN face_index_sets current ON current.id=f.set_id
+//	 JOIN face_index_sets prior ON prior.video_id=current.video_id AND prior.asset_fingerprint=current.asset_fingerprint
+//	 AND prior.id<>current.id AND prior.active AND prior.status='succeeded'
+//	 JOIN face_observations old ON old.set_id=prior.id AND old.person_id IS NOT NULL AND NOT old.dismissed
+//	 JOIN people p ON p.id=old.person_id AND p.merged_into IS NULL AND NOT p.hidden AND btrim(p.name)<>''
+//	 WHERE current.id=$1 AND f.assignment='unassigned' AND f.person_id IS NULL AND NOT f.dismissed
+//	 AND abs(f.sample_ts-old.sample_ts)<0.2 AND face_box_iou(f.box,old.box)>0.5
+//	), unambiguous AS (SELECT id FROM matches GROUP BY id HAVING count(DISTINCT person_id)=1)
+//	UPDATE face_observations f SET person_id=m.person_id,assignment='automatic'
+//	FROM matches m JOIN unambiguous u ON u.id=m.id WHERE f.id=m.id AND m.rank=1
+func (q *Queries) RestoreNamedFaceAssignments(ctx context.Context, setID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, restoreNamedFaceAssignments, setID)
+	return err
+}
+
 const resumeSelectedFaceJobs = `-- name: ResumeSelectedFaceJobs :exec
 UPDATE ml_jobs j SET status='queued',retry_at=now() FROM videos v WHERE j.video_id=v.id AND j.kind='face_index' AND j.status='paused'
-AND EXISTS(SELECT 1 FROM face_index_selections s WHERE s.enabled AND (s.video_id=v.id OR s.channel_id=v.channel_row_id))
+AND v.deleted_at IS NULL AND v.storage_purge_claimed_at IS NULL
+AND COALESCE((SELECT enabled FROM face_index_selections WHERE video_id=v.id), (SELECT s.enabled FROM face_index_selections s WHERE s.channel_id=v.channel_row_id), false)
 `
 
 // ResumeSelectedFaceJobs
 //
 //	UPDATE ml_jobs j SET status='queued',retry_at=now() FROM videos v WHERE j.video_id=v.id AND j.kind='face_index' AND j.status='paused'
-//	AND EXISTS(SELECT 1 FROM face_index_selections s WHERE s.enabled AND (s.video_id=v.id OR s.channel_id=v.channel_row_id))
+//	AND v.deleted_at IS NULL AND v.storage_purge_claimed_at IS NULL
+//	AND COALESCE((SELECT enabled FROM face_index_selections WHERE video_id=v.id), (SELECT s.enabled FROM face_index_selections s WHERE s.channel_id=v.channel_row_id), false)
 func (q *Queries) ResumeSelectedFaceJobs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, resumeSelectedFaceJobs)
 	return err
@@ -1168,7 +1632,7 @@ func (q *Queries) SaveVisualEmbedding(ctx context.Context, arg *SaveVisualEmbedd
 }
 
 const searchPeople = `-- name: SearchPeople :many
-SELECT p.id, p.name, p.creator_id, p.representative_id, p.hidden, p.revision, p.merged_into, p.created_at,f.frame_ref,s.video_id,f.sample_ts FROM people p LEFT JOIN face_observations f ON f.id=p.representative_id LEFT JOIN face_index_sets s ON s.id=f.set_id
+SELECT p.id, p.name, p.creator_id, p.representative_id, p.hidden, p.revision, p.merged_into, p.created_at, p.aliases, p.wiki_slug, p.wiki_tree, p.text_style, p.color,f.frame_ref,s.video_id,f.sample_ts FROM people p LEFT JOIN face_observations f ON f.id=p.representative_id LEFT JOIN face_index_sets s ON s.id=f.set_id
 WHERE p.merged_into IS NULL AND (NOT p.hidden OR $1::boolean) AND p.name ILIKE '%'||$2::text||'%' ORDER BY p.name,p.id LIMIT 100
 `
 
@@ -1186,6 +1650,11 @@ type SearchPeopleRow struct {
 	Revision         int32              `db:"revision" json:"Revision"`
 	MergedInto       pgtype.UUID        `db:"merged_into" json:"MergedInto"`
 	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Aliases          []string           `db:"aliases" json:"Aliases"`
+	WikiSlug         *string            `db:"wiki_slug" json:"WikiSlug"`
+	WikiTree         *string            `db:"wiki_tree" json:"WikiTree"`
+	TextStyle        []byte             `db:"text_style" json:"TextStyle"`
+	Color            *string            `db:"color" json:"Color"`
 	FrameRef         *string            `db:"frame_ref" json:"FrameRef"`
 	VideoID          pgtype.UUID        `db:"video_id" json:"VideoID"`
 	SampleTs         *float64           `db:"sample_ts" json:"SampleTs"`
@@ -1193,7 +1662,7 @@ type SearchPeopleRow struct {
 
 // SearchPeople
 //
-//	SELECT p.id, p.name, p.creator_id, p.representative_id, p.hidden, p.revision, p.merged_into, p.created_at,f.frame_ref,s.video_id,f.sample_ts FROM people p LEFT JOIN face_observations f ON f.id=p.representative_id LEFT JOIN face_index_sets s ON s.id=f.set_id
+//	SELECT p.id, p.name, p.creator_id, p.representative_id, p.hidden, p.revision, p.merged_into, p.created_at, p.aliases, p.wiki_slug, p.wiki_tree, p.text_style, p.color,f.frame_ref,s.video_id,f.sample_ts FROM people p LEFT JOIN face_observations f ON f.id=p.representative_id LEFT JOIN face_index_sets s ON s.id=f.set_id
 //	WHERE p.merged_into IS NULL AND (NOT p.hidden OR $1::boolean) AND p.name ILIKE '%'||$2::text||'%' ORDER BY p.name,p.id LIMIT 100
 func (q *Queries) SearchPeople(ctx context.Context, arg *SearchPeopleParams) ([]*SearchPeopleRow, error) {
 	rows, err := q.db.Query(ctx, searchPeople, arg.IncludeHidden, arg.Query)
@@ -1213,6 +1682,11 @@ func (q *Queries) SearchPeople(ctx context.Context, arg *SearchPeopleParams) ([]
 			&i.Revision,
 			&i.MergedInto,
 			&i.CreatedAt,
+			&i.Aliases,
+			&i.WikiSlug,
+			&i.WikiTree,
+			&i.TextStyle,
+			&i.Color,
 			&i.FrameRef,
 			&i.VideoID,
 			&i.SampleTs,
@@ -1344,7 +1818,10 @@ func (q *Queries) SelectFaceVideo(ctx context.Context, arg *SelectFaceVideoParam
 
 const setPersonRepresentative = `-- name: SetPersonRepresentative :execrows
 UPDATE people p SET representative_id=$1,revision=revision+1
-WHERE p.id=$2 AND p.merged_into IS NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.id=$1 AND f.person_id=p.id AND NOT f.dismissed)
+WHERE p.id=$2 AND p.merged_into IS NULL AND EXISTS(
+ SELECT 1 FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+ WHERE f.id=$1 AND f.person_id=p.id AND f.eligible AND NOT f.dismissed AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+)
 `
 
 type SetPersonRepresentativeParams struct {
@@ -1355,7 +1832,10 @@ type SetPersonRepresentativeParams struct {
 // SetPersonRepresentative
 //
 //	UPDATE people p SET representative_id=$1,revision=revision+1
-//	WHERE p.id=$2 AND p.merged_into IS NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.id=$1 AND f.person_id=p.id AND NOT f.dismissed)
+//	WHERE p.id=$2 AND p.merged_into IS NULL AND EXISTS(
+//	 SELECT 1 FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+//	 WHERE f.id=$1 AND f.person_id=p.id AND f.eligible AND NOT f.dismissed AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+//	)
 func (q *Queries) SetPersonRepresentative(ctx context.Context, arg *SetPersonRepresentativeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setPersonRepresentative, arg.FaceID, arg.PersonID)
 	if err != nil {
@@ -1364,9 +1844,82 @@ func (q *Queries) SetPersonRepresentative(ctx context.Context, arg *SetPersonRep
 	return result.RowsAffected(), nil
 }
 
+const similarPeopleForPerson = `-- name: SimilarPeopleForPerson :many
+WITH source_observations AS (
+ SELECT f.embedding
+ FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+ WHERE f.person_id=$1 AND f.eligible AND NOT f.dismissed
+ AND s.model_id=$2 AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+ AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$3
+), candidate_distances AS (
+ SELECT p.id AS person_id,p.name,(source.embedding <=> f.embedding)::float8 AS distance
+ FROM source_observations source
+ JOIN face_observations f ON f.person_id IS NOT NULL
+ JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id JOIN people p ON p.id=f.person_id
+ WHERE p.id<>$1 AND p.merged_into IS NULL AND NOT p.hidden AND f.eligible AND NOT f.dismissed
+ AND s.model_id=$2 AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+ AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$3
+), nearest_per_person AS (
+ SELECT person_id,name,min(distance)::float8 AS distance FROM candidate_distances GROUP BY person_id,name
+)
+SELECT person_id,name,distance FROM nearest_per_person WHERE distance<=0.4 ORDER BY distance,person_id LIMIT 6
+`
+
+type SimilarPeopleForPersonParams struct {
+	PersonID pgtype.UUID `db:"person_id" json:"PersonID"`
+	ModelID  string      `db:"model_id" json:"ModelID"`
+	TenantID pgtype.UUID `db:"tenant_id" json:"TenantID"`
+}
+
+type SimilarPeopleForPersonRow struct {
+	PersonID pgtype.UUID `db:"person_id" json:"PersonID"`
+	Name     string      `db:"name" json:"Name"`
+	Distance float64     `db:"distance" json:"Distance"`
+}
+
+// SimilarPeopleForPerson
+//
+//	WITH source_observations AS (
+//	 SELECT f.embedding
+//	 FROM face_observations f JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id
+//	 WHERE f.person_id=$1 AND f.eligible AND NOT f.dismissed
+//	 AND s.model_id=$2 AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+//	 AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$3
+//	), candidate_distances AS (
+//	 SELECT p.id AS person_id,p.name,(source.embedding <=> f.embedding)::float8 AS distance
+//	 FROM source_observations source
+//	 JOIN face_observations f ON f.person_id IS NOT NULL
+//	 JOIN face_index_sets s ON s.id=f.set_id JOIN videos v ON v.id=s.video_id JOIN people p ON p.id=f.person_id
+//	 WHERE p.id<>$1 AND p.merged_into IS NULL AND NOT p.hidden AND f.eligible AND NOT f.dismissed
+//	 AND s.model_id=$2 AND s.active AND s.status='succeeded' AND v.deleted_at IS NULL
+//	 AND COALESCE(v.tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)=$3
+//	), nearest_per_person AS (
+//	 SELECT person_id,name,min(distance)::float8 AS distance FROM candidate_distances GROUP BY person_id,name
+//	)
+//	SELECT person_id,name,distance FROM nearest_per_person WHERE distance<=0.4 ORDER BY distance,person_id LIMIT 6
+func (q *Queries) SimilarPeopleForPerson(ctx context.Context, arg *SimilarPeopleForPersonParams) ([]*SimilarPeopleForPersonRow, error) {
+	rows, err := q.db.Query(ctx, similarPeopleForPerson, arg.PersonID, arg.ModelID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*SimilarPeopleForPersonRow
+	for rows.Next() {
+		var i SimilarPeopleForPersonRow
+		if err := rows.Scan(&i.PersonID, &i.Name, &i.Distance); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updatePerson = `-- name: UpdatePerson :one
 UPDATE people SET name=COALESCE($1,name),hidden=COALESCE($2,hidden),creator_id=COALESCE($3,creator_id),
-representative_id=COALESCE($4,representative_id),revision=revision+1 WHERE id=$5 AND revision=$6 AND merged_into IS NULL RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at
+representative_id=COALESCE($4,representative_id),revision=revision+1 WHERE id=$5 AND revision=$6 AND merged_into IS NULL RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at, aliases, wiki_slug, wiki_tree, text_style, color
 `
 
 type UpdatePersonParams struct {
@@ -1381,7 +1934,7 @@ type UpdatePersonParams struct {
 // UpdatePerson
 //
 //	UPDATE people SET name=COALESCE($1,name),hidden=COALESCE($2,hidden),creator_id=COALESCE($3,creator_id),
-//	representative_id=COALESCE($4,representative_id),revision=revision+1 WHERE id=$5 AND revision=$6 AND merged_into IS NULL RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at
+//	representative_id=COALESCE($4,representative_id),revision=revision+1 WHERE id=$5 AND revision=$6 AND merged_into IS NULL RETURNING id, name, creator_id, representative_id, hidden, revision, merged_into, created_at, aliases, wiki_slug, wiki_tree, text_style, color
 func (q *Queries) UpdatePerson(ctx context.Context, arg *UpdatePersonParams) (*Person, error) {
 	row := q.db.QueryRow(ctx, updatePerson,
 		arg.Name,
@@ -1401,6 +1954,11 @@ func (q *Queries) UpdatePerson(ctx context.Context, arg *UpdatePersonParams) (*P
 		&i.Revision,
 		&i.MergedInto,
 		&i.CreatedAt,
+		&i.Aliases,
+		&i.WikiSlug,
+		&i.WikiTree,
+		&i.TextStyle,
+		&i.Color,
 	)
 	return &i, err
 }

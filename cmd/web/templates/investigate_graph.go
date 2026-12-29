@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"thirdcoast.systems/rewind/pkg/utils/commentfmt"
 )
 
 // InvestigateGraph is the desk's node/edge map of actors and campaigns.
@@ -34,6 +36,12 @@ type InvestigateGraphEdge struct {
 	ToLabel   string
 }
 
+// graphLabel is the visible form of a commenter or campaign name. Kick chat
+// stores custom emoji as [emote:id:name] tokens; those become the emote name.
+func graphLabel(s string) string {
+	return strings.TrimSpace(commentfmt.NormalizeEmotes(s))
+}
+
 // BuildInvestigateGraph turns watchlist, flags, campaigns, and extra edges into a graph.
 func BuildInvestigateGraph(watch []InvestigateWatchItem, flags []InvestigateFlagItem, camps []InvestigateCampaignItem, extra []InvestigateGraphEdge) InvestigateGraph {
 	nodes := map[string]InvestigateGraphNode{}
@@ -44,7 +52,7 @@ func BuildInvestigateGraph(watch []InvestigateWatchItem, flags []InvestigateFlag
 		key := "commenter:" + id
 		if existing, ok := nodes[key]; ok {
 			if label != "" && (existing.Label == "" || existing.Label == id) {
-				existing.Label = label
+				existing.Label = graphLabel(label)
 			}
 			if existing.Meta == "watch" || meta == "" {
 				nodes[key] = existing
@@ -59,6 +67,7 @@ func BuildInvestigateGraph(watch []InvestigateWatchItem, flags []InvestigateFlag
 		if label == "" {
 			label = id
 		}
+		label = graphLabel(label)
 		nodes[key] = InvestigateGraphNode{
 			ID: key, Kind: "commenter", Label: label,
 			Href: "/investigate/commenters/" + id, Meta: meta,
@@ -75,6 +84,7 @@ func BuildInvestigateGraph(watch []InvestigateWatchItem, flags []InvestigateFlag
 		if label == "" {
 			label = kind
 		}
+		label = graphLabel(label)
 		nodes[key] = InvestigateGraphNode{
 			ID: key, Kind: "campaign", Label: label,
 			Href: "/investigate/campaigns/" + id, Meta: kind,

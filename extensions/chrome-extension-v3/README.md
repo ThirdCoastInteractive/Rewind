@@ -17,6 +17,8 @@ Example (recommended for non-local deployments):
 `EXTENSION_ALLOWED_CLIENT_IDS=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
 
 ## Load unpacked
+
+Users download a zip of this folder from **Settings → Extension**. This directory is the source.
 1. Open `chrome://extensions/`
 2. Enable Developer Mode
 3. Click “Load unpacked”
@@ -47,5 +49,5 @@ After changing shared files, run:
 - Token is stored in `chrome.storage.local`.
 - No cookie-session auth is used for extension endpoints.
 - Cookies are optional and toggleable per site; when enabled, the popup uploads a Netscape-format cookie file via `/api/extension/cookies` before archiving. Cookies are still recommended for Kick.
-- On a detected live tab the primary button becomes **Start archiving this stream**, with optional **From the beginning** and **Wait for stream (minutes)** controls. The popup inspects the active tab on demand (no always-on content script) and may send a harvested HLS/DASH `media_url`.
-- X broadcasts (`x.com/i/broadcasts/…` and `/i/events/…`, including `twitter.com`) are live while the page shows a LIVE chip, “Started … ago”, or a player with no end. The archive keeps the page URL so yt-dlp can refresh the playlist. Leave **Send cookies** on for restricted broadcasts.
+- On a detected live tab the primary button becomes **Start archiving this stream**, with optional **From the beginning** and **Wait for stream (minutes)** controls. The popup inspects the active tab on demand and may send a harvested HLS/DASH `media_url`. On supported playable YouTube watch, Kick channel/VOD, and Twitch channel/VOD pages, a collapsed **Rewind marks** control appears in normal page flow below the player metadata/actions. It does not overlay navigation or playback controls. It is hidden on feeds, search, directory, and other non-watch/listing pages. Installing an updated extension package is required to receive changes; an already installed copy does not update from this source checkout.
+- X broadcasts (`x.com/i/broadcasts/…` and `/i/events/…`, including `twitter.com`) are live while the page shows a live badge or a player with no end. The archive keeps the page URL so yt-dlp can refresh the playlist. Leave **Send cookies** on for restricted broadcasts.

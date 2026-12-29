@@ -1,0 +1,171 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/09c42075/thumb_916.jpg",
+ "video": "2e5534ff-816e-5b30-a2df-c24300328c87",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#FF2A2A",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#FF2A2A"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#1A0606"
+  },
+  {
+   "type": "frame",
+   "t": 186.2,
+   "crop": [
+    297.3,
+    0.0,
+    1622.7,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 183.1,
+   "crop": [
+    864.0,
+    301.5,
+    1920.0,
+    913.9
+   ],
+   "box": [
+    40,
+    1300,
+    1000,
+    580
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#FF2A2A",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "MANAGED LIKE",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    540,
+    901
+   ],
+   "size": 180,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "WALTER JR. DIED",
+     "#FF2A2A"
+    ]
+   ],
+   "xy": [
+    540,
+    1085
+   ],
+   "size": 158,
+   "anchor": "center",
+   "effect": {}
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF2A2A"
+  }
+ ]
+}

@@ -1,87 +1,63 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Rewind Extension Settings</title>
-    <style>
-      :root { color-scheme: dark; }
-      body {
-        margin: 0;
-        background: #000;
-        color: #fff;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-      }
-      .wrap { max-width: 720px; margin: 0 auto; padding: 18px; }
-      .card { border: 2px solid rgba(255,255,255,0.12); padding: 14px; margin-bottom: 12px; }
-      .title { font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
-      label { display: block; margin-top: 10px; font-size: 12px; color: rgba(255,255,255,0.75); }
-      input {
-        width: 100%;
-        box-sizing: border-box;
-        margin-top: 6px;
-        padding: 10px;
-        border: 2px solid rgba(255,255,255,0.2);
-        background: transparent;
-        color: #fff;
-        font-family: inherit;
-      }
-      .btn {
-        border: 2px solid rgba(255,255,255,0.2);
-        background: transparent;
-        color: #fff;
-        padding: 10px 12px;
-        text-transform: uppercase;
-        letter-spacing: 0.12em;
-        font-size: 12px;
-        cursor: pointer;
-      }
-      .btn.primary { border-color: rgba(255,255,255,0.6); }
-      .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
-      .row .btn { flex: 1; min-width: 180px; }
-      .muted { margin-top: 8px; font-size: 12px; color: rgba(255,255,255,0.65); }
-      .status { font-size: 12px; margin-top: 10px; }
-      .ok { color: #86efac; }
-      .bad { color: #fca5a5; }
-      .msg { margin-top: 10px; font-size: 12px; border: 2px solid rgba(255,255,255,0.2); padding: 10px; }
-    </style>
-  </head>
-  <body>
-    <div class="wrap">
-      <div class="card">
-        <div class="title">Rewind Extension</div>
-        <div class="muted">Configure your server and sign in.</div>
-      </div>
-
-      <div class="card">
-        <div class="title">Server</div>
-        <label for="serverUrl">Server URL (example: https://rewind.example.com)</label>
-        <input id="serverUrl" type="text" placeholder="https://..." />
-        <div class="row">
-          <button id="saveBtn" class="btn primary">Save server</button>
-          <button id="testBtn" class="btn">Test status</button>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rewind extension settings</title>
+  <link rel="stylesheet" href="common/presentation.css">
+</head>
+<body class="options">
+  <main class="wrap">
+    <header><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 24"><path d="M16 2v20L1 12zM31 2v20L16 12z"/></svg>Rewind</div></header>
+    <h1>Extension settings</h1>
+    <section class="settings-row">
+      <h2>Rewind server</h2>
+      <form id="serverForm" novalidate>
+        <label for="serverUrl">Server URL</label>
+        <input id="serverUrl" type="url" required autocomplete="url" placeholder="https://rewind.example.com" spellcheck="false" aria-describedby="serverHint">
+        <p class="muted" id="serverHint">Use the address you visit to open your Rewind Library.</p>
+        <div class="actions">
+          <button type="submit" id="saveBtn" class="btn primary">Save server</button>
+          <button type="button" id="cancelBtn" class="btn" hidden>Cancel</button>
         </div>
-        <div id="saveMsg" class="msg" style="display:none"></div>
-      </div>
-
-      <div class="card">
-        <div class="title">Auth</div>
-        <div class="row">
-          <button id="loginBtn" class="btn primary">Log in</button>
-          <button id="logoutBtn" class="btn">Log out</button>
+        <p id="saveMsg" role="status" hidden></p>
+      </form>
+    </section>
+    <section class="settings-row" id="account">
+      <h2>Account</h2>
+      <div>
+        <p id="status" role="status">Checking connection…</p>
+        <div class="actions">
+          <button id="loginBtn" class="btn primary" hidden>Log in</button>
+          <button id="testBtn" class="btn" hidden>Check connection</button>
+          <button id="logoutBtn" class="btn" hidden>Log out</button>
         </div>
-        <div class="muted">Signing in opens a secure browser window.</div>
+        <p id="accountHint" class="muted" hidden></p>
       </div>
-
-      <div class="card">
-        <div class="title">Status</div>
-        <div id="status" class="status">—</div>
+    </section>
+    <section class="settings-row">
+      <h2>Player controls</h2>
+      <div class="tips">
+        <div>
+          <label class="toggle"><input id="showMarks" type="checkbox" checked>Show clip and archive controls</label>
+          <p>On YouTube, Twitch and Kick, choose Clip last 30s or use Mark start and Save clip to select a range. Archive saves the video to your Library.</p>
+        </div>
+        <div>
+          <label class="toggle"><input id="showThumbnails" type="checkbox" checked>Show Archive on YouTube thumbnails</label>
+          <p>Hover over a video to archive it without opening it.</p>
+        </div>
+        <p id="preferencesStatus" role="status" hidden></p>
       </div>
-
-      <script src="adapter.js"></script>
-      <script src="common/rewind_common.js"></script>
-      <script src="common/options_impl.js"></script>
-      <script src="options.js"></script>
-    </div>
-  </body>
+    </section>
+    <nav class="instance-links" aria-label="Open Rewind" hidden>
+      <a data-instance-path="/videos" aria-disabled="true">Library</a>
+      <a data-instance-path="/jobs" aria-disabled="true">Downloads</a>
+      <a data-instance-path="/settings" aria-disabled="true">Rewind settings</a>
+    </nav>
+  </main>
+  <script src="adapter.js"></script>
+  <script src="common/rewind_common.js"></script>
+  <script src="common/options_impl.js"></script>
+  <script src="options.js"></script>
+</body>
 </html>

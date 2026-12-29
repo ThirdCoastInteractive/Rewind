@@ -12,14 +12,14 @@ import (
 )
 
 const getDownloadJobByID = `-- name: GetDownloadJobByID :one
-SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 FROM download_jobs
 WHERE id = $1
 `
 
 // GetDownloadJobByID returns a download job by ID
 //
-//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 //	FROM download_jobs
 //	WHERE id = $1
 func (q *Queries) GetDownloadJobByID(ctx context.Context, id pgtype.UUID) (*DownloadJob, error) {
@@ -49,17 +49,20 @@ func (q *Queries) GetDownloadJobByID(ctx context.Context, id pgtype.UUID) (*Down
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
 
 const getHomeStats = `-- name: GetHomeStats :one
 SELECT
-    (SELECT COUNT(*)::bigint FROM videos) AS video_count,
+    (SELECT COUNT(*)::bigint FROM videos WHERE deleted_at IS NULL) AS video_count,
     (SELECT COUNT(*)::bigint FROM clips) AS clip_count,
     (SELECT COUNT(*)::bigint FROM stitch_projects) AS stitch_count,
-    (SELECT COALESCE(SUM(file_size), 0)::bigint FROM videos WHERE file_size IS NOT NULL) AS storage_bytes,
-    (SELECT COALESCE(SUM(duration_seconds), 0)::bigint FROM videos WHERE duration_seconds IS NOT NULL) AS total_duration_seconds
+    (SELECT COALESCE(SUM(file_size), 0)::bigint FROM videos WHERE deleted_at IS NULL AND file_size IS NOT NULL) AS storage_bytes,
+    (SELECT COALESCE(SUM(duration_seconds), 0)::bigint FROM videos WHERE deleted_at IS NULL AND duration_seconds IS NOT NULL) AS total_duration_seconds
 `
 
 type GetHomeStatsRow struct {
@@ -73,11 +76,11 @@ type GetHomeStatsRow struct {
 // GetHomeStats returns aggregate stats for the home page dashboard
 //
 //	SELECT
-//	    (SELECT COUNT(*)::bigint FROM videos) AS video_count,
+//	    (SELECT COUNT(*)::bigint FROM videos WHERE deleted_at IS NULL) AS video_count,
 //	    (SELECT COUNT(*)::bigint FROM clips) AS clip_count,
 //	    (SELECT COUNT(*)::bigint FROM stitch_projects) AS stitch_count,
-//	    (SELECT COALESCE(SUM(file_size), 0)::bigint FROM videos WHERE file_size IS NOT NULL) AS storage_bytes,
-//	    (SELECT COALESCE(SUM(duration_seconds), 0)::bigint FROM videos WHERE duration_seconds IS NOT NULL) AS total_duration_seconds
+//	    (SELECT COALESCE(SUM(file_size), 0)::bigint FROM videos WHERE deleted_at IS NULL AND file_size IS NOT NULL) AS storage_bytes,
+//	    (SELECT COALESCE(SUM(duration_seconds), 0)::bigint FROM videos WHERE deleted_at IS NULL AND duration_seconds IS NOT NULL) AS total_duration_seconds
 func (q *Queries) GetHomeStats(ctx context.Context) (*GetHomeStatsRow, error) {
 	row := q.db.QueryRow(ctx, getHomeStats)
 	var i GetHomeStatsRow
@@ -92,16 +95,16 @@ func (q *Queries) GetHomeStats(ctx context.Context) (*GetHomeStatsRow, error) {
 }
 
 const getVideoByID = `-- name: GetVideoByID :one
-SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 FROM videos
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 `
 
 // GetVideoByID returns a video by ID
 //
-//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 //	FROM videos
-//	WHERE id = $1
+//	WHERE id = $1 AND deleted_at IS NULL
 func (q *Queries) GetVideoByID(ctx context.Context, id pgtype.UUID) (*Video, error) {
 	row := q.db.QueryRow(ctx, getVideoByID, id)
 	var i Video
@@ -147,26 +150,234 @@ func (q *Queries) GetVideoByID(ctx context.Context, id pgtype.UUID) (*Video, err
 		&i.TranscriptVersion,
 		&i.CommentCount,
 		&i.TenantID,
+		&i.Availability,
+		&i.AvailabilityAt,
+		&i.TranscriptCoverage,
+		&i.Protected,
+		&i.ShowCreatorID,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.AutomationHold,
+		&i.PlayableThrough,
+		&i.IngestOpen,
+		&i.EpisodeReadyEligibleAt,
+		&i.CommentLexemes,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
 
+const getVideoEffectiveCreatorID = `-- name: GetVideoEffectiveCreatorID :one
+SELECT evs.show_creator_id AS effective_creator_id
+FROM videos v
+LEFT JOIN LATERAL (
+    SELECT show_creator_id FROM effective_video_shows
+    WHERE video_id=v.id ORDER BY created_at NULLS LAST,show_creator_id LIMIT 1
+) evs ON true
+WHERE v.id = $1
+`
+
+// GetVideoEffectiveCreatorID is the deterministic default for existing
+// single-creator consumers: earliest explicit link, then channel fallback.
+//
+//	SELECT evs.show_creator_id AS effective_creator_id
+//	FROM videos v
+//	LEFT JOIN LATERAL (
+//	    SELECT show_creator_id FROM effective_video_shows
+//	    WHERE video_id=v.id ORDER BY created_at NULLS LAST,show_creator_id LIMIT 1
+//	) evs ON true
+//	WHERE v.id = $1
+func (q *Queries) GetVideoEffectiveCreatorID(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getVideoEffectiveCreatorID, id)
+	var effective_creator_id pgtype.UUID
+	err := row.Scan(&effective_creator_id)
+	return effective_creator_id, err
+}
+
+const libraryPageRevision = `-- name: LibraryPageRevision :one
+SELECT md5(coalesce(string_agg(slot::text || ':' || src.key || ':' || src.value, ',' ORDER BY slot,src.key),''))::text AS revision
+FROM library_page_versions v CROSS JOIN LATERAL jsonb_each_text(v.sources) AS src
+WHERE src.key = ANY($1::text[])
+`
+
+// LibraryPageRevision
+//
+//	SELECT md5(coalesce(string_agg(slot::text || ':' || src.key || ':' || src.value, ',' ORDER BY slot,src.key),''))::text AS revision
+//	FROM library_page_versions v CROSS JOIN LATERAL jsonb_each_text(v.sources) AS src
+//	WHERE src.key = ANY($1::text[])
+func (q *Queries) LibraryPageRevision(ctx context.Context, dependencies []string) (string, error) {
+	row := q.db.QueryRow(ctx, libraryPageRevision, dependencies)
+	var revision string
+	err := row.Scan(&revision)
+	return revision, err
+}
+
+const libraryTranscriptHits = `-- name: LibraryTranscriptHits :one
+WITH selected AS MATERIALIZED (
+    SELECT slot FROM library_rank_terms
+    WHERE query_text=to_tsquery('simple',$1::text)::text
+), position_keys AS MATERIALIZED (
+    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM selected)
+                THEN library_query_keys($1::text) END AS keys
+), partial_vectors AS MATERIALIZED (
+    -- Assemble only requested groups, preserving the original word offsets.
+    -- Require all groups and recheck the complete query before ranking.
+    SELECT h.video_id,h.transcript_id,string_agg(h.fragment,' ')::tsvector AS doc
+    FROM library_transcript_positions h
+    WHERE h.tenant_id=$2::uuid
+      AND (SELECT keys IS NOT NULL FROM position_keys)
+      AND h.prefix=ANY((SELECT keys FROM position_keys)::text[])
+    GROUP BY h.video_id,h.transcript_id
+    HAVING count(*)=(SELECT cardinality(keys) FROM position_keys)
+), candidates AS (
+    SELECT s.video_id,s.transcript_id,s.scores[t.slot] AS score
+    FROM selected t CROSS JOIN library_transcript_scores s
+    WHERE s.tenant_id=$2::uuid AND s.scores[t.slot] IS NOT NULL
+    UNION ALL
+    SELECT v.video_id,v.transcript_id,ts_rank_cd(v.doc,to_tsquery('simple',$1::text))
+    FROM partial_vectors v WHERE v.doc @@ to_tsquery('simple',$1::text)
+    UNION ALL
+    SELECT pt.video_id,pt.transcript_id,ts_rank_cd(pt.search,to_tsquery('simple',$1::text))
+    FROM playable_transcripts pt
+    WHERE NOT EXISTS (SELECT 1 FROM selected) AND (SELECT keys IS NULL FROM position_keys)
+      AND pt.tenant_id=$2::uuid
+      AND pt.search @@ to_tsquery('simple',$1::text)
+), best AS (
+    SELECT DISTINCT ON (video_id) video_id,transcript_id,score
+    FROM candidates ORDER BY video_id,score DESC,transcript_id
+)
+SELECT coalesce(jsonb_agg(jsonb_build_array(video_id,score*3,transcript_id)), '[]'::jsonb)::jsonb AS hits
+FROM best
+`
+
+type LibraryTranscriptHitsParams struct {
+	Tsquery  string      `db:"tsquery" json:"Tsquery"`
+	TenantID pgtype.UUID `db:"tenant_id" json:"TenantID"`
+}
+
+// Match the canonical tsquery, including whether it is an exact word or
+// a prefix. Non-dictionary queries retain the GIN / custom plan path.
+//
+//	WITH selected AS MATERIALIZED (
+//	    SELECT slot FROM library_rank_terms
+//	    WHERE query_text=to_tsquery('simple',$1::text)::text
+//	), position_keys AS MATERIALIZED (
+//	    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM selected)
+//	                THEN library_query_keys($1::text) END AS keys
+//	), partial_vectors AS MATERIALIZED (
+//	    -- Assemble only requested groups, preserving the original word offsets.
+//	    -- Require all groups and recheck the complete query before ranking.
+//	    SELECT h.video_id,h.transcript_id,string_agg(h.fragment,' ')::tsvector AS doc
+//	    FROM library_transcript_positions h
+//	    WHERE h.tenant_id=$2::uuid
+//	      AND (SELECT keys IS NOT NULL FROM position_keys)
+//	      AND h.prefix=ANY((SELECT keys FROM position_keys)::text[])
+//	    GROUP BY h.video_id,h.transcript_id
+//	    HAVING count(*)=(SELECT cardinality(keys) FROM position_keys)
+//	), candidates AS (
+//	    SELECT s.video_id,s.transcript_id,s.scores[t.slot] AS score
+//	    FROM selected t CROSS JOIN library_transcript_scores s
+//	    WHERE s.tenant_id=$2::uuid AND s.scores[t.slot] IS NOT NULL
+//	    UNION ALL
+//	    SELECT v.video_id,v.transcript_id,ts_rank_cd(v.doc,to_tsquery('simple',$1::text))
+//	    FROM partial_vectors v WHERE v.doc @@ to_tsquery('simple',$1::text)
+//	    UNION ALL
+//	    SELECT pt.video_id,pt.transcript_id,ts_rank_cd(pt.search,to_tsquery('simple',$1::text))
+//	    FROM playable_transcripts pt
+//	    WHERE NOT EXISTS (SELECT 1 FROM selected) AND (SELECT keys IS NULL FROM position_keys)
+//	      AND pt.tenant_id=$2::uuid
+//	      AND pt.search @@ to_tsquery('simple',$1::text)
+//	), best AS (
+//	    SELECT DISTINCT ON (video_id) video_id,transcript_id,score
+//	    FROM candidates ORDER BY video_id,score DESC,transcript_id
+//	)
+//	SELECT coalesce(jsonb_agg(jsonb_build_array(video_id,score*3,transcript_id)), '[]'::jsonb)::jsonb AS hits
+//	FROM best
+func (q *Queries) LibraryTranscriptHits(ctx context.Context, arg *LibraryTranscriptHitsParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, libraryTranscriptHits, arg.Tsquery, arg.TenantID)
+	var hits []byte
+	err := row.Scan(&hits)
+	return hits, err
+}
+
+const libraryTranscriptRevision = `-- name: LibraryTranscriptRevision :one
+SELECT md5(coalesce(string_agg(revision::text, ',' ORDER BY revision), ''))::text AS revision
+FROM playable_transcripts WHERE tenant_id = $1::uuid
+`
+
+// Each projected vector has a unique sequence number. Hashing the ordered
+// set catches removals and out-of-order commits without a shared write lock.
+//
+//	SELECT md5(coalesce(string_agg(revision::text, ',' ORDER BY revision), ''))::text AS revision
+//	FROM playable_transcripts WHERE tenant_id = $1::uuid
+func (q *Queries) LibraryTranscriptRevision(ctx context.Context, tenantID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, libraryTranscriptRevision, tenantID)
+	var revision string
+	err := row.Scan(&revision)
+	return revision, err
+}
+
 const listCatalogCandidates = `-- name: ListCatalogCandidates :many
-WITH params AS (
+WITH params AS NOT MATERIALIZED (
     SELECT NULLIF(btrim(COALESCE($3::text, '')), '') AS tsq
-), hits AS (
-    SELECT v.id AS video_id,
-           COALESCE((v.search @@ to_tsquery('simple', p.tsq)), FALSE)::boolean AS metadata_match,
-           EXISTS (SELECT 1 FROM video_comments c WHERE c.video_id = v.id AND c.search @@ to_tsquery('simple', p.tsq)) AS comment_match,
-           EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id = v.id AND t.search @@ to_tsquery('simple', p.tsq)) AS transcript_match,
-           EXISTS (SELECT 1 FROM context_windows cw WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq)) AS context_window_match
-    FROM videos v CROSS JOIN params p
-    WHERE p.tsq IS NOT NULL AND (
-        v.search @@ to_tsquery('simple', p.tsq)
-        OR EXISTS (SELECT 1 FROM video_comments c WHERE c.video_id = v.id AND c.search @@ to_tsquery('simple', p.tsq))
-        OR EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id = v.id AND t.search @@ to_tsquery('simple', p.tsq))
-        OR EXISTS (SELECT 1 FROM context_windows cw WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq))
-    )
+),
+q AS NOT MATERIALIZED (
+    SELECT tsq, to_tsquery('simple', tsq) AS query,
+           COALESCE($9::boolean, FALSE) AS library_only
+    FROM params
+    WHERE tsq IS NOT NULL
+),
+meta_hits AS (
+    SELECT v.id AS video_id
+    FROM videos v
+    JOIN q ON TRUE
+    WHERE v.media = 'metadata'
+      AND v.deleted_at IS NULL
+      AND v.search @@ q.query
+      AND (NOT q.library_only OR (
+          v.tenant_id = $10::uuid
+          AND (to_tsvector('simple', COALESCE(v.title, '')) @@ q.query
+               OR to_tsvector('simple', COALESCE(v.description, '')) @@ q.query)
+      ))
+),
+comment_hits AS (
+    SELECT c.video_id
+    FROM q
+    CROSS JOIN LATERAL catalog_comment_video_ids(q.query, q.tsq) AS c(video_id)
+    WHERE NOT q.library_only
+),
+transcript_hits AS (
+    SELECT t.video_id
+    FROM q
+    CROSS JOIN LATERAL catalog_transcript_video_ids(q.query) AS t(video_id)
+    WHERE NOT q.library_only
+),
+context_hits AS (
+    SELECT DISTINCT cw.video_id
+    FROM context_windows cw
+    JOIN videos v ON v.id = cw.video_id
+    JOIN q ON TRUE
+    WHERE v.media = 'metadata'
+      AND NOT q.library_only
+      AND NOT cw.stale
+      AND cw.search @@ q.query
+),
+hits AS (
+    SELECT video_id,
+           bool_or(kind = 'metadata') AS metadata_match,
+           bool_or(kind = 'comment') AS comment_match,
+           bool_or(kind = 'transcript') AS transcript_match,
+           bool_or(kind = 'context') AS context_window_match
+    FROM (
+        SELECT video_id, 'metadata'::text AS kind FROM meta_hits
+        UNION ALL
+        SELECT video_id, 'comment'::text FROM comment_hits
+        UNION ALL
+        SELECT video_id, 'transcript'::text FROM transcript_hits
+        UNION ALL
+        SELECT video_id, 'context'::text FROM context_hits
+    ) matched
+    GROUP BY video_id
 )
 SELECT v.id, v.title, v.uploader, v.src, v.upload_date, v.duration_seconds,
        v.thumbnail_path, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle,
@@ -175,6 +386,7 @@ SELECT v.id, v.title, v.uploader, v.src, v.upload_date, v.duration_seconds,
 FROM videos v JOIN hits h ON h.video_id = v.id
 LEFT JOIN channels ch ON ch.id = v.channel_row_id
 WHERE v.media = 'metadata'
+  AND v.deleted_at IS NULL
   AND ($1::text IS NULL OR v.uploader ILIKE '%' || $1 || '%')
   AND (COALESCE(cardinality($2::text[]),0)=0
     OR (h.metadata_match AND 'metadata'=ANY($2::text[]))
@@ -185,10 +397,14 @@ WHERE v.media = 'metadata'
     OR (h.comment_match AND 'comments'=ANY($2::text[]))
     OR (h.transcript_match AND 'transcript'=ANY($2::text[]))
     OR (h.context_window_match AND 'context_windows'=ANY($2::text[])))
-  AND ($4::uuid IS NULL OR ch.creator_id = $4)
+  AND ($4::uuid IS NULL OR EXISTS (
+      SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id=$4
+  ))
   AND ($5::uuid IS NULL OR ch.id = $5)
+  AND ($6::date IS NULL OR v.upload_date >= $6::date)
+  AND ($7::date IS NULL OR v.upload_date <= $7::date)
 ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC
-LIMIT $6
+LIMIT $8
 `
 
 type ListCatalogCandidatesParams struct {
@@ -197,7 +413,11 @@ type ListCatalogCandidatesParams struct {
 	Tsquery      *string     `db:"tsquery" json:"Tsquery"`
 	CreatorID    pgtype.UUID `db:"creator_id" json:"CreatorID"`
 	ChannelRowID pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+	DateFrom     pgtype.Date `db:"date_from" json:"DateFrom"`
+	DateTo       pgtype.Date `db:"date_to" json:"DateTo"`
 	PageLimit    int32       `db:"page_limit" json:"PageLimit"`
+	LibraryOnly  *bool       `db:"library_only" json:"LibraryOnly"`
+	TenantID     pgtype.UUID `db:"tenant_id" json:"TenantID"`
 }
 
 type ListCatalogCandidatesRow struct {
@@ -219,23 +439,75 @@ type ListCatalogCandidatesRow struct {
 }
 
 // ListCatalogCandidates returns matching metadata-only rows separately from
-// playable video cards.
+// playable video cards. Only metadata rows can be candidates, so each source
+// is narrowed to that set before flags are combined. Comment matches go
+// through catalog_comment_video_ids: one comment has to match the whole
+// tsquery. A per-video lexeme union is exact for one term, a prefix, or OR,
+// and only a prefilter when the query uses AND, a phrase, or negation.
+// Transcript matches go through catalog_transcript_video_ids so the
+// transcript GIN index is used. The metadata join otherwise seq-scans
+// every transcript.
 //
-//	WITH params AS (
+//	WITH params AS NOT MATERIALIZED (
 //	    SELECT NULLIF(btrim(COALESCE($3::text, '')), '') AS tsq
-//	), hits AS (
-//	    SELECT v.id AS video_id,
-//	           COALESCE((v.search @@ to_tsquery('simple', p.tsq)), FALSE)::boolean AS metadata_match,
-//	           EXISTS (SELECT 1 FROM video_comments c WHERE c.video_id = v.id AND c.search @@ to_tsquery('simple', p.tsq)) AS comment_match,
-//	           EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id = v.id AND t.search @@ to_tsquery('simple', p.tsq)) AS transcript_match,
-//	           EXISTS (SELECT 1 FROM context_windows cw WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq)) AS context_window_match
-//	    FROM videos v CROSS JOIN params p
-//	    WHERE p.tsq IS NOT NULL AND (
-//	        v.search @@ to_tsquery('simple', p.tsq)
-//	        OR EXISTS (SELECT 1 FROM video_comments c WHERE c.video_id = v.id AND c.search @@ to_tsquery('simple', p.tsq))
-//	        OR EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id = v.id AND t.search @@ to_tsquery('simple', p.tsq))
-//	        OR EXISTS (SELECT 1 FROM context_windows cw WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq))
-//	    )
+//	),
+//	q AS NOT MATERIALIZED (
+//	    SELECT tsq, to_tsquery('simple', tsq) AS query,
+//	           COALESCE($9::boolean, FALSE) AS library_only
+//	    FROM params
+//	    WHERE tsq IS NOT NULL
+//	),
+//	meta_hits AS (
+//	    SELECT v.id AS video_id
+//	    FROM videos v
+//	    JOIN q ON TRUE
+//	    WHERE v.media = 'metadata'
+//	      AND v.deleted_at IS NULL
+//	      AND v.search @@ q.query
+//	      AND (NOT q.library_only OR (
+//	          v.tenant_id = $10::uuid
+//	          AND (to_tsvector('simple', COALESCE(v.title, '')) @@ q.query
+//	               OR to_tsvector('simple', COALESCE(v.description, '')) @@ q.query)
+//	      ))
+//	),
+//	comment_hits AS (
+//	    SELECT c.video_id
+//	    FROM q
+//	    CROSS JOIN LATERAL catalog_comment_video_ids(q.query, q.tsq) AS c(video_id)
+//	    WHERE NOT q.library_only
+//	),
+//	transcript_hits AS (
+//	    SELECT t.video_id
+//	    FROM q
+//	    CROSS JOIN LATERAL catalog_transcript_video_ids(q.query) AS t(video_id)
+//	    WHERE NOT q.library_only
+//	),
+//	context_hits AS (
+//	    SELECT DISTINCT cw.video_id
+//	    FROM context_windows cw
+//	    JOIN videos v ON v.id = cw.video_id
+//	    JOIN q ON TRUE
+//	    WHERE v.media = 'metadata'
+//	      AND NOT q.library_only
+//	      AND NOT cw.stale
+//	      AND cw.search @@ q.query
+//	),
+//	hits AS (
+//	    SELECT video_id,
+//	           bool_or(kind = 'metadata') AS metadata_match,
+//	           bool_or(kind = 'comment') AS comment_match,
+//	           bool_or(kind = 'transcript') AS transcript_match,
+//	           bool_or(kind = 'context') AS context_window_match
+//	    FROM (
+//	        SELECT video_id, 'metadata'::text AS kind FROM meta_hits
+//	        UNION ALL
+//	        SELECT video_id, 'comment'::text FROM comment_hits
+//	        UNION ALL
+//	        SELECT video_id, 'transcript'::text FROM transcript_hits
+//	        UNION ALL
+//	        SELECT video_id, 'context'::text FROM context_hits
+//	    ) matched
+//	    GROUP BY video_id
 //	)
 //	SELECT v.id, v.title, v.uploader, v.src, v.upload_date, v.duration_seconds,
 //	       v.thumbnail_path, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle,
@@ -244,6 +516,7 @@ type ListCatalogCandidatesRow struct {
 //	FROM videos v JOIN hits h ON h.video_id = v.id
 //	LEFT JOIN channels ch ON ch.id = v.channel_row_id
 //	WHERE v.media = 'metadata'
+//	  AND v.deleted_at IS NULL
 //	  AND ($1::text IS NULL OR v.uploader ILIKE '%' || $1 || '%')
 //	  AND (COALESCE(cardinality($2::text[]),0)=0
 //	    OR (h.metadata_match AND 'metadata'=ANY($2::text[]))
@@ -254,10 +527,14 @@ type ListCatalogCandidatesRow struct {
 //	    OR (h.comment_match AND 'comments'=ANY($2::text[]))
 //	    OR (h.transcript_match AND 'transcript'=ANY($2::text[]))
 //	    OR (h.context_window_match AND 'context_windows'=ANY($2::text[])))
-//	  AND ($4::uuid IS NULL OR ch.creator_id = $4)
+//	  AND ($4::uuid IS NULL OR EXISTS (
+//	      SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id=$4
+//	  ))
 //	  AND ($5::uuid IS NULL OR ch.id = $5)
+//	  AND ($6::date IS NULL OR v.upload_date >= $6::date)
+//	  AND ($7::date IS NULL OR v.upload_date <= $7::date)
 //	ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC
-//	LIMIT $6
+//	LIMIT $8
 func (q *Queries) ListCatalogCandidates(ctx context.Context, arg *ListCatalogCandidatesParams) ([]*ListCatalogCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listCatalogCandidates,
 		arg.Uploader,
@@ -265,7 +542,11 @@ func (q *Queries) ListCatalogCandidates(ctx context.Context, arg *ListCatalogCan
 		arg.Tsquery,
 		arg.CreatorID,
 		arg.ChannelRowID,
+		arg.DateFrom,
+		arg.DateTo,
 		arg.PageLimit,
+		arg.LibraryOnly,
+		arg.TenantID,
 	)
 	if err != nil {
 		return nil, err
@@ -372,7 +653,7 @@ func (q *Queries) ListDistinctUploaders(ctx context.Context) ([]string, error) {
 }
 
 const listDownloadJobsByUser = `-- name: ListDownloadJobsByUser :many
-SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 FROM download_jobs
 WHERE archived_by = $1
   AND archived = FALSE
@@ -387,7 +668,7 @@ type ListDownloadJobsByUserParams struct {
 
 // ListDownloadJobsByUser returns all download jobs for a user
 //
-//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 //	FROM download_jobs
 //	WHERE archived_by = $1
 //	  AND archived = FALSE
@@ -426,6 +707,9 @@ func (q *Queries) ListDownloadJobsByUser(ctx context.Context, arg *ListDownloadJ
 			&i.BatchTotal,
 			&i.WatchID,
 			&i.DedupeKey,
+			&i.FinishPartial,
+			&i.CancelledCleanupAt,
+			&i.CancelledWorkerActive,
 		); err != nil {
 			return nil, err
 		}
@@ -438,10 +722,10 @@ func (q *Queries) ListDownloadJobsByUser(ctx context.Context, arg *ListDownloadJ
 }
 
 const listDownloadJobsByVideoID = `-- name: ListDownloadJobsByVideoID :many
-SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 FROM download_jobs
 WHERE video_id = $1
-   OR url = $2
+   OR (md5(url) = md5($2::text) AND url = $2)
 ORDER BY created_at DESC
 `
 
@@ -453,10 +737,10 @@ type ListDownloadJobsByVideoIDParams struct {
 // ListDownloadJobsByVideoID returns all download jobs for a video.
 // Matches by video_id FK or by URL matching the video's src column.
 //
-//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 //	FROM download_jobs
 //	WHERE video_id = $1
-//	   OR url = $2
+//	   OR (md5(url) = md5($2::text) AND url = $2)
 //	ORDER BY created_at DESC
 func (q *Queries) ListDownloadJobsByVideoID(ctx context.Context, arg *ListDownloadJobsByVideoIDParams) ([]*DownloadJob, error) {
 	rows, err := q.db.Query(ctx, listDownloadJobsByVideoID, arg.VideoID, arg.VideoSrc)
@@ -491,6 +775,9 @@ func (q *Queries) ListDownloadJobsByVideoID(ctx context.Context, arg *ListDownlo
 			&i.BatchTotal,
 			&i.WatchID,
 			&i.DedupeKey,
+			&i.FinishPartial,
+			&i.CancelledCleanupAt,
+			&i.CancelledWorkerActive,
 		); err != nil {
 			return nil, err
 		}
@@ -503,18 +790,18 @@ func (q *Queries) ListDownloadJobsByVideoID(ctx context.Context, arg *ListDownlo
 }
 
 const listIngestJobsByDownloadJobIDs = `-- name: ListIngestJobsByDownloadJobIDs :many
-SELECT id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
-FROM ingest_jobs
-WHERE download_job_id = ANY($1::uuid[])
-ORDER BY created_at DESC
+SELECT ij.id, ij.created_at, ij.updated_at, ij.download_job_id, ij.status, ij.attempts, ij.last_error, ij.started_at, ij.finished_at, ij.asset_scope, ij.video_id, ij.progress, ij.scope_key
+FROM ingest_jobs ij
+WHERE ij.download_job_id = ANY($1::uuid[])
+ORDER BY ij.created_at DESC
 `
 
 // ListIngestJobsByDownloadJobIDs returns ingest jobs for a set of download job IDs.
 //
-//	SELECT id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
-//	FROM ingest_jobs
-//	WHERE download_job_id = ANY($1::uuid[])
-//	ORDER BY created_at DESC
+//	SELECT ij.id, ij.created_at, ij.updated_at, ij.download_job_id, ij.status, ij.attempts, ij.last_error, ij.started_at, ij.finished_at, ij.asset_scope, ij.video_id, ij.progress, ij.scope_key
+//	FROM ingest_jobs ij
+//	WHERE ij.download_job_id = ANY($1::uuid[])
+//	ORDER BY ij.created_at DESC
 func (q *Queries) ListIngestJobsByDownloadJobIDs(ctx context.Context, downloadJobIds []pgtype.UUID) ([]*IngestJob, error) {
 	rows, err := q.db.Query(ctx, listIngestJobsByDownloadJobIDs, downloadJobIds)
 	if err != nil {
@@ -535,7 +822,1290 @@ func (q *Queries) ListIngestJobsByDownloadJobIDs(ctx context.Context, downloadJo
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.AssetScope,
+			&i.VideoID,
+			&i.Progress,
+			&i.ScopeKey,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLibraryCards = `-- name: ListLibraryCards :many
+WITH params AS (
+    SELECT to_tsquery('simple',NULLIF(btrim($5::text),'')) AS tsq,
+           NULLIF(btrim($6::text),'') AS raw,
+           $7::text AS search_in,
+           coalesce($8::boolean,false) AS defer_transcript_snippets
+), page AS (
+    SELECT ord, (hit->>'ID')::uuid AS video_id,(hit->>'WindowID')::uuid AS window_id,
+        coalesce((hit->>'SearchMatchTitle')::boolean,false) AS search_match_title,
+        coalesce((hit->>'SearchMatchUploader')::boolean,false) AS search_match_uploader,
+        coalesce((hit->>'SearchMatchDescription')::boolean,false) AS search_match_description,
+        coalesce((hit->>'SearchMatchTags')::boolean,false) AS search_match_tags,
+        coalesce((hit->>'SearchMatchComment')::boolean,false) AS search_match_comment,
+        coalesce((hit->>'SearchMatchTranscript')::boolean,false) AS search_match_transcript,
+        coalesce((hit->>'SearchMatchContextWindow')::boolean,false) AS search_match_context_window
+    FROM jsonb_array_elements($9::jsonb) WITH ORDINALITY AS hits(hit,ord)
+)
+
+SELECT
+    EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$1::uuid AND uv.removed_at IS NULL)::boolean AS saved_to_mine,
+    v.id,
+    v.created_at,
+    v.title,
+    v.uploader,
+    v.description,
+    v.tags,
+    v.media,
+    v.format,
+    v.upload_date,
+    v.duration_seconds,
+    v.view_count,
+    v.like_count,
+    v.comment_count,
+    v.thumb_gradient_start,
+    v.thumb_gradient_end,
+    v.thumb_gradient_angle,
+    $2::bigint AS total_count,
+    COALESCE(c.n, 0) AS clip_count,
+    COALESCE(m.n, 0) AS marker_count,
+    COALESCE(c.latest, '1970-01-01'::timestamptz) AS last_clip_at,
+    COALESCE(m.latest, '1970-01-01'::timestamptz) AS last_marker_at,
+    COALESCE(u.user_name, 'unknown') AS archived_by_username,
+    COALESCE(r.search_match_title, FALSE)::boolean AS search_match_title,
+    COALESCE(r.search_match_uploader, FALSE)::boolean AS search_match_uploader,
+    COALESCE(r.search_match_description, FALSE)::boolean AS search_match_description,
+    COALESCE(r.search_match_tags, FALSE)::boolean AS search_match_tags,
+    COALESCE(r.search_match_comment, FALSE)::boolean AS search_match_comment,
+    COALESCE(r.search_match_transcript, FALSE)::boolean AS search_match_transcript,
+    COALESCE(r.search_match_context_window, FALSE)::boolean AS search_match_context_window,
+    COALESCE(CASE
+        WHEN p.tsq IS NULL THEN ''
+        WHEN r.search_match_transcript AND p.defer_transcript_snippets THEN ''
+        WHEN r.search_match_transcript AND (p.search_in IS NULL OR p.search_in = 'transcript') THEN (
+            SELECT library_transcript_excerpt(vt.text, p.tsq, p.raw)
+            FROM video_transcripts vt
+            WHERE vt.video_id = v.id AND vt.search @@ p.tsq
+            ORDER BY ts_rank_cd(vt.search, p.tsq) DESC
+            LIMIT 1
+        )
+        WHEN r.search_match_context_window AND p.search_in = 'chapter' THEN (
+            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', cw.title, cw.summary), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+            FROM context_windows cw WHERE cw.id=r.window_id AND cw.video_id=v.id
+              AND NOT cw.stale AND cw.kind='window'
+        )
+        WHEN r.search_match_context_window AND p.search_in IS NULL THEN (
+            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', cw.title, cw.summary), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+            FROM context_windows cw
+            WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ p.tsq
+            ORDER BY ts_rank_cd(cw.search, p.tsq) DESC
+            LIMIT 1
+        )
+        WHEN r.search_match_comment AND p.search_in = 'comments' THEN (
+            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', vc.author, vc.text), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+            -- Let PostgreSQL combine the video and full-text indexes for rare terms.
+            FROM video_comments vc
+            WHERE vc.video_id = v.id AND vc.search @@ p.tsq
+            LIMIT 1
+        )
+        WHEN r.search_match_comment AND p.search_in IS NULL THEN (
+            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', vc.author, vc.text), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+            FROM video_comments vc
+            WHERE vc.video_id = v.id AND vc.search @@ p.tsq
+            ORDER BY ts_rank_cd(vc.search, p.tsq) DESC
+            LIMIT 1
+        )
+        WHEN r.search_match_description THEN regexp_replace(regexp_replace(ts_headline('simple', v.description, p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+        WHEN r.search_match_tags THEN array_to_string(v.tags, ', ')
+        WHEN r.search_match_title THEN v.title
+        WHEN r.search_match_uploader THEN v.uploader
+    END, '')::text AS search_match_snippet,
+    COALESCE(CASE
+        WHEN r.search_match_transcript THEN 'transcript'
+        WHEN r.search_match_context_window THEN 'context_window'
+        WHEN r.search_match_comment THEN 'comment'
+        WHEN r.search_match_description THEN 'description'
+        WHEN r.search_match_tags THEN 'tags'
+        WHEN r.search_match_title THEN 'title'
+        WHEN r.search_match_uploader THEN 'uploader'
+    END, '')::text AS search_match_snippet_source
+FROM page r JOIN videos v ON v.id=r.video_id
+CROSS JOIN params p
+LEFT JOIN users u ON v.archived_by=u.id
+LEFT JOIN LATERAL (SELECT count(*) AS n,max(created_at) AS latest FROM clips WHERE video_id=v.id) c ON true
+LEFT JOIN LATERAL (SELECT count(*) AS n,max(created_at) AS latest FROM markers WHERE video_id=v.id) m ON true
+WHERE v.deleted_at IS NULL AND v.media <> 'metadata'
+  AND ($3::uuid IS NULL OR v.tenant_id = $3)
+  AND ($4::uuid IS NULL OR EXISTS (
+      SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$4 AND uv.removed_at IS NULL))
+ORDER BY r.ord
+`
+
+type ListLibraryCardsParams struct {
+	LibraryUserID           pgtype.UUID `db:"library_user_id" json:"LibraryUserID"`
+	ResultCount             int64       `db:"result_count" json:"ResultCount"`
+	TenantID                pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	MineUserID              pgtype.UUID `db:"mine_user_id" json:"MineUserID"`
+	Tsquery                 *string     `db:"tsquery" json:"Tsquery"`
+	Query                   *string     `db:"query" json:"Query"`
+	SearchIn                *string     `db:"search_in" json:"SearchIn"`
+	DeferTranscriptSnippets *bool       `db:"defer_transcript_snippets" json:"DeferTranscriptSnippets"`
+	Matches                 []byte      `db:"matches" json:"Matches"`
+}
+
+type ListLibraryCardsRow struct {
+	SavedToMine              bool               `db:"saved_to_mine" json:"SavedToMine"`
+	ID                       pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt                pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Title                    string             `db:"title" json:"Title"`
+	Uploader                 string             `db:"uploader" json:"Uploader"`
+	Description              string             `db:"description" json:"Description"`
+	Tags                     []string           `db:"tags" json:"Tags"`
+	Media                    string             `db:"media" json:"Media"`
+	Format                   string             `db:"format" json:"Format"`
+	UploadDate               pgtype.Date        `db:"upload_date" json:"UploadDate"`
+	DurationSeconds          *int32             `db:"duration_seconds" json:"DurationSeconds"`
+	ViewCount                *int64             `db:"view_count" json:"ViewCount"`
+	LikeCount                *int64             `db:"like_count" json:"LikeCount"`
+	CommentCount             int64              `db:"comment_count" json:"CommentCount"`
+	ThumbGradientStart       *string            `db:"thumb_gradient_start" json:"ThumbGradientStart"`
+	ThumbGradientEnd         *string            `db:"thumb_gradient_end" json:"ThumbGradientEnd"`
+	ThumbGradientAngle       *int32             `db:"thumb_gradient_angle" json:"ThumbGradientAngle"`
+	TotalCount               int64              `db:"total_count" json:"TotalCount"`
+	ClipCount                int64              `db:"clip_count" json:"ClipCount"`
+	MarkerCount              int64              `db:"marker_count" json:"MarkerCount"`
+	LastClipAt               interface{}        `db:"last_clip_at" json:"LastClipAt"`
+	LastMarkerAt             interface{}        `db:"last_marker_at" json:"LastMarkerAt"`
+	ArchivedByUsername       string             `db:"archived_by_username" json:"ArchivedByUsername"`
+	SearchMatchTitle         bool               `db:"search_match_title" json:"SearchMatchTitle"`
+	SearchMatchUploader      bool               `db:"search_match_uploader" json:"SearchMatchUploader"`
+	SearchMatchDescription   bool               `db:"search_match_description" json:"SearchMatchDescription"`
+	SearchMatchTags          bool               `db:"search_match_tags" json:"SearchMatchTags"`
+	SearchMatchComment       bool               `db:"search_match_comment" json:"SearchMatchComment"`
+	SearchMatchTranscript    bool               `db:"search_match_transcript" json:"SearchMatchTranscript"`
+	SearchMatchContextWindow bool               `db:"search_match_context_window" json:"SearchMatchContextWindow"`
+	SearchMatchSnippet       string             `db:"search_match_snippet" json:"SearchMatchSnippet"`
+	SearchMatchSnippetSource string             `db:"search_match_snippet_source" json:"SearchMatchSnippetSource"`
+}
+
+// Only materialize cards for the requested IDs. Always recheck visibility.
+//
+//	WITH params AS (
+//	    SELECT to_tsquery('simple',NULLIF(btrim($5::text),'')) AS tsq,
+//	           NULLIF(btrim($6::text),'') AS raw,
+//	           $7::text AS search_in,
+//	           coalesce($8::boolean,false) AS defer_transcript_snippets
+//	), page AS (
+//	    SELECT ord, (hit->>'ID')::uuid AS video_id,(hit->>'WindowID')::uuid AS window_id,
+//	        coalesce((hit->>'SearchMatchTitle')::boolean,false) AS search_match_title,
+//	        coalesce((hit->>'SearchMatchUploader')::boolean,false) AS search_match_uploader,
+//	        coalesce((hit->>'SearchMatchDescription')::boolean,false) AS search_match_description,
+//	        coalesce((hit->>'SearchMatchTags')::boolean,false) AS search_match_tags,
+//	        coalesce((hit->>'SearchMatchComment')::boolean,false) AS search_match_comment,
+//	        coalesce((hit->>'SearchMatchTranscript')::boolean,false) AS search_match_transcript,
+//	        coalesce((hit->>'SearchMatchContextWindow')::boolean,false) AS search_match_context_window
+//	    FROM jsonb_array_elements($9::jsonb) WITH ORDINALITY AS hits(hit,ord)
+//	)
+//
+//	SELECT
+//	    EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$1::uuid AND uv.removed_at IS NULL)::boolean AS saved_to_mine,
+//	    v.id,
+//	    v.created_at,
+//	    v.title,
+//	    v.uploader,
+//	    v.description,
+//	    v.tags,
+//	    v.media,
+//	    v.format,
+//	    v.upload_date,
+//	    v.duration_seconds,
+//	    v.view_count,
+//	    v.like_count,
+//	    v.comment_count,
+//	    v.thumb_gradient_start,
+//	    v.thumb_gradient_end,
+//	    v.thumb_gradient_angle,
+//	    $2::bigint AS total_count,
+//	    COALESCE(c.n, 0) AS clip_count,
+//	    COALESCE(m.n, 0) AS marker_count,
+//	    COALESCE(c.latest, '1970-01-01'::timestamptz) AS last_clip_at,
+//	    COALESCE(m.latest, '1970-01-01'::timestamptz) AS last_marker_at,
+//	    COALESCE(u.user_name, 'unknown') AS archived_by_username,
+//	    COALESCE(r.search_match_title, FALSE)::boolean AS search_match_title,
+//	    COALESCE(r.search_match_uploader, FALSE)::boolean AS search_match_uploader,
+//	    COALESCE(r.search_match_description, FALSE)::boolean AS search_match_description,
+//	    COALESCE(r.search_match_tags, FALSE)::boolean AS search_match_tags,
+//	    COALESCE(r.search_match_comment, FALSE)::boolean AS search_match_comment,
+//	    COALESCE(r.search_match_transcript, FALSE)::boolean AS search_match_transcript,
+//	    COALESCE(r.search_match_context_window, FALSE)::boolean AS search_match_context_window,
+//	    COALESCE(CASE
+//	        WHEN p.tsq IS NULL THEN ''
+//	        WHEN r.search_match_transcript AND p.defer_transcript_snippets THEN ''
+//	        WHEN r.search_match_transcript AND (p.search_in IS NULL OR p.search_in = 'transcript') THEN (
+//	            SELECT library_transcript_excerpt(vt.text, p.tsq, p.raw)
+//	            FROM video_transcripts vt
+//	            WHERE vt.video_id = v.id AND vt.search @@ p.tsq
+//	            ORDER BY ts_rank_cd(vt.search, p.tsq) DESC
+//	            LIMIT 1
+//	        )
+//	        WHEN r.search_match_context_window AND p.search_in = 'chapter' THEN (
+//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', cw.title, cw.summary), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+//	            FROM context_windows cw WHERE cw.id=r.window_id AND cw.video_id=v.id
+//	              AND NOT cw.stale AND cw.kind='window'
+//	        )
+//	        WHEN r.search_match_context_window AND p.search_in IS NULL THEN (
+//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', cw.title, cw.summary), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+//	            FROM context_windows cw
+//	            WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ p.tsq
+//	            ORDER BY ts_rank_cd(cw.search, p.tsq) DESC
+//	            LIMIT 1
+//	        )
+//	        WHEN r.search_match_comment AND p.search_in = 'comments' THEN (
+//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', vc.author, vc.text), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+//	            -- Let PostgreSQL combine the video and full-text indexes for rare terms.
+//	            FROM video_comments vc
+//	            WHERE vc.video_id = v.id AND vc.search @@ p.tsq
+//	            LIMIT 1
+//	        )
+//	        WHEN r.search_match_comment AND p.search_in IS NULL THEN (
+//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', vc.author, vc.text), p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+//	            FROM video_comments vc
+//	            WHERE vc.video_id = v.id AND vc.search @@ p.tsq
+//	            ORDER BY ts_rank_cd(vc.search, p.tsq) DESC
+//	            LIMIT 1
+//	        )
+//	        WHEN r.search_match_description THEN regexp_replace(regexp_replace(ts_headline('simple', v.description, p.tsq, 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
+//	        WHEN r.search_match_tags THEN array_to_string(v.tags, ', ')
+//	        WHEN r.search_match_title THEN v.title
+//	        WHEN r.search_match_uploader THEN v.uploader
+//	    END, '')::text AS search_match_snippet,
+//	    COALESCE(CASE
+//	        WHEN r.search_match_transcript THEN 'transcript'
+//	        WHEN r.search_match_context_window THEN 'context_window'
+//	        WHEN r.search_match_comment THEN 'comment'
+//	        WHEN r.search_match_description THEN 'description'
+//	        WHEN r.search_match_tags THEN 'tags'
+//	        WHEN r.search_match_title THEN 'title'
+//	        WHEN r.search_match_uploader THEN 'uploader'
+//	    END, '')::text AS search_match_snippet_source
+//	FROM page r JOIN videos v ON v.id=r.video_id
+//	CROSS JOIN params p
+//	LEFT JOIN users u ON v.archived_by=u.id
+//	LEFT JOIN LATERAL (SELECT count(*) AS n,max(created_at) AS latest FROM clips WHERE video_id=v.id) c ON true
+//	LEFT JOIN LATERAL (SELECT count(*) AS n,max(created_at) AS latest FROM markers WHERE video_id=v.id) m ON true
+//	WHERE v.deleted_at IS NULL AND v.media <> 'metadata'
+//	  AND ($3::uuid IS NULL OR v.tenant_id = $3)
+//	  AND ($4::uuid IS NULL OR EXISTS (
+//	      SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$4 AND uv.removed_at IS NULL))
+//	ORDER BY r.ord
+func (q *Queries) ListLibraryCards(ctx context.Context, arg *ListLibraryCardsParams) ([]*ListLibraryCardsRow, error) {
+	rows, err := q.db.Query(ctx, listLibraryCards,
+		arg.LibraryUserID,
+		arg.ResultCount,
+		arg.TenantID,
+		arg.MineUserID,
+		arg.Tsquery,
+		arg.Query,
+		arg.SearchIn,
+		arg.DeferTranscriptSnippets,
+		arg.Matches,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLibraryCardsRow
+	for rows.Next() {
+		var i ListLibraryCardsRow
+		if err := rows.Scan(
+			&i.SavedToMine,
+			&i.ID,
+			&i.CreatedAt,
+			&i.Title,
+			&i.Uploader,
+			&i.Description,
+			&i.Tags,
+			&i.Media,
+			&i.Format,
+			&i.UploadDate,
+			&i.DurationSeconds,
+			&i.ViewCount,
+			&i.LikeCount,
+			&i.CommentCount,
+			&i.ThumbGradientStart,
+			&i.ThumbGradientEnd,
+			&i.ThumbGradientAngle,
+			&i.TotalCount,
+			&i.ClipCount,
+			&i.MarkerCount,
+			&i.LastClipAt,
+			&i.LastMarkerAt,
+			&i.ArchivedByUsername,
+			&i.SearchMatchTitle,
+			&i.SearchMatchUploader,
+			&i.SearchMatchDescription,
+			&i.SearchMatchTags,
+			&i.SearchMatchComment,
+			&i.SearchMatchTranscript,
+			&i.SearchMatchContextWindow,
+			&i.SearchMatchSnippet,
+			&i.SearchMatchSnippetSource,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLibraryCoverageSpans = `-- name: ListLibraryCoverageSpans :many
+SELECT video_id, start_ts, end_ts FROM library_chapters
+WHERE video_id = ANY($1::uuid[])
+`
+
+type ListLibraryCoverageSpansRow struct {
+	VideoID pgtype.UUID `db:"video_id" json:"VideoID"`
+	StartTs float64     `db:"start_ts" json:"StartTs"`
+	EndTs   float64     `db:"end_ts" json:"EndTs"`
+}
+
+// ListLibraryCoverageSpans
+//
+//	SELECT video_id, start_ts, end_ts FROM library_chapters
+//	WHERE video_id = ANY($1::uuid[])
+func (q *Queries) ListLibraryCoverageSpans(ctx context.Context, videoIds []pgtype.UUID) ([]*ListLibraryCoverageSpansRow, error) {
+	rows, err := q.db.Query(ctx, listLibraryCoverageSpans, videoIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLibraryCoverageSpansRow
+	for rows.Next() {
+		var i ListLibraryCoverageSpansRow
+		if err := rows.Scan(&i.VideoID, &i.StartTs, &i.EndTs); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLibraryMatches = `-- name: ListLibraryMatches :many
+WITH params AS NOT MATERIALIZED (
+    SELECT to_tsquery('simple', NULLIF(btrim($22::text), '')) AS tsq,
+           NULLIF(btrim($22::text), '') AS tsq_text,
+           NULLIF(btrim($23::text), '') AS raw,
+           $24::text AS search_in
+),
+field_clauses AS (
+    SELECT value->>'field' AS field, value->>'text' AS phrase, row_number() OVER () AS ordinality
+    FROM jsonb_array_elements(COALESCE($2::jsonb, '[]'::jsonb))
+),
+field_hits AS (
+    SELECT fc.ordinality, fv.id AS video_id
+    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.title, '')) @@ phraseto_tsquery('simple', fc.phrase)
+    WHERE fc.field = 'title' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+      AND video_search_vector(fv.title, NULL::text, NULL::text[], fv.description) @@ plainto_tsquery('simple', fc.phrase)
+    UNION ALL
+    SELECT fc.ordinality, fv.id AS video_id
+    FROM field_clauses fc JOIN videos fv ON fc.phrase <> '' AND strpos(lower(fv.src), lower(fc.phrase)) > 0
+    WHERE fc.field = 'url' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+    UNION ALL
+    SELECT fc.ordinality, fv.id AS video_id
+    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.description, '')) @@ phraseto_tsquery('simple', fc.phrase)
+    WHERE fc.field = 'description' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+      AND video_search_vector(fv.title, NULL::text, NULL::text[], fv.description) @@ plainto_tsquery('simple', fc.phrase)
+    UNION ALL
+    SELECT fc.ordinality, fv.id AS video_id
+    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.uploader, '')) @@ phraseto_tsquery('simple', fc.phrase)
+    WHERE fc.field = 'uploader' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+    UNION ALL
+    SELECT fc.ordinality, ft.video_id AS video_id
+    FROM field_clauses fc JOIN playable_transcripts ft ON ft.search @@ phraseto_tsquery('simple', fc.phrase)
+    WHERE fc.field = 'transcript'
+    UNION ALL
+    SELECT fc.ordinality, fw.video_id AS video_id
+    FROM field_clauses fc JOIN context_windows fw ON NOT fw.stale AND fw.search @@ phraseto_tsquery('simple', fc.phrase)
+    WHERE fc.field = 'context'
+),
+field_matches AS (
+    SELECT video_id FROM field_hits
+    GROUP BY video_id
+    HAVING count(DISTINCT ordinality) = (SELECT count(*) FROM field_clauses)
+),
+transcript_candidates AS MATERIALIZED (
+    SELECT (hit.value->>0)::uuid AS video_id,(hit.value->>1)::float8 AS score,
+           (hit.value->>2)::uuid AS transcript_id
+    FROM jsonb_array_elements($25::jsonb) AS hit(value)
+),
+chapter_slot AS MATERIALIZED (
+    SELECT t.slot FROM library_rank_terms t CROSS JOIN params p
+    WHERE p.search_in='chapter' AND t.query_text=p.tsq::text
+),
+chapter_scores AS MATERIALIZED (
+    SELECT cw.video_id,cw.window_id,ts_rank_cd(cw.search,p.tsq) AS score
+    FROM library_chapters cw CROSS JOIN params p
+    WHERE p.search_in='chapter' AND p.tsq IS NOT NULL AND cw.search @@ p.tsq
+      AND NOT EXISTS (SELECT 1 FROM chapter_slot)
+    UNION ALL
+    SELECT s.video_id,s.window_id,s.scores[t.slot]
+    FROM chapter_slot t CROSS JOIN library_chapter_scores s
+    WHERE t.slot<=24 AND s.scores[t.slot] IS NOT NULL
+    UNION ALL
+    SELECT h.video_id,h.window_id,h.score
+    FROM library_chapter_postings h JOIN chapter_slot t ON t.slot=h.slot
+    WHERE t.slot>24
+),
+chapter_winners AS MATERIALIZED (
+    SELECT DISTINCT ON (video_id) video_id,window_id,score
+    FROM chapter_scores ORDER BY video_id,score DESC,window_id
+),
+hits AS (
+    -- Search the partial GIN index for Library and the original vector for
+    -- clients that still combine all sources.
+    SELECT v.id AS video_id,
+        CASE WHEN p.search_in = 'library' THEN
+            CASE WHEN fields.title @@ p.tsq THEN 2 + ts_rank_cd(fields.title, p.tsq, 32) ELSE 0 END
+            + CASE WHEN fields.description @@ p.tsq THEN ts_rank_cd(fields.description, p.tsq, 32) ELSE 0 END
+        ELSE ts_rank_cd(v.search, p.tsq) * CASE WHEN fields.title @@ p.tsq THEN 4 ELSE 1 END END AS rank,
+        fields.title @@ p.tsq AS title_match,
+        CASE WHEN p.search_in IS NULL THEN to_tsvector('simple', coalesce(v.uploader, '')) @@ p.tsq ELSE FALSE END AS uploader_match,
+        fields.description @@ p.tsq AS description_match,
+        CASE WHEN p.search_in IS NULL THEN to_tsvector('simple', coalesce(array_to_string(v.tags, ' '), '')) @@ p.tsq ELSE FALSE END AS tags_match,
+        FALSE AS comment_match, FALSE AS transcript_match, FALSE AS context_window_match
+    FROM videos v
+    CROSS JOIN params p
+    CROSS JOIN LATERAL (
+        SELECT to_tsvector('simple', coalesce(v.title, '')) AS title,
+               to_tsvector('simple', coalesce(v.description, '')) AS description
+    ) fields
+    WHERE p.tsq IS NOT NULL AND (p.search_in IS NULL OR p.search_in = 'library')
+      AND CASE WHEN p.search_in = 'library'
+          THEN video_search_vector(v.title, NULL::text, NULL::text[], v.description) @@ p.tsq
+          ELSE v.search @@ p.tsq END
+      AND (p.search_in IS NULL OR fields.title @@ p.tsq OR fields.description @@ p.tsq)
+      AND v.deleted_at IS NULL AND v.media <> 'metadata'
+      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+      AND ($18::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM user_videos uv
+          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+      ))
+    UNION ALL
+    -- Retain the original aggregate term matching for non-web callers.
+    SELECT vc.video_id, max(ts_rank_cd(vc.search, p.tsq)) * 1.5,
+        FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE
+    FROM video_comments vc
+    CROSS JOIN params p
+    WHERE p.search_in IS NULL AND p.tsq IS NOT NULL AND vc.search @@ p.tsq
+    GROUP BY vc.video_id
+    UNION ALL
+    -- Positive single terms and prefixes are exact on the per-video lexeme
+    -- union. Multi-term or phrase queries must match within one comment.
+    SELECT v.id, 1, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE
+    FROM videos v
+    CROSS JOIN params p
+    WHERE p.search_in = 'comments' AND p.tsq IS NOT NULL
+      AND v.deleted_at IS NULL AND v.media <> 'metadata'
+      AND v.comment_lexemes <> ''::tsvector
+      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+      AND ($18::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM user_videos uv
+          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+      ))
+      AND CASE
+          WHEN strpos(p.tsq_text, '!') > 0 THEN TRUE
+          ELSE v.comment_lexemes @@ to_tsquery('simple', replace(p.tsq_text, '<->', '&'))
+      END
+      AND CASE
+          WHEN p.tsq_text ~ '[&<!]' THEN EXISTS (
+              SELECT 1 FROM video_comments c WHERE c.video_id = v.id AND c.search @@ p.tsq
+          )
+          ELSE TRUE
+      END
+    UNION ALL
+    SELECT vt.video_id, max(CASE WHEN $19 = 'relevance' THEN ts_rank_cd(vt.search, p.tsq) ELSE 0 END) * 3,
+        FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE
+    FROM playable_transcripts vt
+    JOIN videos v ON v.id = vt.video_id
+    CROSS JOIN params p
+    WHERE $25::jsonb IS NULL
+      AND p.tsq IS NOT NULL AND (p.search_in IS NULL OR p.search_in = 'transcript')
+      AND vt.search @@ p.tsq
+      AND v.media <> 'metadata' AND v.deleted_at IS NULL
+      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+      AND ($18::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM user_videos uv
+          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+      ))
+    GROUP BY vt.video_id
+    UNION ALL
+    -- Only the unfiltered transcript candidates are reusable. Apply the
+    -- current tenant, membership and every other filter in the outer query.
+    SELECT hit.video_id,hit.score,
+        FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE
+    FROM transcript_candidates hit
+    CROSS JOIN params p
+    WHERE p.search_in = 'transcript' AND p.tsq IS NOT NULL
+    UNION ALL
+    SELECT video_id, score*2, FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,TRUE
+    FROM chapter_winners
+    UNION ALL
+    -- Combined-source clients also search shorts.
+    SELECT cw.video_id, max(CASE WHEN $19 = 'relevance' THEN ts_rank_cd(cw.search, p.tsq) ELSE 0 END) * 2,
+        FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE
+    FROM context_windows cw
+    JOIN videos v ON v.id = cw.video_id
+    CROSS JOIN params p
+    WHERE p.tsq IS NOT NULL AND p.search_in IS NULL
+      AND NOT cw.stale AND cw.search @@ p.tsq
+      AND v.media <> 'metadata' AND v.deleted_at IS NULL
+      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+      AND ($18::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM user_videos uv
+          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+      ))
+    GROUP BY cw.video_id
+),
+ranked AS (
+    SELECT video_id, sum(rank) AS rank,
+        bool_or(title_match) AS search_match_title,
+        bool_or(uploader_match) AS search_match_uploader,
+        bool_or(description_match) AS search_match_description,
+        bool_or(tags_match) AS search_match_tags,
+        bool_or(comment_match) AS search_match_comment,
+        bool_or(transcript_match) AS search_match_transcript,
+        bool_or(context_window_match) AS search_match_context_window
+    FROM hits
+    GROUP BY video_id
+)
+
+SELECT v.id, count(*) OVER() AS total_count, winner.transcript_id,chapter.window_id,
+    COALESCE(r.search_match_title, FALSE) AS search_match_title,
+    COALESCE(r.search_match_uploader, FALSE) AS search_match_uploader,
+    COALESCE(r.search_match_description, FALSE) AS search_match_description,
+    COALESCE(r.search_match_tags, FALSE) AS search_match_tags,
+    COALESCE(r.search_match_comment, FALSE) AS search_match_comment,
+    COALESCE(r.search_match_transcript, FALSE) AS search_match_transcript,
+    COALESCE(r.search_match_context_window, FALSE) AS search_match_context_window
+FROM videos v
+LEFT JOIN ranked r ON r.video_id = v.id
+LEFT JOIN transcript_candidates winner ON winner.video_id=v.id
+LEFT JOIN chapter_winners chapter ON chapter.video_id=v.id
+CROSS JOIN params p
+WHERE
+    v.deleted_at IS NULL
+    AND
+    -- Metadata-only catalog entries are not playable videos and never belong in card feeds.
+    v.media <> 'metadata'
+    -- Full-text / substring search (optional).
+    AND (p.raw IS NULL OR r.video_id IS NOT NULL)
+    AND (COALESCE(cardinality($1::text[]),0)=0
+      OR ('title'=ANY($1::text[]) AND r.search_match_title)
+      OR ('description'=ANY($1::text[]) AND r.search_match_description)
+      OR ('tags'=ANY($1::text[]) AND r.search_match_tags)
+      OR ('comments'=ANY($1::text[]) AND r.search_match_comment)
+      OR ('transcript'=ANY($1::text[]) AND r.search_match_transcript)
+      OR ('context_windows'=ANY($1::text[]) AND r.search_match_context_window)
+      OR ('uploader'=ANY($1::text[]) AND r.search_match_uploader))
+    -- Resolve each scope once, then intersect by video (all scopes must match).
+    AND (COALESCE(jsonb_array_length($2::jsonb), 0) = 0
+         OR v.id IN (SELECT video_id FROM field_matches))
+    -- Require completed assets. Keep predicates separate so unused filters
+    -- disappear from the plan instead of adding per-video conditional subplans.
+    AND (NOT COALESCE('context' = ANY($3::text[]), FALSE) OR EXISTS (SELECT 1 FROM context_windows ac WHERE ac.video_id = v.id AND NOT ac.stale))
+    AND (NOT COALESCE('transcript' = ANY($3::text[]), FALSE) OR EXISTS (
+        -- Keep this a per-candidate probe even when visibility statistics make
+        -- hashing all transcripts look cheaper than the partial index.
+        SELECT 1 FROM video_transcripts atx
+        WHERE atx.video_id = v.id AND btrim(atx.text) <> '' OFFSET 0
+    ))
+    AND (NOT COALESCE('thumbnail' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"thumbnail":true}'::jsonb)
+    AND (NOT COALESCE('preview' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"preview":true}'::jsonb)
+    AND (NOT COALESCE('waveform' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"waveform":true}'::jsonb)
+    AND (NOT COALESCE('seek' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"seek":true}'::jsonb)
+    AND ($3::text[] IS NULL OR $3::text[] <@ ARRAY['context','transcript','thumbnail','preview','waveform','seek'])
+    -- Uploader combobox filter: indexed, case-insensitive prefix; optionally negate it.
+    AND (
+        $4::text IS NULL
+        OR (
+            COALESCE($5::boolean, FALSE) = FALSE
+            AND lower(v.uploader) LIKE lower($4) || '%'
+        )
+        OR (
+            COALESCE($5::boolean, FALSE) = TRUE
+            AND lower(v.uploader) NOT LIKE lower($4) || '%'
+        )
+    )
+	-- Channel filter (optional)
+	AND ($6::text IS NULL OR v.channel_id = $6)
+    -- First-class creator/channel filters.
+    AND ($7::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id=$7
+    ))
+    AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+    -- Duration filter: short=<5min, medium=5-30min, long=>30min
+    AND (
+        $9::text IS NULL
+        OR ($9 = 'short' AND v.duration_seconds < 300)
+        OR ($9 = 'medium' AND v.duration_seconds >= 300 AND v.duration_seconds < 1800)
+        OR ($9 = 'long' AND v.duration_seconds >= 1800)
+    )
+    -- Scraped tags filter (any tag matches)
+    AND ($10::text[] IS NULL OR v.tags && $10::text[])
+    -- User tag filter (video has any of the selected tag ids)
+    AND ($11::uuid[] IS NULL OR EXISTS (
+        SELECT 1 FROM video_tags vt
+        WHERE vt.video_id = v.id AND vt.tag_id = ANY($11::uuid[])
+    ))
+    -- Date range (archived or published based on date_type)
+    AND (
+        $12::date IS NULL
+        OR ($13::text = 'published' AND v.upload_date >= $12)
+        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date >= $12)
+    )
+    AND (
+        $14::date IS NULL
+        OR ($13::text = 'published' AND v.upload_date <= $14)
+        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date <= $14)
+    )
+    -- Has clips filter
+    AND ($15::boolean IS NULL OR $15 = FALSE
+         OR EXISTS (SELECT 1 FROM clips c WHERE c.video_id = v.id))
+    -- Has markers filter
+    AND ($16::boolean IS NULL OR $16 = FALSE
+         OR EXISTS (SELECT 1 FROM markers m WHERE m.video_id = v.id))
+    -- Tenant filter: NULL narg is OSS (all videos); RewindLive sets Actor.TenantID.
+    AND ($17::uuid IS NULL OR v.tenant_id = $17)
+    AND ($18::uuid IS NULL OR EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$18 AND uv.removed_at IS NULL))
+ORDER BY
+    CASE WHEN $19 = 'relevance' THEN r.rank END DESC NULLS LAST,
+    -- Date sorts (archived)
+    CASE WHEN $19 = 'newest' THEN v.created_at END DESC NULLS LAST,
+    CASE WHEN $19 = 'oldest' THEN v.created_at END ASC NULLS LAST,
+    -- Date sorts (published)
+    CASE WHEN $19 = 'published-newest' THEN v.upload_date END DESC NULLS LAST,
+    CASE WHEN $19 = 'published-oldest' THEN v.upload_date END ASC NULLS LAST,
+    -- Title sorts
+    CASE WHEN $19 = 'alpha' THEN v.title END ASC NULLS LAST,
+    CASE WHEN $19 = 'alpha-desc' THEN v.title END DESC NULLS LAST,
+    -- Duration sorts
+    CASE WHEN $19 = 'duration' THEN v.duration_seconds END ASC NULLS LAST,
+    CASE WHEN $19 = 'duration-desc' THEN v.duration_seconds END DESC NULLS LAST,
+    -- Source file size. Rows with no size sort last.
+    CASE WHEN $19 = 'largest' THEN v.file_size END DESC NULLS LAST,
+    -- Activity sorts
+    CASE WHEN $19 = 'most-clips' THEN (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
+    CASE WHEN $19 = 'most-markers' THEN (SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
+    CASE WHEN $19 = 'recently-clipped' THEN (SELECT MAX(c.created_at) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
+    CASE WHEN $19 = 'recently-marked' THEN (SELECT MAX(m.created_at) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
+    -- Default fallback
+    v.created_at DESC, v.id
+LIMIT $21
+OFFSET $20
+`
+
+type ListLibraryMatchesParams struct {
+	Sources          []string      `db:"sources" json:"Sources"`
+	FieldClauses     []byte        `db:"field_clauses" json:"FieldClauses"`
+	RequiredAssets   []string      `db:"required_assets" json:"RequiredAssets"`
+	Uploader         *string       `db:"uploader" json:"Uploader"`
+	UploaderExcluded *bool         `db:"uploader_excluded" json:"UploaderExcluded"`
+	ChannelID        *string       `db:"channel_id" json:"ChannelID"`
+	CreatorID        pgtype.UUID   `db:"creator_id" json:"CreatorID"`
+	ChannelRowID     pgtype.UUID   `db:"channel_row_id" json:"ChannelRowID"`
+	DurationFilter   *string       `db:"duration_filter" json:"DurationFilter"`
+	Tags             []string      `db:"tags" json:"Tags"`
+	TagIds           []pgtype.UUID `db:"tag_ids" json:"TagIds"`
+	DateFrom         pgtype.Date   `db:"date_from" json:"DateFrom"`
+	DateType         *string       `db:"date_type" json:"DateType"`
+	DateTo           pgtype.Date   `db:"date_to" json:"DateTo"`
+	HasClips         *bool         `db:"has_clips" json:"HasClips"`
+	HasMarkers       *bool         `db:"has_markers" json:"HasMarkers"`
+	TenantID         pgtype.UUID   `db:"tenant_id" json:"TenantID"`
+	MineUserID       pgtype.UUID   `db:"mine_user_id" json:"MineUserID"`
+	SortOrder        interface{}   `db:"sort_order" json:"SortOrder"`
+	PageOffset       int32         `db:"page_offset" json:"PageOffset"`
+	PageLimit        int32         `db:"page_limit" json:"PageLimit"`
+	Tsquery          *string       `db:"tsquery" json:"Tsquery"`
+	Query            *string       `db:"query" json:"Query"`
+	SearchIn         *string       `db:"search_in" json:"SearchIn"`
+	TranscriptHits   []byte        `db:"transcript_hits" json:"TranscriptHits"`
+}
+
+type ListLibraryMatchesRow struct {
+	ID                       pgtype.UUID `db:"id" json:"ID"`
+	TotalCount               int64       `db:"total_count" json:"TotalCount"`
+	TranscriptID             pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	WindowID                 pgtype.UUID `db:"window_id" json:"WindowID"`
+	SearchMatchTitle         bool        `db:"search_match_title" json:"SearchMatchTitle"`
+	SearchMatchUploader      bool        `db:"search_match_uploader" json:"SearchMatchUploader"`
+	SearchMatchDescription   bool        `db:"search_match_description" json:"SearchMatchDescription"`
+	SearchMatchTags          bool        `db:"search_match_tags" json:"SearchMatchTags"`
+	SearchMatchComment       bool        `db:"search_match_comment" json:"SearchMatchComment"`
+	SearchMatchTranscript    bool        `db:"search_match_transcript" json:"SearchMatchTranscript"`
+	SearchMatchContextWindow bool        `db:"search_match_context_window" json:"SearchMatchContextWindow"`
+}
+
+// Keep full rows, clip statistics and excerpt generation out of OFFSET.
+// Materialize only IDs and scores. Sorting full positional vectors here
+// previously spilled the chapter ranking to disk for common prefixes.
+//
+//	WITH params AS NOT MATERIALIZED (
+//	    SELECT to_tsquery('simple', NULLIF(btrim($22::text), '')) AS tsq,
+//	           NULLIF(btrim($22::text), '') AS tsq_text,
+//	           NULLIF(btrim($23::text), '') AS raw,
+//	           $24::text AS search_in
+//	),
+//	field_clauses AS (
+//	    SELECT value->>'field' AS field, value->>'text' AS phrase, row_number() OVER () AS ordinality
+//	    FROM jsonb_array_elements(COALESCE($2::jsonb, '[]'::jsonb))
+//	),
+//	field_hits AS (
+//	    SELECT fc.ordinality, fv.id AS video_id
+//	    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.title, '')) @@ phraseto_tsquery('simple', fc.phrase)
+//	    WHERE fc.field = 'title' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+//	      AND video_search_vector(fv.title, NULL::text, NULL::text[], fv.description) @@ plainto_tsquery('simple', fc.phrase)
+//	    UNION ALL
+//	    SELECT fc.ordinality, fv.id AS video_id
+//	    FROM field_clauses fc JOIN videos fv ON fc.phrase <> '' AND strpos(lower(fv.src), lower(fc.phrase)) > 0
+//	    WHERE fc.field = 'url' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+//	    UNION ALL
+//	    SELECT fc.ordinality, fv.id AS video_id
+//	    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.description, '')) @@ phraseto_tsquery('simple', fc.phrase)
+//	    WHERE fc.field = 'description' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+//	      AND video_search_vector(fv.title, NULL::text, NULL::text[], fv.description) @@ plainto_tsquery('simple', fc.phrase)
+//	    UNION ALL
+//	    SELECT fc.ordinality, fv.id AS video_id
+//	    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.uploader, '')) @@ phraseto_tsquery('simple', fc.phrase)
+//	    WHERE fc.field = 'uploader' AND fv.deleted_at IS NULL AND fv.media <> 'metadata'
+//	    UNION ALL
+//	    SELECT fc.ordinality, ft.video_id AS video_id
+//	    FROM field_clauses fc JOIN playable_transcripts ft ON ft.search @@ phraseto_tsquery('simple', fc.phrase)
+//	    WHERE fc.field = 'transcript'
+//	    UNION ALL
+//	    SELECT fc.ordinality, fw.video_id AS video_id
+//	    FROM field_clauses fc JOIN context_windows fw ON NOT fw.stale AND fw.search @@ phraseto_tsquery('simple', fc.phrase)
+//	    WHERE fc.field = 'context'
+//	),
+//	field_matches AS (
+//	    SELECT video_id FROM field_hits
+//	    GROUP BY video_id
+//	    HAVING count(DISTINCT ordinality) = (SELECT count(*) FROM field_clauses)
+//	),
+//	transcript_candidates AS MATERIALIZED (
+//	    SELECT (hit.value->>0)::uuid AS video_id,(hit.value->>1)::float8 AS score,
+//	           (hit.value->>2)::uuid AS transcript_id
+//	    FROM jsonb_array_elements($25::jsonb) AS hit(value)
+//	),
+//	chapter_slot AS MATERIALIZED (
+//	    SELECT t.slot FROM library_rank_terms t CROSS JOIN params p
+//	    WHERE p.search_in='chapter' AND t.query_text=p.tsq::text
+//	),
+//	chapter_scores AS MATERIALIZED (
+//	    SELECT cw.video_id,cw.window_id,ts_rank_cd(cw.search,p.tsq) AS score
+//	    FROM library_chapters cw CROSS JOIN params p
+//	    WHERE p.search_in='chapter' AND p.tsq IS NOT NULL AND cw.search @@ p.tsq
+//	      AND NOT EXISTS (SELECT 1 FROM chapter_slot)
+//	    UNION ALL
+//	    SELECT s.video_id,s.window_id,s.scores[t.slot]
+//	    FROM chapter_slot t CROSS JOIN library_chapter_scores s
+//	    WHERE t.slot<=24 AND s.scores[t.slot] IS NOT NULL
+//	    UNION ALL
+//	    SELECT h.video_id,h.window_id,h.score
+//	    FROM library_chapter_postings h JOIN chapter_slot t ON t.slot=h.slot
+//	    WHERE t.slot>24
+//	),
+//	chapter_winners AS MATERIALIZED (
+//	    SELECT DISTINCT ON (video_id) video_id,window_id,score
+//	    FROM chapter_scores ORDER BY video_id,score DESC,window_id
+//	),
+//	hits AS (
+//	    -- Search the partial GIN index for Library and the original vector for
+//	    -- clients that still combine all sources.
+//	    SELECT v.id AS video_id,
+//	        CASE WHEN p.search_in = 'library' THEN
+//	            CASE WHEN fields.title @@ p.tsq THEN 2 + ts_rank_cd(fields.title, p.tsq, 32) ELSE 0 END
+//	            + CASE WHEN fields.description @@ p.tsq THEN ts_rank_cd(fields.description, p.tsq, 32) ELSE 0 END
+//	        ELSE ts_rank_cd(v.search, p.tsq) * CASE WHEN fields.title @@ p.tsq THEN 4 ELSE 1 END END AS rank,
+//	        fields.title @@ p.tsq AS title_match,
+//	        CASE WHEN p.search_in IS NULL THEN to_tsvector('simple', coalesce(v.uploader, '')) @@ p.tsq ELSE FALSE END AS uploader_match,
+//	        fields.description @@ p.tsq AS description_match,
+//	        CASE WHEN p.search_in IS NULL THEN to_tsvector('simple', coalesce(array_to_string(v.tags, ' '), '')) @@ p.tsq ELSE FALSE END AS tags_match,
+//	        FALSE AS comment_match, FALSE AS transcript_match, FALSE AS context_window_match
+//	    FROM videos v
+//	    CROSS JOIN params p
+//	    CROSS JOIN LATERAL (
+//	        SELECT to_tsvector('simple', coalesce(v.title, '')) AS title,
+//	               to_tsvector('simple', coalesce(v.description, '')) AS description
+//	    ) fields
+//	    WHERE p.tsq IS NOT NULL AND (p.search_in IS NULL OR p.search_in = 'library')
+//	      AND CASE WHEN p.search_in = 'library'
+//	          THEN video_search_vector(v.title, NULL::text, NULL::text[], v.description) @@ p.tsq
+//	          ELSE v.search @@ p.tsq END
+//	      AND (p.search_in IS NULL OR fields.title @@ p.tsq OR fields.description @@ p.tsq)
+//	      AND v.deleted_at IS NULL AND v.media <> 'metadata'
+//	      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+//	      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+//	      AND ($18::uuid IS NULL OR EXISTS (
+//	          SELECT 1 FROM user_videos uv
+//	          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+//	      ))
+//	    UNION ALL
+//	    -- Retain the original aggregate term matching for non-web callers.
+//	    SELECT vc.video_id, max(ts_rank_cd(vc.search, p.tsq)) * 1.5,
+//	        FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE
+//	    FROM video_comments vc
+//	    CROSS JOIN params p
+//	    WHERE p.search_in IS NULL AND p.tsq IS NOT NULL AND vc.search @@ p.tsq
+//	    GROUP BY vc.video_id
+//	    UNION ALL
+//	    -- Positive single terms and prefixes are exact on the per-video lexeme
+//	    -- union. Multi-term or phrase queries must match within one comment.
+//	    SELECT v.id, 1, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE
+//	    FROM videos v
+//	    CROSS JOIN params p
+//	    WHERE p.search_in = 'comments' AND p.tsq IS NOT NULL
+//	      AND v.deleted_at IS NULL AND v.media <> 'metadata'
+//	      AND v.comment_lexemes <> ''::tsvector
+//	      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+//	      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+//	      AND ($18::uuid IS NULL OR EXISTS (
+//	          SELECT 1 FROM user_videos uv
+//	          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+//	      ))
+//	      AND CASE
+//	          WHEN strpos(p.tsq_text, '!') > 0 THEN TRUE
+//	          ELSE v.comment_lexemes @@ to_tsquery('simple', replace(p.tsq_text, '<->', '&'))
+//	      END
+//	      AND CASE
+//	          WHEN p.tsq_text ~ '[&<!]' THEN EXISTS (
+//	              SELECT 1 FROM video_comments c WHERE c.video_id = v.id AND c.search @@ p.tsq
+//	          )
+//	          ELSE TRUE
+//	      END
+//	    UNION ALL
+//	    SELECT vt.video_id, max(CASE WHEN $19 = 'relevance' THEN ts_rank_cd(vt.search, p.tsq) ELSE 0 END) * 3,
+//	        FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE
+//	    FROM playable_transcripts vt
+//	    JOIN videos v ON v.id = vt.video_id
+//	    CROSS JOIN params p
+//	    WHERE $25::jsonb IS NULL
+//	      AND p.tsq IS NOT NULL AND (p.search_in IS NULL OR p.search_in = 'transcript')
+//	      AND vt.search @@ p.tsq
+//	      AND v.media <> 'metadata' AND v.deleted_at IS NULL
+//	      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+//	      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+//	      AND ($18::uuid IS NULL OR EXISTS (
+//	          SELECT 1 FROM user_videos uv
+//	          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+//	      ))
+//	    GROUP BY vt.video_id
+//	    UNION ALL
+//	    -- Only the unfiltered transcript candidates are reusable. Apply the
+//	    -- current tenant, membership and every other filter in the outer query.
+//	    SELECT hit.video_id,hit.score,
+//	        FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE
+//	    FROM transcript_candidates hit
+//	    CROSS JOIN params p
+//	    WHERE p.search_in = 'transcript' AND p.tsq IS NOT NULL
+//	    UNION ALL
+//	    SELECT video_id, score*2, FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,TRUE
+//	    FROM chapter_winners
+//	    UNION ALL
+//	    -- Combined-source clients also search shorts.
+//	    SELECT cw.video_id, max(CASE WHEN $19 = 'relevance' THEN ts_rank_cd(cw.search, p.tsq) ELSE 0 END) * 2,
+//	        FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE
+//	    FROM context_windows cw
+//	    JOIN videos v ON v.id = cw.video_id
+//	    CROSS JOIN params p
+//	    WHERE p.tsq IS NOT NULL AND p.search_in IS NULL
+//	      AND NOT cw.stale AND cw.search @@ p.tsq
+//	      AND v.media <> 'metadata' AND v.deleted_at IS NULL
+//	      AND ($17::uuid IS NULL OR v.tenant_id = $17)
+//	      AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+//	      AND ($18::uuid IS NULL OR EXISTS (
+//	          SELECT 1 FROM user_videos uv
+//	          WHERE uv.video_id = v.id AND uv.user_id = $18 AND uv.removed_at IS NULL
+//	      ))
+//	    GROUP BY cw.video_id
+//	),
+//	ranked AS (
+//	    SELECT video_id, sum(rank) AS rank,
+//	        bool_or(title_match) AS search_match_title,
+//	        bool_or(uploader_match) AS search_match_uploader,
+//	        bool_or(description_match) AS search_match_description,
+//	        bool_or(tags_match) AS search_match_tags,
+//	        bool_or(comment_match) AS search_match_comment,
+//	        bool_or(transcript_match) AS search_match_transcript,
+//	        bool_or(context_window_match) AS search_match_context_window
+//	    FROM hits
+//	    GROUP BY video_id
+//	)
+//
+//	SELECT v.id, count(*) OVER() AS total_count, winner.transcript_id,chapter.window_id,
+//	    COALESCE(r.search_match_title, FALSE) AS search_match_title,
+//	    COALESCE(r.search_match_uploader, FALSE) AS search_match_uploader,
+//	    COALESCE(r.search_match_description, FALSE) AS search_match_description,
+//	    COALESCE(r.search_match_tags, FALSE) AS search_match_tags,
+//	    COALESCE(r.search_match_comment, FALSE) AS search_match_comment,
+//	    COALESCE(r.search_match_transcript, FALSE) AS search_match_transcript,
+//	    COALESCE(r.search_match_context_window, FALSE) AS search_match_context_window
+//	FROM videos v
+//	LEFT JOIN ranked r ON r.video_id = v.id
+//	LEFT JOIN transcript_candidates winner ON winner.video_id=v.id
+//	LEFT JOIN chapter_winners chapter ON chapter.video_id=v.id
+//	CROSS JOIN params p
+//	WHERE
+//	    v.deleted_at IS NULL
+//	    AND
+//	    -- Metadata-only catalog entries are not playable videos and never belong in card feeds.
+//	    v.media <> 'metadata'
+//	    -- Full-text / substring search (optional).
+//	    AND (p.raw IS NULL OR r.video_id IS NOT NULL)
+//	    AND (COALESCE(cardinality($1::text[]),0)=0
+//	      OR ('title'=ANY($1::text[]) AND r.search_match_title)
+//	      OR ('description'=ANY($1::text[]) AND r.search_match_description)
+//	      OR ('tags'=ANY($1::text[]) AND r.search_match_tags)
+//	      OR ('comments'=ANY($1::text[]) AND r.search_match_comment)
+//	      OR ('transcript'=ANY($1::text[]) AND r.search_match_transcript)
+//	      OR ('context_windows'=ANY($1::text[]) AND r.search_match_context_window)
+//	      OR ('uploader'=ANY($1::text[]) AND r.search_match_uploader))
+//	    -- Resolve each scope once, then intersect by video (all scopes must match).
+//	    AND (COALESCE(jsonb_array_length($2::jsonb), 0) = 0
+//	         OR v.id IN (SELECT video_id FROM field_matches))
+//	    -- Require completed assets. Keep predicates separate so unused filters
+//	    -- disappear from the plan instead of adding per-video conditional subplans.
+//	    AND (NOT COALESCE('context' = ANY($3::text[]), FALSE) OR EXISTS (SELECT 1 FROM context_windows ac WHERE ac.video_id = v.id AND NOT ac.stale))
+//	    AND (NOT COALESCE('transcript' = ANY($3::text[]), FALSE) OR EXISTS (
+//	        -- Keep this a per-candidate probe even when visibility statistics make
+//	        -- hashing all transcripts look cheaper than the partial index.
+//	        SELECT 1 FROM video_transcripts atx
+//	        WHERE atx.video_id = v.id AND btrim(atx.text) <> '' OFFSET 0
+//	    ))
+//	    AND (NOT COALESCE('thumbnail' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"thumbnail":true}'::jsonb)
+//	    AND (NOT COALESCE('preview' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"preview":true}'::jsonb)
+//	    AND (NOT COALESCE('waveform' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"waveform":true}'::jsonb)
+//	    AND (NOT COALESCE('seek' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"seek":true}'::jsonb)
+//	    AND ($3::text[] IS NULL OR $3::text[] <@ ARRAY['context','transcript','thumbnail','preview','waveform','seek'])
+//	    -- Uploader combobox filter: indexed, case-insensitive prefix; optionally negate it.
+//	    AND (
+//	        $4::text IS NULL
+//	        OR (
+//	            COALESCE($5::boolean, FALSE) = FALSE
+//	            AND lower(v.uploader) LIKE lower($4) || '%'
+//	        )
+//	        OR (
+//	            COALESCE($5::boolean, FALSE) = TRUE
+//	            AND lower(v.uploader) NOT LIKE lower($4) || '%'
+//	        )
+//	    )
+//		-- Channel filter (optional)
+//		AND ($6::text IS NULL OR v.channel_id = $6)
+//	    -- First-class creator/channel filters.
+//	    AND ($7::uuid IS NULL OR EXISTS (
+//	        SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id=$7
+//	    ))
+//	    AND ($8::uuid IS NULL OR v.channel_row_id = $8)
+//	    -- Duration filter: short=<5min, medium=5-30min, long=>30min
+//	    AND (
+//	        $9::text IS NULL
+//	        OR ($9 = 'short' AND v.duration_seconds < 300)
+//	        OR ($9 = 'medium' AND v.duration_seconds >= 300 AND v.duration_seconds < 1800)
+//	        OR ($9 = 'long' AND v.duration_seconds >= 1800)
+//	    )
+//	    -- Scraped tags filter (any tag matches)
+//	    AND ($10::text[] IS NULL OR v.tags && $10::text[])
+//	    -- User tag filter (video has any of the selected tag ids)
+//	    AND ($11::uuid[] IS NULL OR EXISTS (
+//	        SELECT 1 FROM video_tags vt
+//	        WHERE vt.video_id = v.id AND vt.tag_id = ANY($11::uuid[])
+//	    ))
+//	    -- Date range (archived or published based on date_type)
+//	    AND (
+//	        $12::date IS NULL
+//	        OR ($13::text = 'published' AND v.upload_date >= $12)
+//	        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date >= $12)
+//	    )
+//	    AND (
+//	        $14::date IS NULL
+//	        OR ($13::text = 'published' AND v.upload_date <= $14)
+//	        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date <= $14)
+//	    )
+//	    -- Has clips filter
+//	    AND ($15::boolean IS NULL OR $15 = FALSE
+//	         OR EXISTS (SELECT 1 FROM clips c WHERE c.video_id = v.id))
+//	    -- Has markers filter
+//	    AND ($16::boolean IS NULL OR $16 = FALSE
+//	         OR EXISTS (SELECT 1 FROM markers m WHERE m.video_id = v.id))
+//	    -- Tenant filter: NULL narg is OSS (all videos); RewindLive sets Actor.TenantID.
+//	    AND ($17::uuid IS NULL OR v.tenant_id = $17)
+//	    AND ($18::uuid IS NULL OR EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$18 AND uv.removed_at IS NULL))
+//	ORDER BY
+//	    CASE WHEN $19 = 'relevance' THEN r.rank END DESC NULLS LAST,
+//	    -- Date sorts (archived)
+//	    CASE WHEN $19 = 'newest' THEN v.created_at END DESC NULLS LAST,
+//	    CASE WHEN $19 = 'oldest' THEN v.created_at END ASC NULLS LAST,
+//	    -- Date sorts (published)
+//	    CASE WHEN $19 = 'published-newest' THEN v.upload_date END DESC NULLS LAST,
+//	    CASE WHEN $19 = 'published-oldest' THEN v.upload_date END ASC NULLS LAST,
+//	    -- Title sorts
+//	    CASE WHEN $19 = 'alpha' THEN v.title END ASC NULLS LAST,
+//	    CASE WHEN $19 = 'alpha-desc' THEN v.title END DESC NULLS LAST,
+//	    -- Duration sorts
+//	    CASE WHEN $19 = 'duration' THEN v.duration_seconds END ASC NULLS LAST,
+//	    CASE WHEN $19 = 'duration-desc' THEN v.duration_seconds END DESC NULLS LAST,
+//	    -- Source file size. Rows with no size sort last.
+//	    CASE WHEN $19 = 'largest' THEN v.file_size END DESC NULLS LAST,
+//	    -- Activity sorts
+//	    CASE WHEN $19 = 'most-clips' THEN (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
+//	    CASE WHEN $19 = 'most-markers' THEN (SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
+//	    CASE WHEN $19 = 'recently-clipped' THEN (SELECT MAX(c.created_at) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
+//	    CASE WHEN $19 = 'recently-marked' THEN (SELECT MAX(m.created_at) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
+//	    -- Default fallback
+//	    v.created_at DESC, v.id
+//	LIMIT $21
+//	OFFSET $20
+func (q *Queries) ListLibraryMatches(ctx context.Context, arg *ListLibraryMatchesParams) ([]*ListLibraryMatchesRow, error) {
+	rows, err := q.db.Query(ctx, listLibraryMatches,
+		arg.Sources,
+		arg.FieldClauses,
+		arg.RequiredAssets,
+		arg.Uploader,
+		arg.UploaderExcluded,
+		arg.ChannelID,
+		arg.CreatorID,
+		arg.ChannelRowID,
+		arg.DurationFilter,
+		arg.Tags,
+		arg.TagIds,
+		arg.DateFrom,
+		arg.DateType,
+		arg.DateTo,
+		arg.HasClips,
+		arg.HasMarkers,
+		arg.TenantID,
+		arg.MineUserID,
+		arg.SortOrder,
+		arg.PageOffset,
+		arg.PageLimit,
+		arg.Tsquery,
+		arg.Query,
+		arg.SearchIn,
+		arg.TranscriptHits,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLibraryMatchesRow
+	for rows.Next() {
+		var i ListLibraryMatchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TotalCount,
+			&i.TranscriptID,
+			&i.WindowID,
+			&i.SearchMatchTitle,
+			&i.SearchMatchUploader,
+			&i.SearchMatchDescription,
+			&i.SearchMatchTags,
+			&i.SearchMatchComment,
+			&i.SearchMatchTranscript,
+			&i.SearchMatchContextWindow,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLibraryTranscriptSnippets = `-- name: ListLibraryTranscriptSnippets :many
+SELECT ids.video_id::uuid AS video_id,
+       library_transcript_excerpt(best.text, p.tsq, $1::text)::text AS snippet
+FROM unnest($2::uuid[]) AS ids(video_id)
+CROSS JOIN (SELECT to_tsquery('simple', $3::text) AS tsq) p
+CROSS JOIN LATERAL (
+    SELECT vt.text FROM video_transcripts vt WHERE vt.id=(
+        SELECT pt.transcript_id FROM playable_transcripts pt
+        WHERE pt.video_id=ids.video_id AND pt.search @@ p.tsq
+        ORDER BY ts_rank_cd(pt.search, p.tsq) DESC,pt.transcript_id LIMIT 1
+    )
+) best
+`
+
+type ListLibraryTranscriptSnippetsParams struct {
+	RawQuery string        `db:"raw_query" json:"RawQuery"`
+	VideoIds []pgtype.UUID `db:"video_ids" json:"VideoIds"`
+	Tsquery  string        `db:"tsquery" json:"Tsquery"`
+}
+
+type ListLibraryTranscriptSnippetsRow struct {
+	VideoID pgtype.UUID `db:"video_id" json:"VideoID"`
+	Snippet string      `db:"snippet" json:"Snippet"`
+}
+
+// Ready filtering may examine 2,000 candidates. Read and tokenize the full
+// transcript only for the videos on the visible page, after coverage checks.
+//
+//	SELECT ids.video_id::uuid AS video_id,
+//	       library_transcript_excerpt(best.text, p.tsq, $1::text)::text AS snippet
+//	FROM unnest($2::uuid[]) AS ids(video_id)
+//	CROSS JOIN (SELECT to_tsquery('simple', $3::text) AS tsq) p
+//	CROSS JOIN LATERAL (
+//	    SELECT vt.text FROM video_transcripts vt WHERE vt.id=(
+//	        SELECT pt.transcript_id FROM playable_transcripts pt
+//	        WHERE pt.video_id=ids.video_id AND pt.search @@ p.tsq
+//	        ORDER BY ts_rank_cd(pt.search, p.tsq) DESC,pt.transcript_id LIMIT 1
+//	    )
+//	) best
+func (q *Queries) ListLibraryTranscriptSnippets(ctx context.Context, arg *ListLibraryTranscriptSnippetsParams) ([]*ListLibraryTranscriptSnippetsRow, error) {
+	rows, err := q.db.Query(ctx, listLibraryTranscriptSnippets, arg.RawQuery, arg.VideoIds, arg.Tsquery)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLibraryTranscriptSnippetsRow
+	for rows.Next() {
+		var i ListLibraryTranscriptSnippetsRow
+		if err := rows.Scan(&i.VideoID, &i.Snippet); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLibraryTranscriptSummaries = `-- name: ListLibraryTranscriptSummaries :many
+WITH preferred AS MATERIALIZED (
+    SELECT DISTINCT ON (video_id) id, video_id, coverage, text, cues
+    FROM video_transcripts
+    WHERE video_id = ANY($1::uuid[]) AND lang::text NOT LIKE '%-x-ytauto'
+    ORDER BY video_id, CASE WHEN lang::text='en' THEN 0 ELSE 1 END, lang
+)
+SELECT t.video_id, t.coverage, s.has_speech, s.cue_end,
+       CASE WHEN s.transcript_id IS NULL THEN t.text ELSE '' END::text AS unsummarized_text,
+       CASE WHEN s.transcript_id IS NULL THEN t.cues ELSE '[]'::jsonb END::jsonb AS unsummarized_cues
+FROM preferred t LEFT JOIN library_transcript_summary s ON s.transcript_id = t.id
+`
+
+type ListLibraryTranscriptSummariesRow struct {
+	VideoID          pgtype.UUID `db:"video_id" json:"VideoID"`
+	Coverage         []byte      `db:"coverage" json:"Coverage"`
+	HasSpeech        *bool       `db:"has_speech" json:"HasSpeech"`
+	CueEnd           *float64    `db:"cue_end" json:"CueEnd"`
+	UnsummarizedText string      `db:"unsummarized_text" json:"UnsummarizedText"`
+	UnsummarizedCues []byte      `db:"unsummarized_cues" json:"UnsummarizedCues"`
+}
+
+// Match GetVideoTranscriptsBatch's language preference. Only load unsummarized
+// cues for legacy catalog rows promoted to playable after the backfill.
+//
+//	WITH preferred AS MATERIALIZED (
+//	    SELECT DISTINCT ON (video_id) id, video_id, coverage, text, cues
+//	    FROM video_transcripts
+//	    WHERE video_id = ANY($1::uuid[]) AND lang::text NOT LIKE '%-x-ytauto'
+//	    ORDER BY video_id, CASE WHEN lang::text='en' THEN 0 ELSE 1 END, lang
+//	)
+//	SELECT t.video_id, t.coverage, s.has_speech, s.cue_end,
+//	       CASE WHEN s.transcript_id IS NULL THEN t.text ELSE '' END::text AS unsummarized_text,
+//	       CASE WHEN s.transcript_id IS NULL THEN t.cues ELSE '[]'::jsonb END::jsonb AS unsummarized_cues
+//	FROM preferred t LEFT JOIN library_transcript_summary s ON s.transcript_id = t.id
+func (q *Queries) ListLibraryTranscriptSummaries(ctx context.Context, videoIds []pgtype.UUID) ([]*ListLibraryTranscriptSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listLibraryTranscriptSummaries, videoIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLibraryTranscriptSummariesRow
+	for rows.Next() {
+		var i ListLibraryTranscriptSummariesRow
+		if err := rows.Scan(
+			&i.VideoID,
+			&i.Coverage,
+			&i.HasSpeech,
+			&i.CueEnd,
+			&i.UnsummarizedText,
+			&i.UnsummarizedCues,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMatchedTranscriptExcerpts = `-- name: ListMatchedTranscriptExcerpts :many
+SELECT o.transcript_id,coalesce(
+    library_opening_excerpt(o.opening,p.tsq,p.raw_query),
+    (SELECT library_transcript_excerpt(t.text,p.tsq,p.raw_query)
+     FROM video_transcripts t WHERE t.id=o.transcript_id)
+)::text AS snippet
+FROM library_transcript_openings o
+CROSS JOIN (SELECT to_tsquery('simple',$1::text) AS tsq,
+                   $2::text AS raw_query) p
+WHERE o.transcript_id=ANY($3::uuid[])
+`
+
+type ListMatchedTranscriptExcerptsParams struct {
+	Tsquery       string        `db:"tsquery" json:"Tsquery"`
+	RawQuery      string        `db:"raw_query" json:"RawQuery"`
+	TranscriptIds []pgtype.UUID `db:"transcript_ids" json:"TranscriptIds"`
+}
+
+type ListMatchedTranscriptExcerptsRow struct {
+	TranscriptID pgtype.UUID `db:"transcript_id" json:"TranscriptID"`
+	Snippet      string      `db:"snippet" json:"Snippet"`
+}
+
+// The winner was determined alongside ranking, in this same snapshot.
+// Keep the full transcript lookup inside COALESCE to avoid a heap read
+// for common words that match near the beginning.
+//
+//	SELECT o.transcript_id,coalesce(
+//	    library_opening_excerpt(o.opening,p.tsq,p.raw_query),
+//	    (SELECT library_transcript_excerpt(t.text,p.tsq,p.raw_query)
+//	     FROM video_transcripts t WHERE t.id=o.transcript_id)
+//	)::text AS snippet
+//	FROM library_transcript_openings o
+//	CROSS JOIN (SELECT to_tsquery('simple',$1::text) AS tsq,
+//	                   $2::text AS raw_query) p
+//	WHERE o.transcript_id=ANY($3::uuid[])
+func (q *Queries) ListMatchedTranscriptExcerpts(ctx context.Context, arg *ListMatchedTranscriptExcerptsParams) ([]*ListMatchedTranscriptExcerptsRow, error) {
+	rows, err := q.db.Query(ctx, listMatchedTranscriptExcerpts, arg.Tsquery, arg.RawQuery, arg.TranscriptIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListMatchedTranscriptExcerptsRow
+	for rows.Next() {
+		var i ListMatchedTranscriptExcerptsRow
+		if err := rows.Scan(&i.TranscriptID, &i.Snippet); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
@@ -622,29 +2192,228 @@ func (q *Queries) ListRecentClips(ctx context.Context) ([]*ListRecentClipsRow, e
 }
 
 const listRecentDownloadJobs = `-- name: ListRecentDownloadJobs :many
-SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
-FROM download_jobs
-WHERE archived = FALSE
-ORDER BY created_at DESC
-LIMIT 100
+  WITH visible_downloads AS NOT MATERIALIZED (
+      -- Exclude both explicit assets and legacy synthetic parents before
+      -- choosing each winner, looking for newer rows or counting duplicates.
+      SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active FROM download_jobs
+      WHERE kind <> 'assets'
+        AND NOT (refresh AND attempts = 0 AND started_at IS NULL AND finished_at IS NULL
+                 AND video_id IS NOT NULL AND COALESCE(btrim(spool_dir),'') = ''
+                 AND COALESCE(btrim(info_json_path),'') = '')
+  ), top_jobs AS (
+      -- The partial created_at index walks newest active jobs and stops after
+      -- finding 100 group winners. The NOT EXISTS probe uses the normalized-key
+      -- index to reject jobs superseded by a newer row in the same group.
+      SELECT dj.id, dj.created_at, dj.kind,
+          CASE
+              WHEN btrim(dj.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+              THEN 'https://x.com' || regexp_replace(
+                  split_part(split_part(regexp_replace(btrim(dj.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                  '/+$', ''
+              )
+              ELSE btrim(dj.url)
+          END AS source_key
+      FROM visible_downloads dj
+      WHERE dj.archived = FALSE
+        AND NOT EXISTS (
+            SELECT 1
+            FROM visible_downloads newer
+            WHERE newer.archived = FALSE
+              AND newer.kind = dj.kind
+              AND md5(CASE
+                  WHEN btrim(newer.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+                  THEN 'https://x.com' || regexp_replace(
+                      split_part(split_part(regexp_replace(btrim(newer.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                      '/+$', ''
+                  )
+                  ELSE btrim(newer.url)
+              END) = md5(CASE
+                  WHEN btrim(dj.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+                  THEN 'https://x.com' || regexp_replace(
+                      split_part(split_part(regexp_replace(btrim(dj.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                      '/+$', ''
+                  )
+                  ELSE btrim(dj.url)
+              END)
+              AND (CASE
+                  WHEN btrim(newer.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+                  THEN 'https://x.com' || regexp_replace(
+                      split_part(split_part(regexp_replace(btrim(newer.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                      '/+$', ''
+                  )
+                  ELSE btrim(newer.url)
+              END) = (CASE
+                  WHEN btrim(dj.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+                  THEN 'https://x.com' || regexp_replace(
+                      split_part(split_part(regexp_replace(btrim(dj.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                      '/+$', ''
+                  )
+                  ELSE btrim(dj.url)
+              END)
+              AND (newer.created_at, newer.id) > (dj.created_at, dj.id)
+        )
+      ORDER BY dj.created_at DESC, dj.id DESC
+      LIMIT 100
+  )
+  SELECT dj.id, dj.created_at, dj.updated_at, dj.url, dj.archived_by, dj.status,
+      dj.attempts, dj.last_error, dj.started_at, dj.finished_at, dj.spool_dir,
+      dj.info_json_path, dj.video_id, dj.refresh, dj.process_pid, dj.archived,
+      dj.extra_args, dj.kind, dj.parent_job_id, dj.batch_label, dj.batch_total,
+      dj.watch_id, dj.dedupe_key, dj.finish_partial,
+      (SELECT count(*)::bigint FROM visible_downloads dup
+       WHERE dup.archived = FALSE AND dup.kind = top_jobs.kind
+         AND md5(CASE
+             WHEN btrim(dup.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+             THEN 'https://x.com' || regexp_replace(
+                 split_part(split_part(regexp_replace(btrim(dup.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                 '/+$', ''
+             )
+             ELSE btrim(dup.url)
+         END) = md5(top_jobs.source_key)
+         AND (CASE
+             WHEN btrim(dup.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+             THEN 'https://x.com' || regexp_replace(
+                 split_part(split_part(regexp_replace(btrim(dup.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+                 '/+$', ''
+             )
+             ELSE btrim(dup.url)
+         END) = top_jobs.source_key) AS duplicate_count
+  FROM top_jobs
+  JOIN download_jobs dj ON dj.id = top_jobs.id
+  ORDER BY dj.created_at DESC, dj.id DESC
 `
 
-// ListRecentDownloadJobs returns recent download jobs for all users
+type ListRecentDownloadJobsRow struct {
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	URL            string             `db:"url" json:"Url"`
+	ArchivedBy     pgtype.UUID        `db:"archived_by" json:"ArchivedBy"`
+	Status         JobStatus          `db:"status" json:"Status"`
+	Attempts       int32              `db:"attempts" json:"Attempts"`
+	LastError      *string            `db:"last_error" json:"LastError"`
+	StartedAt      pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
+	FinishedAt     pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
+	SpoolDir       *string            `db:"spool_dir" json:"SpoolDir"`
+	InfoJsonPath   *string            `db:"info_json_path" json:"InfoJsonPath"`
+	VideoID        pgtype.UUID        `db:"video_id" json:"VideoID"`
+	Refresh        bool               `db:"refresh" json:"Refresh"`
+	ProcessPid     *int64             `db:"process_pid" json:"ProcessPid"`
+	Archived       bool               `db:"archived" json:"Archived"`
+	ExtraArgs      []string           `db:"extra_args" json:"ExtraArgs"`
+	Kind           string             `db:"kind" json:"Kind"`
+	ParentJobID    pgtype.UUID        `db:"parent_job_id" json:"ParentJobID"`
+	BatchLabel     *string            `db:"batch_label" json:"BatchLabel"`
+	BatchTotal     *int32             `db:"batch_total" json:"BatchTotal"`
+	WatchID        pgtype.UUID        `db:"watch_id" json:"WatchID"`
+	DedupeKey      *string            `db:"dedupe_key" json:"DedupeKey"`
+	FinishPartial  bool               `db:"finish_partial" json:"FinishPartial"`
+	DuplicateCount int64              `db:"duplicate_count" json:"DuplicateCount"`
+}
+
+// ListRecentDownloadJobs returns one recent row per normalized source URL
+// and job type. x.com and twitter.com hosts collapse to https://x.com<path>
+// with the query, fragment, and trailing slash removed (videoid.NormalizeSourceURL).
+// duplicate_count is how many unarchived rows that group contains (×N).
 //
-//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
-//	FROM download_jobs
-//	WHERE archived = FALSE
-//	ORDER BY created_at DESC
-//	LIMIT 100
-func (q *Queries) ListRecentDownloadJobs(ctx context.Context) ([]*DownloadJob, error) {
+//	WITH visible_downloads AS NOT MATERIALIZED (
+//	    -- Exclude both explicit assets and legacy synthetic parents before
+//	    -- choosing each winner, looking for newer rows or counting duplicates.
+//	    SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active FROM download_jobs
+//	    WHERE kind <> 'assets'
+//	      AND NOT (refresh AND attempts = 0 AND started_at IS NULL AND finished_at IS NULL
+//	               AND video_id IS NOT NULL AND COALESCE(btrim(spool_dir),'') = ''
+//	               AND COALESCE(btrim(info_json_path),'') = '')
+//	), top_jobs AS (
+//	    -- The partial created_at index walks newest active jobs and stops after
+//	    -- finding 100 group winners. The NOT EXISTS probe uses the normalized-key
+//	    -- index to reject jobs superseded by a newer row in the same group.
+//	    SELECT dj.id, dj.created_at, dj.kind,
+//	        CASE
+//	            WHEN btrim(dj.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	            THEN 'https://x.com' || regexp_replace(
+//	                split_part(split_part(regexp_replace(btrim(dj.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	                '/+$', ''
+//	            )
+//	            ELSE btrim(dj.url)
+//	        END AS source_key
+//	    FROM visible_downloads dj
+//	    WHERE dj.archived = FALSE
+//	      AND NOT EXISTS (
+//	          SELECT 1
+//	          FROM visible_downloads newer
+//	          WHERE newer.archived = FALSE
+//	            AND newer.kind = dj.kind
+//	            AND md5(CASE
+//	                WHEN btrim(newer.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	                THEN 'https://x.com' || regexp_replace(
+//	                    split_part(split_part(regexp_replace(btrim(newer.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	                    '/+$', ''
+//	                )
+//	                ELSE btrim(newer.url)
+//	            END) = md5(CASE
+//	                WHEN btrim(dj.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	                THEN 'https://x.com' || regexp_replace(
+//	                    split_part(split_part(regexp_replace(btrim(dj.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	                    '/+$', ''
+//	                )
+//	                ELSE btrim(dj.url)
+//	            END)
+//	            AND (CASE
+//	                WHEN btrim(newer.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	                THEN 'https://x.com' || regexp_replace(
+//	                    split_part(split_part(regexp_replace(btrim(newer.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	                    '/+$', ''
+//	                )
+//	                ELSE btrim(newer.url)
+//	            END) = (CASE
+//	                WHEN btrim(dj.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	                THEN 'https://x.com' || regexp_replace(
+//	                    split_part(split_part(regexp_replace(btrim(dj.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	                    '/+$', ''
+//	                )
+//	                ELSE btrim(dj.url)
+//	            END)
+//	            AND (newer.created_at, newer.id) > (dj.created_at, dj.id)
+//	      )
+//	    ORDER BY dj.created_at DESC, dj.id DESC
+//	    LIMIT 100
+//	)
+//	SELECT dj.id, dj.created_at, dj.updated_at, dj.url, dj.archived_by, dj.status,
+//	    dj.attempts, dj.last_error, dj.started_at, dj.finished_at, dj.spool_dir,
+//	    dj.info_json_path, dj.video_id, dj.refresh, dj.process_pid, dj.archived,
+//	    dj.extra_args, dj.kind, dj.parent_job_id, dj.batch_label, dj.batch_total,
+//	    dj.watch_id, dj.dedupe_key, dj.finish_partial,
+//	    (SELECT count(*)::bigint FROM visible_downloads dup
+//	     WHERE dup.archived = FALSE AND dup.kind = top_jobs.kind
+//	       AND md5(CASE
+//	           WHEN btrim(dup.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	           THEN 'https://x.com' || regexp_replace(
+//	               split_part(split_part(regexp_replace(btrim(dup.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	               '/+$', ''
+//	           )
+//	           ELSE btrim(dup.url)
+//	       END) = md5(top_jobs.source_key)
+//	       AND (CASE
+//	           WHEN btrim(dup.url) ~* '^https?://([a-z0-9-]+\.)*(twitter\.com|x\.com)(/|[?#]|$)'
+//	           THEN 'https://x.com' || regexp_replace(
+//	               split_part(split_part(regexp_replace(btrim(dup.url), '^https?://[^/]+', ''), '?', 1), '#', 1),
+//	               '/+$', ''
+//	           )
+//	           ELSE btrim(dup.url)
+//	       END) = top_jobs.source_key) AS duplicate_count
+//	FROM top_jobs
+//	JOIN download_jobs dj ON dj.id = top_jobs.id
+//	ORDER BY dj.created_at DESC, dj.id DESC
+func (q *Queries) ListRecentDownloadJobs(ctx context.Context) ([]*ListRecentDownloadJobsRow, error) {
 	rows, err := q.db.Query(ctx, listRecentDownloadJobs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*DownloadJob
+	var items []*ListRecentDownloadJobsRow
 	for rows.Next() {
-		var i DownloadJob
+		var i ListRecentDownloadJobsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CreatedAt,
@@ -669,6 +2438,8 @@ func (q *Queries) ListRecentDownloadJobs(ctx context.Context) ([]*DownloadJob, e
 			&i.BatchTotal,
 			&i.WatchID,
 			&i.DedupeKey,
+			&i.FinishPartial,
+			&i.DuplicateCount,
 		); err != nil {
 			return nil, err
 		}
@@ -681,7 +2452,7 @@ func (q *Queries) ListRecentDownloadJobs(ctx context.Context) ([]*DownloadJob, e
 }
 
 const listRecentVideos = `-- name: ListRecentVideos :many
-SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 FROM videos
 WHERE media <> 'metadata'
 ORDER BY created_at DESC
@@ -690,7 +2461,7 @@ LIMIT 15
 
 // ListRecentVideos returns recent videos (by archive date)
 //
-//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 //	FROM videos
 //	WHERE media <> 'metadata'
 //	ORDER BY created_at DESC
@@ -746,6 +2517,19 @@ func (q *Queries) ListRecentVideos(ctx context.Context) ([]*Video, error) {
 			&i.TranscriptVersion,
 			&i.CommentCount,
 			&i.TenantID,
+			&i.Availability,
+			&i.AvailabilityAt,
+			&i.TranscriptCoverage,
+			&i.Protected,
+			&i.ShowCreatorID,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.AutomationHold,
+			&i.PlayableThrough,
+			&i.IngestOpen,
+			&i.EpisodeReadyEligibleAt,
+			&i.CommentLexemes,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -758,7 +2542,7 @@ func (q *Queries) ListRecentVideos(ctx context.Context) ([]*Video, error) {
 }
 
 const listRecentlyPublishedVideos = `-- name: ListRecentlyPublishedVideos :many
-SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 FROM videos
 WHERE media <> 'metadata'
   AND upload_date IS NOT NULL
@@ -768,7 +2552,7 @@ LIMIT 15
 
 // ListRecentlyPublishedVideos returns videos sorted by original publish date
 //
-//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id
+//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at
 //	FROM videos
 //	WHERE media <> 'metadata'
 //	  AND upload_date IS NOT NULL
@@ -825,6 +2609,19 @@ func (q *Queries) ListRecentlyPublishedVideos(ctx context.Context) ([]*Video, er
 			&i.TranscriptVersion,
 			&i.CommentCount,
 			&i.TenantID,
+			&i.Availability,
+			&i.AvailabilityAt,
+			&i.TranscriptCoverage,
+			&i.Protected,
+			&i.ShowCreatorID,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.AutomationHold,
+			&i.PlayableThrough,
+			&i.IngestOpen,
+			&i.EpisodeReadyEligibleAt,
+			&i.CommentLexemes,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -836,147 +2633,13 @@ func (q *Queries) ListRecentlyPublishedVideos(ctx context.Context) ([]*Video, er
 	return items, nil
 }
 
-const listVideosPaginated = `-- name: ListVideosPaginated :many
-WITH params AS (
-    SELECT
-        NULLIF(btrim(COALESCE($21::text, '')), '') AS tsq,
-        NULLIF(btrim(COALESCE($22::text, '')), '') AS raw
-),
-field_clauses AS (
-    SELECT value->>'field' AS field, value->>'text' AS phrase, row_number() OVER () AS ordinality
-    FROM jsonb_array_elements(COALESCE($2::jsonb, '[]'::jsonb))
-),
-field_hits AS (
-    SELECT fc.ordinality, fv.id AS video_id
-    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.title, '')) @@ phraseto_tsquery('simple', fc.phrase)
-    WHERE fc.field = 'title'
-    UNION ALL
-    SELECT fc.ordinality, fv.id AS video_id
-    FROM field_clauses fc JOIN videos fv ON fc.phrase <> '' AND strpos(lower(fv.src), lower(fc.phrase)) > 0
-    WHERE fc.field = 'url'
-    UNION ALL
-    SELECT fc.ordinality, fv.id AS video_id
-    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.description, '')) @@ phraseto_tsquery('simple', fc.phrase)
-    WHERE fc.field = 'description'
-    UNION ALL
-    SELECT fc.ordinality, fv.id AS video_id
-    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.uploader, '')) @@ phraseto_tsquery('simple', fc.phrase)
-    WHERE fc.field = 'uploader'
-    UNION ALL
-    SELECT fc.ordinality, ft.video_id AS video_id
-    FROM field_clauses fc JOIN video_transcripts ft ON ft.search @@ phraseto_tsquery('simple', fc.phrase)
-    WHERE fc.field = 'transcript'
-    UNION ALL
-    SELECT fc.ordinality, fw.video_id AS video_id
-    FROM field_clauses fc JOIN context_windows fw ON NOT fw.stale AND fw.search @@ phraseto_tsquery('simple', fc.phrase)
-    WHERE fc.field = 'context'
-),
-field_matches AS (
-    SELECT video_id FROM field_hits
-    GROUP BY video_id
-    HAVING count(DISTINCT ordinality) = (SELECT count(*) FROM field_clauses)
-),
-hits AS (
-    SELECT
-        v.id AS video_id,
-        -- Title matches boost ×4 using the title tsvector, not whole v.search.
-        -- Description/tags/uploader stay ×1.
-        ts_rank_cd(v.search, to_tsquery('simple', p.tsq))
-            * CASE
-                WHEN to_tsvector('simple', coalesce(v.title, '')) @@ to_tsquery('simple', p.tsq) THEN 4
-                ELSE 1
-              END AS rank,
-        to_tsvector('simple', coalesce(v.title, '')) @@ to_tsquery('simple', p.tsq) AS title_match,
-        to_tsvector('simple', coalesce(v.uploader, '')) @@ to_tsquery('simple', p.tsq) AS uploader_match,
-        to_tsvector('simple', coalesce(v.description, '')) @@ to_tsquery('simple', p.tsq) AS description_match,
-        to_tsvector('simple', coalesce(array_to_string(v.tags, ' '), '')) @@ to_tsquery('simple', p.tsq) AS tags_match,
-        FALSE AS comment_match,
-        FALSE AS transcript_match,
-        FALSE AS context_window_match,
-        NULL::text AS snippet,
-        NULL::text AS snippet_source,
-        3::smallint AS snippet_priority
-    FROM videos v
-    CROSS JOIN params p
-    WHERE p.tsq IS NOT NULL AND v.search @@ to_tsquery('simple', p.tsq)
-    UNION ALL
-    SELECT
-        vc.video_id,
-        max(ts_rank_cd(vc.search, to_tsquery('simple', p.tsq))) * 1.5,
-        FALSE,
-        FALSE,
-        FALSE,
-        FALSE,
-        TRUE,
-        FALSE,
-        FALSE,
-        NULL::text,
-        'comment'::text,
-        2::smallint
-    FROM video_comments vc
-    CROSS JOIN params p
-    WHERE p.tsq IS NOT NULL AND vc.search @@ to_tsquery('simple', p.tsq)
-    GROUP BY vc.video_id
-    UNION ALL
-    SELECT
-        vt.video_id,
-        max(ts_rank_cd(vt.search, to_tsquery('simple', p.tsq))) * 3,
-        FALSE,
-        FALSE,
-        FALSE,
-        FALSE,
-        FALSE,
-        TRUE,
-        FALSE,
-        NULL::text,
-        'transcript'::text,
-        1::smallint
-    FROM video_transcripts vt
-    CROSS JOIN params p
-    WHERE p.tsq IS NOT NULL AND vt.search @@ to_tsquery('simple', p.tsq)
-    GROUP BY vt.video_id
-    UNION ALL
-    SELECT
-        cw.video_id,
-        max(ts_rank_cd(cw.search, to_tsquery('simple', p.tsq))) * 2,
-        FALSE,
-        FALSE,
-        FALSE,
-        FALSE,
-        FALSE,
-        FALSE,
-        TRUE,
-        NULL::text,
-        'context_window'::text,
-        2::smallint
-    FROM context_windows cw
-    CROSS JOIN params p
-    WHERE p.tsq IS NOT NULL AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq)
-    GROUP BY cw.video_id
-),
-ranked AS (
-    SELECT
-        video_id,
-        sum(rank) AS rank,
-        bool_or(title_match) AS search_match_title,
-        bool_or(uploader_match) AS search_match_uploader,
-        bool_or(description_match) AS search_match_description,
-        bool_or(tags_match) AS search_match_tags,
-        bool_or(comment_match) AS search_match_comment,
-        bool_or(transcript_match) AS search_match_transcript,
-        bool_or(context_window_match) AS search_match_context_window,
-        (array_agg(snippet ORDER BY snippet_priority, rank DESC) FILTER (WHERE snippet IS NOT NULL AND snippet <> ''))[1] AS search_match_snippet,
-        (array_agg(snippet_source ORDER BY snippet_priority, rank DESC) FILTER (WHERE snippet IS NOT NULL AND snippet <> ''))[1] AS search_match_snippet_source
-    FROM hits
-    GROUP BY video_id
-)
+const listVideosByUploader = `-- name: ListVideosByUploader :many
 SELECT
+    EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$1::uuid AND uv.removed_at IS NULL)::boolean AS saved_to_mine,
     v.id,
     v.created_at,
     v.title,
     v.uploader,
-    v.description,
-    v.tags,
     v.media,
     v.format,
     v.upload_date,
@@ -987,365 +2650,57 @@ SELECT
     v.thumb_gradient_start,
     v.thumb_gradient_end,
     v.thumb_gradient_angle,
-    COUNT(*) OVER() AS total_count,
-    COALESCE((SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id), 0) AS clip_count,
-    COALESCE((SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id), 0) AS marker_count,
-    COALESCE((SELECT MAX(c.created_at) FROM clips c WHERE c.video_id = v.id), '1970-01-01'::timestamptz) AS last_clip_at,
-    COALESCE((SELECT MAX(m.created_at) FROM markers m WHERE m.video_id = v.id), '1970-01-01'::timestamptz) AS last_marker_at,
-    COALESCE(u.user_name, 'unknown') AS archived_by_username,
-    COALESCE(r.search_match_title, FALSE) AS search_match_title,
-    COALESCE(r.search_match_uploader, FALSE) AS search_match_uploader,
-    COALESCE(r.search_match_description, FALSE) AS search_match_description,
-    COALESCE(r.search_match_tags, FALSE) AS search_match_tags,
-    COALESCE(r.search_match_comment, FALSE) AS search_match_comment,
-    COALESCE(r.search_match_transcript, FALSE) AS search_match_transcript,
-    COALESCE(r.search_match_context_window, FALSE) AS search_match_context_window,
-    COALESCE(CASE
-        -- Expensive headline extraction is deliberately deferred to the rows
-        -- that survive ORDER BY/LIMIT instead of running for every library hit.
-        WHEN r.search_match_transcript THEN (
-            SELECT regexp_replace(regexp_replace(ts_headline('simple', vt.text, to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-            FROM video_transcripts vt
-            WHERE vt.video_id = v.id AND vt.search @@ to_tsquery('simple', p.tsq)
-            ORDER BY ts_rank_cd(vt.search, to_tsquery('simple', p.tsq)) DESC
-            LIMIT 1
-        )
-        WHEN r.search_match_context_window THEN (
-            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', cw.title, cw.summary), to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-            FROM context_windows cw
-            WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq)
-            ORDER BY ts_rank_cd(cw.search, to_tsquery('simple', p.tsq)) DESC
-            LIMIT 1
-        )
-        WHEN r.search_match_comment THEN (
-            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', vc.author, vc.text), to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-            FROM video_comments vc
-            WHERE vc.video_id = v.id AND vc.search @@ to_tsquery('simple', p.tsq)
-            ORDER BY ts_rank_cd(vc.search, to_tsquery('simple', p.tsq)) DESC
-            LIMIT 1
-        )
-        WHEN r.search_match_description THEN regexp_replace(regexp_replace(ts_headline('simple', v.description, to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-        WHEN r.search_match_tags THEN array_to_string(v.tags, ', ')
-        WHEN r.search_match_title THEN v.title
-        WHEN r.search_match_uploader THEN v.uploader
-    END, '')::text AS search_match_snippet,
-    COALESCE(CASE
-        WHEN r.search_match_transcript THEN 'transcript'
-        WHEN r.search_match_context_window THEN 'context_window'
-        WHEN r.search_match_comment THEN 'comment'
-        WHEN r.search_match_description THEN 'description'
-        WHEN r.search_match_tags THEN 'tags'
-        WHEN r.search_match_title THEN 'title'
-        WHEN r.search_match_uploader THEN 'uploader'
-    END, '')::text AS search_match_snippet_source
+    COALESCE(u.user_name, 'unknown')::text AS archived_by_username,
+    COALESCE((SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id), 0)::bigint AS clip_count,
+    COALESCE((SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id), 0)::bigint AS marker_count
 FROM videos v
-LEFT JOIN users u ON v.archived_by = u.id
-LEFT JOIN ranked r ON r.video_id = v.id
-CROSS JOIN params p
-WHERE
-    -- Metadata-only catalog entries are not playable videos and never belong in card feeds.
-    v.media <> 'metadata'
-    -- Full-text / substring search (optional).
-    AND (p.raw IS NULL OR r.video_id IS NOT NULL)
-    AND (COALESCE(cardinality($1::text[]),0)=0
-      OR ('title'=ANY($1::text[]) AND r.search_match_title)
-      OR ('description'=ANY($1::text[]) AND r.search_match_description)
-      OR ('tags'=ANY($1::text[]) AND r.search_match_tags)
-      OR ('comments'=ANY($1::text[]) AND r.search_match_comment)
-      OR ('transcript'=ANY($1::text[]) AND r.search_match_transcript)
-      OR ('context_windows'=ANY($1::text[]) AND r.search_match_context_window)
-      OR ('uploader'=ANY($1::text[]) AND r.search_match_uploader))
-    -- Resolve each scope once, then intersect by video (all scopes must match).
-    AND (COALESCE(jsonb_array_length($2::jsonb), 0) = 0
-         OR v.id IN (SELECT video_id FROM field_matches))
-    -- Require completed assets. Keep predicates separate so unused filters
-    -- disappear from the plan instead of adding per-video conditional subplans.
-    AND (NOT COALESCE('context' = ANY($3::text[]), FALSE) OR EXISTS (SELECT 1 FROM context_windows ac WHERE ac.video_id = v.id AND NOT ac.stale))
-    AND (NOT COALESCE('transcript' = ANY($3::text[]), FALSE) OR EXISTS (SELECT 1 FROM video_transcripts atx WHERE atx.video_id = v.id AND btrim(atx.text) <> ''))
-    AND (NOT COALESCE('thumbnail' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"thumbnail":true}'::jsonb)
-    AND (NOT COALESCE('preview' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"preview":true}'::jsonb)
-    AND (NOT COALESCE('waveform' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"waveform":true}'::jsonb)
-    AND (NOT COALESCE('seek' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"seek":true}'::jsonb)
-    AND ($3::text[] IS NULL OR $3::text[] <@ ARRAY['context','transcript','thumbnail','preview','waveform','seek'])
-    -- Uploader combobox filter: indexed, case-insensitive prefix; optionally negate it.
-    AND (
-        $4::text IS NULL
-        OR (
-            COALESCE($5::boolean, FALSE) = FALSE
-            AND lower(v.uploader) LIKE lower($4) || '%'
-        )
-        OR (
-            COALESCE($5::boolean, FALSE) = TRUE
-            AND lower(v.uploader) NOT LIKE lower($4) || '%'
-        )
-    )
-	-- Channel filter (optional)
-	AND ($6::text IS NULL OR v.channel_id = $6)
-    -- First-class creator/channel filters.
-    AND ($7::uuid IS NULL OR EXISTS (
-        SELECT 1 FROM channels ch WHERE ch.id = v.channel_row_id AND ch.creator_id = $7
-    ))
-    AND ($8::uuid IS NULL OR v.channel_row_id = $8)
-    -- Duration filter: short=<5min, medium=5-30min, long=>30min
-    AND (
-        $9::text IS NULL
-        OR ($9 = 'short' AND v.duration_seconds < 300)
-        OR ($9 = 'medium' AND v.duration_seconds >= 300 AND v.duration_seconds < 1800)
-        OR ($9 = 'long' AND v.duration_seconds >= 1800)
-    )
-    -- Scraped tags filter (any tag matches)
-    AND ($10::text[] IS NULL OR v.tags && $10::text[])
-    -- User tag filter (video has any of the selected tag ids)
-    AND ($11::uuid[] IS NULL OR EXISTS (
-        SELECT 1 FROM video_tags vt
-        WHERE vt.video_id = v.id AND vt.tag_id = ANY($11::uuid[])
-    ))
-    -- Date range (archived or published based on date_type)
-    AND (
-        $12::date IS NULL
-        OR ($13::text = 'published' AND v.upload_date >= $12)
-        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date >= $12)
-    )
-    AND (
-        $14::date IS NULL
-        OR ($13::text = 'published' AND v.upload_date <= $14)
-        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date <= $14)
-    )
-    -- Has clips filter
-    AND ($15::boolean IS NULL OR $15 = FALSE
-         OR EXISTS (SELECT 1 FROM clips c WHERE c.video_id = v.id))
-    -- Has markers filter
-    AND ($16::boolean IS NULL OR $16 = FALSE
-         OR EXISTS (SELECT 1 FROM markers m WHERE m.video_id = v.id))
-    -- Tenant filter: NULL narg is OSS (all videos); RewindLive sets Actor.TenantID.
-    AND ($17::uuid IS NULL OR v.tenant_id = $17)
-ORDER BY
-    CASE WHEN $18 = 'relevance' THEN r.rank END DESC NULLS LAST,
-    -- Date sorts (archived)
-    CASE WHEN $18 = 'newest' THEN v.created_at END DESC NULLS LAST,
-    CASE WHEN $18 = 'oldest' THEN v.created_at END ASC NULLS LAST,
-    -- Date sorts (published)
-    CASE WHEN $18 = 'published-newest' THEN v.upload_date END DESC NULLS LAST,
-    CASE WHEN $18 = 'published-oldest' THEN v.upload_date END ASC NULLS LAST,
-    -- Title sorts
-    CASE WHEN $18 = 'alpha' THEN v.title END ASC NULLS LAST,
-    CASE WHEN $18 = 'alpha-desc' THEN v.title END DESC NULLS LAST,
-    -- Duration sorts
-    CASE WHEN $18 = 'duration' THEN v.duration_seconds END ASC NULLS LAST,
-    CASE WHEN $18 = 'duration-desc' THEN v.duration_seconds END DESC NULLS LAST,
-    -- Activity sorts
-    CASE WHEN $18 = 'most-clips' THEN (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
-    CASE WHEN $18 = 'most-markers' THEN (SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
-    CASE WHEN $18 = 'recently-clipped' THEN (SELECT MAX(c.created_at) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
-    CASE WHEN $18 = 'recently-marked' THEN (SELECT MAX(m.created_at) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
-    -- Default fallback
-    v.created_at DESC
-LIMIT $20
-OFFSET $19
+LEFT JOIN users u ON u.id = v.archived_by
+WHERE v.uploader = $2
+  AND v.media <> 'metadata'
+  AND ($3::uuid IS NULL OR v.tenant_id = $3)
+    AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$4 AND uv.removed_at IS NULL))
+ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC
+LIMIT $5
 `
 
-type ListVideosPaginatedParams struct {
-	Sources          []string      `db:"sources" json:"Sources"`
-	FieldClauses     []byte        `db:"field_clauses" json:"FieldClauses"`
-	RequiredAssets   []string      `db:"required_assets" json:"RequiredAssets"`
-	Uploader         *string       `db:"uploader" json:"Uploader"`
-	UploaderExcluded *bool         `db:"uploader_excluded" json:"UploaderExcluded"`
-	ChannelID        *string       `db:"channel_id" json:"ChannelID"`
-	CreatorID        pgtype.UUID   `db:"creator_id" json:"CreatorID"`
-	ChannelRowID     pgtype.UUID   `db:"channel_row_id" json:"ChannelRowID"`
-	DurationFilter   *string       `db:"duration_filter" json:"DurationFilter"`
-	Tags             []string      `db:"tags" json:"Tags"`
-	TagIds           []pgtype.UUID `db:"tag_ids" json:"TagIds"`
-	DateFrom         pgtype.Date   `db:"date_from" json:"DateFrom"`
-	DateType         *string       `db:"date_type" json:"DateType"`
-	DateTo           pgtype.Date   `db:"date_to" json:"DateTo"`
-	HasClips         *bool         `db:"has_clips" json:"HasClips"`
-	HasMarkers       *bool         `db:"has_markers" json:"HasMarkers"`
-	TenantID         pgtype.UUID   `db:"tenant_id" json:"TenantID"`
-	SortOrder        interface{}   `db:"sort_order" json:"SortOrder"`
-	PageOffset       int32         `db:"page_offset" json:"PageOffset"`
-	PageLimit        int32         `db:"page_limit" json:"PageLimit"`
-	Tsquery          *string       `db:"tsquery" json:"Tsquery"`
-	Query            *string       `db:"query" json:"Query"`
+type ListVideosByUploaderParams struct {
+	LibraryUserID pgtype.UUID `db:"library_user_id" json:"LibraryUserID"`
+	Uploader      string      `db:"uploader" json:"Uploader"`
+	TenantID      pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	MineUserID    pgtype.UUID `db:"mine_user_id" json:"MineUserID"`
+	PageLimit     int32       `db:"page_limit" json:"PageLimit"`
 }
 
-type ListVideosPaginatedRow struct {
-	ID                       pgtype.UUID        `db:"id" json:"ID"`
-	CreatedAt                pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	Title                    string             `db:"title" json:"Title"`
-	Uploader                 string             `db:"uploader" json:"Uploader"`
-	Description              string             `db:"description" json:"Description"`
-	Tags                     []string           `db:"tags" json:"Tags"`
-	Media                    string             `db:"media" json:"Media"`
-	Format                   string             `db:"format" json:"Format"`
-	UploadDate               pgtype.Date        `db:"upload_date" json:"UploadDate"`
-	DurationSeconds          *int32             `db:"duration_seconds" json:"DurationSeconds"`
-	ViewCount                *int64             `db:"view_count" json:"ViewCount"`
-	LikeCount                *int64             `db:"like_count" json:"LikeCount"`
-	CommentCount             int64              `db:"comment_count" json:"CommentCount"`
-	ThumbGradientStart       *string            `db:"thumb_gradient_start" json:"ThumbGradientStart"`
-	ThumbGradientEnd         *string            `db:"thumb_gradient_end" json:"ThumbGradientEnd"`
-	ThumbGradientAngle       *int32             `db:"thumb_gradient_angle" json:"ThumbGradientAngle"`
-	TotalCount               int64              `db:"total_count" json:"TotalCount"`
-	ClipCount                interface{}        `db:"clip_count" json:"ClipCount"`
-	MarkerCount              interface{}        `db:"marker_count" json:"MarkerCount"`
-	LastClipAt               interface{}        `db:"last_clip_at" json:"LastClipAt"`
-	LastMarkerAt             interface{}        `db:"last_marker_at" json:"LastMarkerAt"`
-	ArchivedByUsername       string             `db:"archived_by_username" json:"ArchivedByUsername"`
-	SearchMatchTitle         bool               `db:"search_match_title" json:"SearchMatchTitle"`
-	SearchMatchUploader      bool               `db:"search_match_uploader" json:"SearchMatchUploader"`
-	SearchMatchDescription   bool               `db:"search_match_description" json:"SearchMatchDescription"`
-	SearchMatchTags          bool               `db:"search_match_tags" json:"SearchMatchTags"`
-	SearchMatchComment       bool               `db:"search_match_comment" json:"SearchMatchComment"`
-	SearchMatchTranscript    bool               `db:"search_match_transcript" json:"SearchMatchTranscript"`
-	SearchMatchContextWindow bool               `db:"search_match_context_window" json:"SearchMatchContextWindow"`
-	SearchMatchSnippet       string             `db:"search_match_snippet" json:"SearchMatchSnippet"`
-	SearchMatchSnippetSource string             `db:"search_match_snippet_source" json:"SearchMatchSnippetSource"`
+type ListVideosByUploaderRow struct {
+	SavedToMine        bool               `db:"saved_to_mine" json:"SavedToMine"`
+	ID                 pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Title              string             `db:"title" json:"Title"`
+	Uploader           string             `db:"uploader" json:"Uploader"`
+	Media              string             `db:"media" json:"Media"`
+	Format             string             `db:"format" json:"Format"`
+	UploadDate         pgtype.Date        `db:"upload_date" json:"UploadDate"`
+	DurationSeconds    *int32             `db:"duration_seconds" json:"DurationSeconds"`
+	ViewCount          *int64             `db:"view_count" json:"ViewCount"`
+	LikeCount          *int64             `db:"like_count" json:"LikeCount"`
+	CommentCount       int64              `db:"comment_count" json:"CommentCount"`
+	ThumbGradientStart *string            `db:"thumb_gradient_start" json:"ThumbGradientStart"`
+	ThumbGradientEnd   *string            `db:"thumb_gradient_end" json:"ThumbGradientEnd"`
+	ThumbGradientAngle *int32             `db:"thumb_gradient_angle" json:"ThumbGradientAngle"`
+	ArchivedByUsername string             `db:"archived_by_username" json:"ArchivedByUsername"`
+	ClipCount          int64              `db:"clip_count" json:"ClipCount"`
+	MarkerCount        int64              `db:"marker_count" json:"MarkerCount"`
 }
 
-// ListVideosPaginated returns videos with filters, sorting, and pagination.
-// Returns total_count via window function for pagination UI.
+// ListVideosByUploader is the channel page grid. Equality on uploader, no
+// full-text search, and clip/marker counts only for the rows that are returned.
 //
-//	WITH params AS (
-//	    SELECT
-//	        NULLIF(btrim(COALESCE($21::text, '')), '') AS tsq,
-//	        NULLIF(btrim(COALESCE($22::text, '')), '') AS raw
-//	),
-//	field_clauses AS (
-//	    SELECT value->>'field' AS field, value->>'text' AS phrase, row_number() OVER () AS ordinality
-//	    FROM jsonb_array_elements(COALESCE($2::jsonb, '[]'::jsonb))
-//	),
-//	field_hits AS (
-//	    SELECT fc.ordinality, fv.id AS video_id
-//	    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.title, '')) @@ phraseto_tsquery('simple', fc.phrase)
-//	    WHERE fc.field = 'title'
-//	    UNION ALL
-//	    SELECT fc.ordinality, fv.id AS video_id
-//	    FROM field_clauses fc JOIN videos fv ON fc.phrase <> '' AND strpos(lower(fv.src), lower(fc.phrase)) > 0
-//	    WHERE fc.field = 'url'
-//	    UNION ALL
-//	    SELECT fc.ordinality, fv.id AS video_id
-//	    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.description, '')) @@ phraseto_tsquery('simple', fc.phrase)
-//	    WHERE fc.field = 'description'
-//	    UNION ALL
-//	    SELECT fc.ordinality, fv.id AS video_id
-//	    FROM field_clauses fc JOIN videos fv ON to_tsvector('simple', COALESCE(fv.uploader, '')) @@ phraseto_tsquery('simple', fc.phrase)
-//	    WHERE fc.field = 'uploader'
-//	    UNION ALL
-//	    SELECT fc.ordinality, ft.video_id AS video_id
-//	    FROM field_clauses fc JOIN video_transcripts ft ON ft.search @@ phraseto_tsquery('simple', fc.phrase)
-//	    WHERE fc.field = 'transcript'
-//	    UNION ALL
-//	    SELECT fc.ordinality, fw.video_id AS video_id
-//	    FROM field_clauses fc JOIN context_windows fw ON NOT fw.stale AND fw.search @@ phraseto_tsquery('simple', fc.phrase)
-//	    WHERE fc.field = 'context'
-//	),
-//	field_matches AS (
-//	    SELECT video_id FROM field_hits
-//	    GROUP BY video_id
-//	    HAVING count(DISTINCT ordinality) = (SELECT count(*) FROM field_clauses)
-//	),
-//	hits AS (
-//	    SELECT
-//	        v.id AS video_id,
-//	        -- Title matches boost ×4 using the title tsvector, not whole v.search.
-//	        -- Description/tags/uploader stay ×1.
-//	        ts_rank_cd(v.search, to_tsquery('simple', p.tsq))
-//	            * CASE
-//	                WHEN to_tsvector('simple', coalesce(v.title, '')) @@ to_tsquery('simple', p.tsq) THEN 4
-//	                ELSE 1
-//	              END AS rank,
-//	        to_tsvector('simple', coalesce(v.title, '')) @@ to_tsquery('simple', p.tsq) AS title_match,
-//	        to_tsvector('simple', coalesce(v.uploader, '')) @@ to_tsquery('simple', p.tsq) AS uploader_match,
-//	        to_tsvector('simple', coalesce(v.description, '')) @@ to_tsquery('simple', p.tsq) AS description_match,
-//	        to_tsvector('simple', coalesce(array_to_string(v.tags, ' '), '')) @@ to_tsquery('simple', p.tsq) AS tags_match,
-//	        FALSE AS comment_match,
-//	        FALSE AS transcript_match,
-//	        FALSE AS context_window_match,
-//	        NULL::text AS snippet,
-//	        NULL::text AS snippet_source,
-//	        3::smallint AS snippet_priority
-//	    FROM videos v
-//	    CROSS JOIN params p
-//	    WHERE p.tsq IS NOT NULL AND v.search @@ to_tsquery('simple', p.tsq)
-//	    UNION ALL
-//	    SELECT
-//	        vc.video_id,
-//	        max(ts_rank_cd(vc.search, to_tsquery('simple', p.tsq))) * 1.5,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        TRUE,
-//	        FALSE,
-//	        FALSE,
-//	        NULL::text,
-//	        'comment'::text,
-//	        2::smallint
-//	    FROM video_comments vc
-//	    CROSS JOIN params p
-//	    WHERE p.tsq IS NOT NULL AND vc.search @@ to_tsquery('simple', p.tsq)
-//	    GROUP BY vc.video_id
-//	    UNION ALL
-//	    SELECT
-//	        vt.video_id,
-//	        max(ts_rank_cd(vt.search, to_tsquery('simple', p.tsq))) * 3,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        TRUE,
-//	        FALSE,
-//	        NULL::text,
-//	        'transcript'::text,
-//	        1::smallint
-//	    FROM video_transcripts vt
-//	    CROSS JOIN params p
-//	    WHERE p.tsq IS NOT NULL AND vt.search @@ to_tsquery('simple', p.tsq)
-//	    GROUP BY vt.video_id
-//	    UNION ALL
-//	    SELECT
-//	        cw.video_id,
-//	        max(ts_rank_cd(cw.search, to_tsquery('simple', p.tsq))) * 2,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        FALSE,
-//	        TRUE,
-//	        NULL::text,
-//	        'context_window'::text,
-//	        2::smallint
-//	    FROM context_windows cw
-//	    CROSS JOIN params p
-//	    WHERE p.tsq IS NOT NULL AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq)
-//	    GROUP BY cw.video_id
-//	),
-//	ranked AS (
-//	    SELECT
-//	        video_id,
-//	        sum(rank) AS rank,
-//	        bool_or(title_match) AS search_match_title,
-//	        bool_or(uploader_match) AS search_match_uploader,
-//	        bool_or(description_match) AS search_match_description,
-//	        bool_or(tags_match) AS search_match_tags,
-//	        bool_or(comment_match) AS search_match_comment,
-//	        bool_or(transcript_match) AS search_match_transcript,
-//	        bool_or(context_window_match) AS search_match_context_window,
-//	        (array_agg(snippet ORDER BY snippet_priority, rank DESC) FILTER (WHERE snippet IS NOT NULL AND snippet <> ''))[1] AS search_match_snippet,
-//	        (array_agg(snippet_source ORDER BY snippet_priority, rank DESC) FILTER (WHERE snippet IS NOT NULL AND snippet <> ''))[1] AS search_match_snippet_source
-//	    FROM hits
-//	    GROUP BY video_id
-//	)
 //	SELECT
+//	    EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$1::uuid AND uv.removed_at IS NULL)::boolean AS saved_to_mine,
 //	    v.id,
 //	    v.created_at,
 //	    v.title,
 //	    v.uploader,
-//	    v.description,
-//	    v.tags,
 //	    v.media,
 //	    v.format,
 //	    v.upload_date,
@@ -1356,200 +2711,38 @@ type ListVideosPaginatedRow struct {
 //	    v.thumb_gradient_start,
 //	    v.thumb_gradient_end,
 //	    v.thumb_gradient_angle,
-//	    COUNT(*) OVER() AS total_count,
-//	    COALESCE((SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id), 0) AS clip_count,
-//	    COALESCE((SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id), 0) AS marker_count,
-//	    COALESCE((SELECT MAX(c.created_at) FROM clips c WHERE c.video_id = v.id), '1970-01-01'::timestamptz) AS last_clip_at,
-//	    COALESCE((SELECT MAX(m.created_at) FROM markers m WHERE m.video_id = v.id), '1970-01-01'::timestamptz) AS last_marker_at,
-//	    COALESCE(u.user_name, 'unknown') AS archived_by_username,
-//	    COALESCE(r.search_match_title, FALSE) AS search_match_title,
-//	    COALESCE(r.search_match_uploader, FALSE) AS search_match_uploader,
-//	    COALESCE(r.search_match_description, FALSE) AS search_match_description,
-//	    COALESCE(r.search_match_tags, FALSE) AS search_match_tags,
-//	    COALESCE(r.search_match_comment, FALSE) AS search_match_comment,
-//	    COALESCE(r.search_match_transcript, FALSE) AS search_match_transcript,
-//	    COALESCE(r.search_match_context_window, FALSE) AS search_match_context_window,
-//	    COALESCE(CASE
-//	        -- Expensive headline extraction is deliberately deferred to the rows
-//	        -- that survive ORDER BY/LIMIT instead of running for every library hit.
-//	        WHEN r.search_match_transcript THEN (
-//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', vt.text, to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-//	            FROM video_transcripts vt
-//	            WHERE vt.video_id = v.id AND vt.search @@ to_tsquery('simple', p.tsq)
-//	            ORDER BY ts_rank_cd(vt.search, to_tsquery('simple', p.tsq)) DESC
-//	            LIMIT 1
-//	        )
-//	        WHEN r.search_match_context_window THEN (
-//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', cw.title, cw.summary), to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-//	            FROM context_windows cw
-//	            WHERE cw.video_id = v.id AND NOT cw.stale AND cw.search @@ to_tsquery('simple', p.tsq)
-//	            ORDER BY ts_rank_cd(cw.search, to_tsquery('simple', p.tsq)) DESC
-//	            LIMIT 1
-//	        )
-//	        WHEN r.search_match_comment THEN (
-//	            SELECT regexp_replace(regexp_replace(ts_headline('simple', concat_ws(': ', vc.author, vc.text), to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-//	            FROM video_comments vc
-//	            WHERE vc.video_id = v.id AND vc.search @@ to_tsquery('simple', p.tsq)
-//	            ORDER BY ts_rank_cd(vc.search, to_tsquery('simple', p.tsq)) DESC
-//	            LIMIT 1
-//	        )
-//	        WHEN r.search_match_description THEN regexp_replace(regexp_replace(ts_headline('simple', v.description, to_tsquery('simple', p.tsq), 'MaxWords=24, MinWords=10, MaxFragments=1'), '</?b>', '', 'g'), '\s+', ' ', 'g')
-//	        WHEN r.search_match_tags THEN array_to_string(v.tags, ', ')
-//	        WHEN r.search_match_title THEN v.title
-//	        WHEN r.search_match_uploader THEN v.uploader
-//	    END, '')::text AS search_match_snippet,
-//	    COALESCE(CASE
-//	        WHEN r.search_match_transcript THEN 'transcript'
-//	        WHEN r.search_match_context_window THEN 'context_window'
-//	        WHEN r.search_match_comment THEN 'comment'
-//	        WHEN r.search_match_description THEN 'description'
-//	        WHEN r.search_match_tags THEN 'tags'
-//	        WHEN r.search_match_title THEN 'title'
-//	        WHEN r.search_match_uploader THEN 'uploader'
-//	    END, '')::text AS search_match_snippet_source
+//	    COALESCE(u.user_name, 'unknown')::text AS archived_by_username,
+//	    COALESCE((SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id), 0)::bigint AS clip_count,
+//	    COALESCE((SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id), 0)::bigint AS marker_count
 //	FROM videos v
-//	LEFT JOIN users u ON v.archived_by = u.id
-//	LEFT JOIN ranked r ON r.video_id = v.id
-//	CROSS JOIN params p
-//	WHERE
-//	    -- Metadata-only catalog entries are not playable videos and never belong in card feeds.
-//	    v.media <> 'metadata'
-//	    -- Full-text / substring search (optional).
-//	    AND (p.raw IS NULL OR r.video_id IS NOT NULL)
-//	    AND (COALESCE(cardinality($1::text[]),0)=0
-//	      OR ('title'=ANY($1::text[]) AND r.search_match_title)
-//	      OR ('description'=ANY($1::text[]) AND r.search_match_description)
-//	      OR ('tags'=ANY($1::text[]) AND r.search_match_tags)
-//	      OR ('comments'=ANY($1::text[]) AND r.search_match_comment)
-//	      OR ('transcript'=ANY($1::text[]) AND r.search_match_transcript)
-//	      OR ('context_windows'=ANY($1::text[]) AND r.search_match_context_window)
-//	      OR ('uploader'=ANY($1::text[]) AND r.search_match_uploader))
-//	    -- Resolve each scope once, then intersect by video (all scopes must match).
-//	    AND (COALESCE(jsonb_array_length($2::jsonb), 0) = 0
-//	         OR v.id IN (SELECT video_id FROM field_matches))
-//	    -- Require completed assets. Keep predicates separate so unused filters
-//	    -- disappear from the plan instead of adding per-video conditional subplans.
-//	    AND (NOT COALESCE('context' = ANY($3::text[]), FALSE) OR EXISTS (SELECT 1 FROM context_windows ac WHERE ac.video_id = v.id AND NOT ac.stale))
-//	    AND (NOT COALESCE('transcript' = ANY($3::text[]), FALSE) OR EXISTS (SELECT 1 FROM video_transcripts atx WHERE atx.video_id = v.id AND btrim(atx.text) <> ''))
-//	    AND (NOT COALESCE('thumbnail' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"thumbnail":true}'::jsonb)
-//	    AND (NOT COALESCE('preview' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"preview":true}'::jsonb)
-//	    AND (NOT COALESCE('waveform' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"waveform":true}'::jsonb)
-//	    AND (NOT COALESCE('seek' = ANY($3::text[]), FALSE) OR v.assets_status @> '{"seek":true}'::jsonb)
-//	    AND ($3::text[] IS NULL OR $3::text[] <@ ARRAY['context','transcript','thumbnail','preview','waveform','seek'])
-//	    -- Uploader combobox filter: indexed, case-insensitive prefix; optionally negate it.
-//	    AND (
-//	        $4::text IS NULL
-//	        OR (
-//	            COALESCE($5::boolean, FALSE) = FALSE
-//	            AND lower(v.uploader) LIKE lower($4) || '%'
-//	        )
-//	        OR (
-//	            COALESCE($5::boolean, FALSE) = TRUE
-//	            AND lower(v.uploader) NOT LIKE lower($4) || '%'
-//	        )
-//	    )
-//		-- Channel filter (optional)
-//		AND ($6::text IS NULL OR v.channel_id = $6)
-//	    -- First-class creator/channel filters.
-//	    AND ($7::uuid IS NULL OR EXISTS (
-//	        SELECT 1 FROM channels ch WHERE ch.id = v.channel_row_id AND ch.creator_id = $7
-//	    ))
-//	    AND ($8::uuid IS NULL OR v.channel_row_id = $8)
-//	    -- Duration filter: short=<5min, medium=5-30min, long=>30min
-//	    AND (
-//	        $9::text IS NULL
-//	        OR ($9 = 'short' AND v.duration_seconds < 300)
-//	        OR ($9 = 'medium' AND v.duration_seconds >= 300 AND v.duration_seconds < 1800)
-//	        OR ($9 = 'long' AND v.duration_seconds >= 1800)
-//	    )
-//	    -- Scraped tags filter (any tag matches)
-//	    AND ($10::text[] IS NULL OR v.tags && $10::text[])
-//	    -- User tag filter (video has any of the selected tag ids)
-//	    AND ($11::uuid[] IS NULL OR EXISTS (
-//	        SELECT 1 FROM video_tags vt
-//	        WHERE vt.video_id = v.id AND vt.tag_id = ANY($11::uuid[])
-//	    ))
-//	    -- Date range (archived or published based on date_type)
-//	    AND (
-//	        $12::date IS NULL
-//	        OR ($13::text = 'published' AND v.upload_date >= $12)
-//	        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date >= $12)
-//	    )
-//	    AND (
-//	        $14::date IS NULL
-//	        OR ($13::text = 'published' AND v.upload_date <= $14)
-//	        OR ($13::text IS DISTINCT FROM 'published' AND v.created_at::date <= $14)
-//	    )
-//	    -- Has clips filter
-//	    AND ($15::boolean IS NULL OR $15 = FALSE
-//	         OR EXISTS (SELECT 1 FROM clips c WHERE c.video_id = v.id))
-//	    -- Has markers filter
-//	    AND ($16::boolean IS NULL OR $16 = FALSE
-//	         OR EXISTS (SELECT 1 FROM markers m WHERE m.video_id = v.id))
-//	    -- Tenant filter: NULL narg is OSS (all videos); RewindLive sets Actor.TenantID.
-//	    AND ($17::uuid IS NULL OR v.tenant_id = $17)
-//	ORDER BY
-//	    CASE WHEN $18 = 'relevance' THEN r.rank END DESC NULLS LAST,
-//	    -- Date sorts (archived)
-//	    CASE WHEN $18 = 'newest' THEN v.created_at END DESC NULLS LAST,
-//	    CASE WHEN $18 = 'oldest' THEN v.created_at END ASC NULLS LAST,
-//	    -- Date sorts (published)
-//	    CASE WHEN $18 = 'published-newest' THEN v.upload_date END DESC NULLS LAST,
-//	    CASE WHEN $18 = 'published-oldest' THEN v.upload_date END ASC NULLS LAST,
-//	    -- Title sorts
-//	    CASE WHEN $18 = 'alpha' THEN v.title END ASC NULLS LAST,
-//	    CASE WHEN $18 = 'alpha-desc' THEN v.title END DESC NULLS LAST,
-//	    -- Duration sorts
-//	    CASE WHEN $18 = 'duration' THEN v.duration_seconds END ASC NULLS LAST,
-//	    CASE WHEN $18 = 'duration-desc' THEN v.duration_seconds END DESC NULLS LAST,
-//	    -- Activity sorts
-//	    CASE WHEN $18 = 'most-clips' THEN (SELECT COUNT(*) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
-//	    CASE WHEN $18 = 'most-markers' THEN (SELECT COUNT(*) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
-//	    CASE WHEN $18 = 'recently-clipped' THEN (SELECT MAX(c.created_at) FROM clips c WHERE c.video_id = v.id) END DESC NULLS LAST,
-//	    CASE WHEN $18 = 'recently-marked' THEN (SELECT MAX(m.created_at) FROM markers m WHERE m.video_id = v.id) END DESC NULLS LAST,
-//	    -- Default fallback
-//	    v.created_at DESC
-//	LIMIT $20
-//	OFFSET $19
-func (q *Queries) ListVideosPaginated(ctx context.Context, arg *ListVideosPaginatedParams) ([]*ListVideosPaginatedRow, error) {
-	rows, err := q.db.Query(ctx, listVideosPaginated,
-		arg.Sources,
-		arg.FieldClauses,
-		arg.RequiredAssets,
+//	LEFT JOIN users u ON u.id = v.archived_by
+//	WHERE v.uploader = $2
+//	  AND v.media <> 'metadata'
+//	  AND ($3::uuid IS NULL OR v.tenant_id = $3)
+//	    AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM user_videos uv WHERE uv.video_id=v.id AND uv.user_id=$4 AND uv.removed_at IS NULL))
+//	ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC
+//	LIMIT $5
+func (q *Queries) ListVideosByUploader(ctx context.Context, arg *ListVideosByUploaderParams) ([]*ListVideosByUploaderRow, error) {
+	rows, err := q.db.Query(ctx, listVideosByUploader,
+		arg.LibraryUserID,
 		arg.Uploader,
-		arg.UploaderExcluded,
-		arg.ChannelID,
-		arg.CreatorID,
-		arg.ChannelRowID,
-		arg.DurationFilter,
-		arg.Tags,
-		arg.TagIds,
-		arg.DateFrom,
-		arg.DateType,
-		arg.DateTo,
-		arg.HasClips,
-		arg.HasMarkers,
 		arg.TenantID,
-		arg.SortOrder,
-		arg.PageOffset,
+		arg.MineUserID,
 		arg.PageLimit,
-		arg.Tsquery,
-		arg.Query,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*ListVideosPaginatedRow
+	var items []*ListVideosByUploaderRow
 	for rows.Next() {
-		var i ListVideosPaginatedRow
+		var i ListVideosByUploaderRow
 		if err := rows.Scan(
+			&i.SavedToMine,
 			&i.ID,
 			&i.CreatedAt,
 			&i.Title,
 			&i.Uploader,
-			&i.Description,
-			&i.Tags,
 			&i.Media,
 			&i.Format,
 			&i.UploadDate,
@@ -1560,21 +2753,9 @@ func (q *Queries) ListVideosPaginated(ctx context.Context, arg *ListVideosPagina
 			&i.ThumbGradientStart,
 			&i.ThumbGradientEnd,
 			&i.ThumbGradientAngle,
-			&i.TotalCount,
+			&i.ArchivedByUsername,
 			&i.ClipCount,
 			&i.MarkerCount,
-			&i.LastClipAt,
-			&i.LastMarkerAt,
-			&i.ArchivedByUsername,
-			&i.SearchMatchTitle,
-			&i.SearchMatchUploader,
-			&i.SearchMatchDescription,
-			&i.SearchMatchTags,
-			&i.SearchMatchComment,
-			&i.SearchMatchTranscript,
-			&i.SearchMatchContextWindow,
-			&i.SearchMatchSnippet,
-			&i.SearchMatchSnippetSource,
 		); err != nil {
 			return nil, err
 		}
@@ -1636,4 +2817,26 @@ func (q *Queries) SearchUploaders(ctx context.Context, prefix string) ([]*Search
 		return nil, err
 	}
 	return items, nil
+}
+
+const useLibrarySearchPlan = `-- name: UseLibrarySearchPlan :exec
+SELECT set_config('plan_cache_mode', 'force_custom_plan', true),
+       CASE WHEN $1::boolean THEN
+         set_config('random_page_cost', least(current_setting('random_page_cost')::numeric,1.25)::text,true)
+       END
+`
+
+// A cached generic plan cannot distinguish a rare phrase from a very common
+// prefix. Scope the custom plan to this read-only transaction.
+// The small vector heap hides the cost of reading its large TOAST values.
+// Use the measured cost for the local transcript index on selective queries.
+// This setting expires at transaction end and never raises a lower site cost.
+//
+//	SELECT set_config('plan_cache_mode', 'force_custom_plan', true),
+//	       CASE WHEN $1::boolean THEN
+//	         set_config('random_page_cost', least(current_setting('random_page_cost')::numeric,1.25)::text,true)
+//	       END
+func (q *Queries) UseLibrarySearchPlan(ctx context.Context, transcriptSearch bool) error {
+	_, err := q.db.Exec(ctx, useLibrarySearchPlan, transcriptSearch)
+	return err
 }

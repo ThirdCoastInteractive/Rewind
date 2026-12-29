@@ -2,3 +2,6 @@ fastapi==0.115.12
 uvicorn==0.34.0
 pytest==8.3.5
 httpx==0.28.1
+librosa==0.11.0
+resemblyzer==0.1.4
+webrtcvad-wheels==2.0.14

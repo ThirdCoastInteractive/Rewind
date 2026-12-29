@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"sort"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
@@ -16,100 +17,118 @@ type AdminAssetErrorRow struct {
 }
 
 templ AdminAssetHealth(username string, errorCount int64, rows []*AdminAssetErrorRow, alertType string, alertMsg string) {
-	@Layout("Asset Health", username) {
+	@Layout("Asset health", username) {
 		@AdminAssetHealthContent(errorCount, rows, alertType, alertMsg)
 	}
 }
 
 templ AdminAssetHealthContent(errorCount int64, rows []*AdminAssetErrorRow, alertType string, alertMsg string) {
 	@Container("wide") {
-		@components.AdminPageHeader("ASSET HEALTH", "/admin")
+		@components.AdminPageHeader("Asset health", "/admin")
+		@AdminAssetHealthPanel(errorCount, rows, alertType, alertMsg)
+	}
+}
+
+// AdminAssetHealthPanel contains the live error list and regeneration controls.
+templ AdminAssetHealthPanel(errorCount int64, rows []*AdminAssetErrorRow, alertType string, alertMsg string) {
+	<div id="admin-asset-health-panel" class="proc-shell" data-signals__ifmissing="{assetHealthSaving: false}" data-attr:aria-busy="$assetHealthSaving">
 		if alertMsg != "" {
-			@Alert(alertType, alertMsg)
+			<div role="status">
+				@Alert(alertType, alertMsg)
+			</div>
 		}
-		<!-- Stats -->
-		<div class="grid grid-cols-2 md:grid-cols-3 gap-3 mb-6">
-			<div class={ "info-box" }>
-				<div class={ "section-label mb-1" }>VIDEOS WITH ERRORS</div>
+		<p data-show="$assetHealthSaving" class="proc-notice" role="status">Updating asset health…</p>
+		<!-- Stats & actions -->
+		<div class="proc-toolbar">
+			<div class="proc-toolbar-group">
+				<div class="proc-kpi" data-tone={ processingToneIf(errorCount > 0, "err") }>
+					<div class="proc-kpi-label">Videos with errors</div>
+					<div class="proc-kpi-value">{ format.Itoa64(errorCount) }</div>
+				</div>
+			</div>
+			<div class="proc-toolbar-group">
+				<a href="/admin/processing" class="ghost-btn-sm">Processing</a>
 				if errorCount > 0 {
-					<div class="text-xl font-mono text-red-400">{ format.Itoa64(errorCount) }</div>
-				} else {
-					<div class="text-xl font-mono text-green-400">0</div>
+					<button type="button" class="btn-primary btn-sm" data-indicator:asset-health-saving data-attr:disabled="$assetHealthSaving" data-on:click="if (confirm('Clear all errors and retry asset generation for all failed videos?')) @post('/admin/asset-health/retry-all?render=1', {filterSignals:{exclude:/.*/}, retry:'never'})">RETRY ALL</button>
 				}
+				<button type="button" class="btn-ghost btn-sm" data-indicator:asset-health-saving data-attr:disabled="$assetHealthSaving" data-on:click="if (confirm('Queue asset regeneration for videos that have a file? This can queue up to 10,000 jobs.')) @post('/admin/refresh-assets?render=1', {filterSignals:{exclude:/.*/}, retry:'never'})">REFRESH ASSETS</button>
 			</div>
 		</div>
-		if errorCount > 0 {
-			<!-- Bulk Actions -->
-			<div class="flex flex-wrap gap-2 mb-4">
-				<form method="POST" action="/admin/asset-health/retry-all" onsubmit="return confirm('Clear all errors and retry asset generation for all failed videos?')">
-					@components.FormButton("primary", "sm", "", false) {
-						RETRY ALL
-					}
-				</form>
-			</div>
-		}
 		<!-- Error Table -->
-		if len(rows) == 0 {
+		if len(rows) == 0 && alertType != "error" {
 			@EmptyState("check", "ALL CLEAR", "No videos have asset generation errors.")
 		} else {
-			<div class="space-y-3">
+			<div class="proc-list">
 				for _, row := range rows {
 					@AdminAssetErrorCard(row)
 				}
 			</div>
 		}
-	}
+	</div>
 }
 
 templ AdminAssetErrorCard(row *AdminAssetErrorRow) {
-	<div class="card p-4">
-		<div class="flex items-start justify-between gap-4 mb-3">
-			<div class="min-w-0 flex-1">
-				<a href={ templ.SafeURL("/videos/" + row.ID) } class="font-mono font-bold text-sm text-white hover:underline">
+	{{ errorKeys := sortedStringMapKeys(row.Errors) }}
+	{{ assetKeys := sortedBoolMapKeys(row.AssetsBooleans) }}
+	<article class="proc-job-row" data-job-state="failed">
+		<div class="proc-job-main">
+			<div class="proc-job-topline">
+				<span class="proc-pill" data-tone="failed">{ format.Itoa(row.ErrorCount) } failures</span>
+				<a href={ templ.SafeURL("/videos/" + row.ID + "?section=processing") } class="proc-job-title">
 					{ row.Title }
 				</a>
-				<div class="flex items-center gap-3 mt-1">
-					<span class="text-xs font-mono text-white/40">{ row.ID }</span>
-					<span class="px-2 py-0.5 text-xs bg-red-500/20 text-red-400">
-						{ format.Itoa(row.ErrorCount) } failures
-					</span>
-					if row.LastErrorAt != "" {
-						<span class="text-xs font-mono text-white/40">Last: { row.LastErrorAt }</span>
+			</div>
+			<div class="proc-job-meta">
+				<span class="font-mono">{ row.ID }</span>
+				if row.LastErrorAt != "" {
+					<span>Last: { row.LastErrorAt }</span>
+				}
+			</div>
+			if len(errorKeys) > 0 {
+				<div class="proc-error-details">
+					<table class="w-full text-xs font-sans">
+						for _, asset := range errorKeys {
+							<tr class="border-b border-white/5 last:border-b-0">
+								<td class="py-1 pr-3 text-muted uppercase whitespace-nowrap align-top w-28 font-mono">{ asset }</td>
+								<td class="py-1 break-words">{ format.Truncate(row.Errors[asset], 200) }</td>
+							</tr>
+						}
+					</table>
+				</div>
+			}
+			if len(assetKeys) > 0 {
+				<div class="flex flex-wrap gap-1.5 mt-1">
+					for _, asset := range assetKeys {
+						if row.AssetsBooleans[asset] {
+							<span class="proc-pill" data-tone="running">{ asset }</span>
+						} else {
+							<span class="proc-pill" data-tone="failed">{ asset }</span>
+						}
 					}
 				</div>
-			</div>
-			<form method="POST" action={ templ.SafeURL("/admin/asset-health/" + row.ID + "/retry") }>
-				<button type="submit" class="px-3 py-1 text-xs border-2 border-white/20 hover:border-white/40 text-white/80 font-mono uppercase">
-					RETRY
-				</button>
-			</form>
-		</div>
-		<!-- Per-asset error details -->
-		if len(row.Errors) > 0 {
-			<div class="border-t border-white/10 pt-2 mt-2">
-				<table class="w-full text-xs font-mono">
-					for asset, errMsg := range row.Errors {
-						<tr class="border-b border-white/5">
-							<td class="py-1 pr-3 text-white/60 uppercase whitespace-nowrap align-top w-24">{ asset }</td>
-							<td class="py-1 text-red-400/80 break-all">{ format.Truncate(errMsg, 200) }</td>
-						</tr>
-					}
-				</table>
-			</div>
-		}
-		<!-- Asset status overview -->
-		<div class="flex flex-wrap gap-2 mt-3">
-			for asset, ok := range row.AssetsBooleans {
-				if ok {
-					<span class="px-2 py-0.5 text-xs bg-green-500/10 text-green-400/80 border border-green-500/20">
-						{ asset }
-					</span>
-				} else {
-					<span class="px-2 py-0.5 text-xs bg-red-500/10 text-red-400/80 border border-red-500/20">
-						{ asset }
-					</span>
-				}
 			}
 		</div>
-	</div>
+		<div class="proc-row-actions">
+			<a href={ templ.SafeURL("/videos/" + row.ID + "?section=processing") } class="ghost-btn-sm">Open</a>
+			<button type="button" class="btn-secondary btn-sm" data-indicator:asset-health-saving data-attr:disabled="$assetHealthSaving" data-on:click={ "@post('/admin/asset-health/" + row.ID + "/retry?render=1', {filterSignals:{exclude:/.*/}, retry:'never'})" }>RETRY</button>
+		</div>
+	</article>
+}
+
+func sortedStringMapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sortedBoolMapKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

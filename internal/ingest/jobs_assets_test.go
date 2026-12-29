@@ -51,7 +51,7 @@ func TestDerivedAssetsIncomplete(t *testing.T) {
 	if derivedAssetsIncomplete(map[string]any{
 		"preview":  true,
 		"waveform": true,
-		"seek":     map[string]bool{"coarse": true, "fine": true},
+		"seek":     map[string]bool{"coarse": true, "medium": true, "fine": true},
 	}) {
 		t.Fatal("complete derived assets")
 	}

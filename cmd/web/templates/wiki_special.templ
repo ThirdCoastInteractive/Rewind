@@ -1,0 +1,189 @@
+package templates
+
+import (
+	"strconv"
+
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/wiki"
+)
+
+type WikiSpecialReportView struct {
+	Page    wiki.SpecialPage
+	Rows    []wiki.SpecialRow
+	Capped  bool
+	Limit   int
+	NextURL string
+	Pending bool
+	Tree    string
+	Prefix  string
+	Actor   string
+	Slug    string
+}
+
+templ WikiSpecialIndex(username, q string, sections []wiki.SpecialSection) {
+	@Layout("Special pages", username) {
+		@Container("wide") {
+			<nav class="wiki-crumbs" aria-label="Breadcrumb">
+				<a href="/wiki">Wiki</a>
+				<span class="wiki-crumbs-sep">/</span>
+				<span class="text-white/70">Special pages</span>
+			</nav>
+			<div class="wiki-hero">
+				<h1 class="page-heading text-xl tracking-tight mb-1">Special pages</h1>
+				<p class="font-sans text-xs text-white/60 max-w-xl mb-3">Reports and tools generated from pages, links, and revisions.</p>
+				<form method="GET" action="/wiki/special" class="wiki-special-form">
+					@components.SearchField("wiki-special-search", "Filter special pages", "Filter reports…", q, templ.Attributes{"name": "q", "class": "w-full"})
+					<button type="submit" class="btn-primary btn-sm">Search</button>
+				</form>
+			</div>
+			if len(sections) == 0 {
+				<p class="font-sans text-xs text-white/40">No special pages match.</p>
+			} else {
+				<div class="wiki-special-grid">
+					for _, sec := range sections {
+						<section class="wiki-special-group">
+							<h2 class="wiki-special-group-title">{ sec.Group }</h2>
+							<ul class="wiki-special-list">
+								for _, p := range sec.Pages {
+									<li>
+										<a href={ templ.SafeURL(wiki.SpecialURL(p.Name)) } class="wiki-special-item">
+											<span class="wiki-special-item-title">{ p.Title }</span>
+											<span class="wiki-special-item-blurb">{ p.Blurb }</span>
+										</a>
+									</li>
+								}
+							</ul>
+						</section>
+					}
+				</div>
+			}
+		}
+	}
+}
+
+templ WikiSpecialReport(username string, view WikiSpecialReportView) {
+	@Layout(view.Page.Title, username) {
+		@Container("wide") {
+			@wikiSpecialCrumbs(view.Page.Title)
+			<div class="wiki-hero">
+				<h1 class="page-heading text-xl tracking-tight mb-1">{ view.Page.Title }</h1>
+				<p class="font-sans text-xs text-white/60 max-w-xl">{ view.Page.Blurb }</p>
+			</div>
+			@wikiSpecialForm(view)
+			if view.Capped {
+				<p class="wiki-special-note">Showing the first { strconv.Itoa(view.Limit) }.</p>
+			}
+			if !view.Pending && len(view.Rows) == 0 {
+				<p class="font-sans text-xs text-white/40">Nothing matched.</p>
+			}
+			if len(view.Rows) > 0 {
+				<div class="wiki-special-rows">
+					for _, row := range view.Rows {
+						<a class="wiki-row" href={ templ.SafeURL(wiki.PageURL(row.Tree, row.Slug)) }>
+							<span class="wiki-row-kicker">{ row.Tree }</span>
+							<span class="wiki-row-title">{ row.Title }</span>
+							if view.Page.MetricLabel != "" || row.Detail != "" {
+								<span class="wiki-row-meta">
+									if view.Page.MetricLabel != "" {
+										{ view.Page.MetricLabel } { row.Metric }
+									}
+									if view.Page.DetailLabel != "" && row.Detail != "" {
+										if view.Page.MetricLabel != "" {
+											<span>· </span>
+										}
+										{ view.Page.DetailLabel } { row.Detail }
+									}
+								</span>
+							}
+						</a>
+					}
+				</div>
+			}
+			if view.NextURL != "" {
+				<p class="wiki-special-note"><a href={ templ.SafeURL(view.NextURL) }>Next</a></p>
+			}
+		}
+	}
+}
+
+templ WikiSpecialStats(username string, page wiki.SpecialPage, stats []wiki.SpecialStat) {
+	@Layout(page.Title, username) {
+		@Container("wide") {
+			@wikiSpecialCrumbs(page.Title)
+			<div class="wiki-hero">
+				<h1 class="page-heading text-xl tracking-tight mb-1">{ page.Title }</h1>
+				<p class="font-sans text-xs text-white/60 max-w-xl">{ page.Blurb }</p>
+			</div>
+			<div class="wiki-special-stats">
+				for _, s := range stats {
+					if s.Href != "" {
+						<a class="wiki-special-stat" href={ templ.SafeURL(s.Href) }>
+							<span class="wiki-special-stat-label">{ s.Label }</span>
+							<span class="wiki-special-stat-count">{ strconv.FormatInt(s.Count, 10) }</span>
+						</a>
+					} else {
+						<div class="wiki-special-stat">
+							<span class="wiki-special-stat-label">{ s.Label }</span>
+							<span class="wiki-special-stat-count">{ strconv.FormatInt(s.Count, 10) }</span>
+						</div>
+					}
+				}
+			</div>
+		}
+	}
+}
+
+templ wikiSpecialCrumbs(title string) {
+	<nav class="wiki-crumbs" aria-label="Breadcrumb">
+		<a href="/wiki">Wiki</a>
+		<span class="wiki-crumbs-sep">/</span>
+		<a href="/wiki/special">Special pages</a>
+		<span class="wiki-crumbs-sep">/</span>
+		<span class="text-white/70">{ title }</span>
+	</nav>
+}
+
+templ wikiSpecialForm(view WikiSpecialReportView) {
+	if view.Page.Form != "" {
+		<form method="GET" action={ templ.SafeURL(wiki.SpecialURL(view.Page.Name)) } class="wiki-special-form">
+			if view.Page.Form == wiki.FormTree || view.Page.Form == wiki.FormPrefix || view.Page.Form == wiki.FormTarget {
+				<label class="wiki-special-field">
+					<span class="form-label">Tree</span>
+					<select name="tree" class="form-input" aria-label="Tree">
+						@wikiSpecialTreeOptions(view.Tree, view.Page.Form != wiki.FormTarget)
+					</select>
+				</label>
+			}
+			if view.Page.Form == wiki.FormPrefix {
+				<label class="wiki-special-field">
+					<span class="form-label">Prefix</span>
+					@components.SearchField("wiki-special-prefix", "Slug prefix", "", view.Prefix, templ.Attributes{"name": "prefix"})
+				</label>
+			}
+			if view.Page.Form == wiki.FormActor {
+				<label class="wiki-special-field">
+					<span class="form-label">Actor</span>
+					@components.SearchField("wiki-special-actor", "Actor id", "actor id", view.Actor, templ.Attributes{"name": "actor"})
+				</label>
+			}
+			if view.Page.Form == wiki.FormTarget {
+				<label class="wiki-special-field">
+					<span class="form-label">Slug</span>
+					<input type="text" name="slug" value={ view.Slug } class="form-input" aria-label="Target slug"/>
+				</label>
+			}
+			<button type="submit" class="btn-primary btn-sm">Show</button>
+		</form>
+	}
+}
+
+templ wikiSpecialTreeOptions(current string, allowAll bool) {
+	if allowAll {
+		<option value="" selected?={ current == "" }>All trees</option>
+	} else {
+		<option value="" selected?={ current == "" }>Select tree</option>
+	}
+	for _, t := range wiki.Trees {
+		<option value={ t } selected?={ current == t }>{ t }</option>
+	}
+}

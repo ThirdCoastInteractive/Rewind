@@ -10,6 +10,7 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import (
 	"fmt"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 	"time"
 )
@@ -87,25 +88,33 @@ func CookiesContent(cookies []*db.GetUserCookiesRow) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		if len(cookies) == 0 {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "<div class=\"bg-neutral-800 border border-neutral-700 rounded-lg p-8 text-center\"><i class=\"fa-sharp fa-solid fa-file-lines mx-auto text-neutral-600 mb-4 text-6xl\" aria-hidden=\"true\"></i><h2 class=\"text-xl font-semibold text-neutral-300 mb-2\">No cookies found</h2><p class=\"text-neutral-400 mb-4\">You haven't uploaded any cookies yet.</p><a href=\"/settings\" class=\"text-primary hover:opacity-80\">Go to Settings to upload cookies →</a></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "<div class=\"bg-neutral-800 border border-neutral-700 rounded-lg p-8 text-center\"><i class=\"fa-sharp fa-solid fa-file-lines mx-auto text-neutral-600 mb-4 text-6xl\" aria-hidden=\"true\"></i><h2 class=\"text-xl font-semibold text-neutral-300 mb-2\">No cookies found</h2><p class=\"text-neutral-400 mb-4\">You haven't uploaded any cookies yet.</p><a href=\"/settings\" class=\"text-primary hover:opacity-80\">Go to Settings to upload cookies")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = components.Icon("arrow-right", "ml-1").Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</a></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		} else {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "<div class=\"bg-neutral-800 border border-neutral-700 rounded-lg p-6 mb-4\"><div class=\"flex items-center gap-2 mb-4\"><i class=\"fa-sharp fa-solid fa-circle-check text-green-500\" aria-hidden=\"true\"></i> <span class=\"text-neutral-200 font-medium\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<div class=\"bg-neutral-800 border border-neutral-700 rounded-lg p-6 mb-4\"><div class=\"flex items-center gap-2 mb-4\"><i class=\"fa-sharp fa-solid fa-circle-check text-green-500\" aria-hidden=\"true\"></i> <span class=\"text-neutral-200 font-medium\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var4 string
 			templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.JoinStringErrs(fmt.Sprintf("%d cookies stored", len(cookies)))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 46, Col: 96}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 50, Col: 96}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var4))
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "</span></div><p class=\"text-neutral-400 text-sm\">These cookies will be used when downloading videos from sites that require authentication or have age restrictions.</p></div><div class=\"bg-neutral-800 border border-neutral-700 rounded-lg\"><div class=\"overflow-x-auto\"><table class=\"w-full text-sm\"><thead class=\"bg-neutral-900 border-b border-neutral-700\"><tr><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Domain</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Name</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Path</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Secure</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Expiration</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Value Preview</th></tr></thead> <tbody class=\"divide-y divide-neutral-700\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "</span></div><p class=\"text-neutral-400 text-sm\">These cookies will be used when downloading videos from sites that require authentication or have age restrictions.</p></div><div class=\"bg-neutral-800 border border-neutral-700 rounded-lg\"><div class=\"overflow-x-auto\"><table class=\"w-full text-sm\"><thead class=\"bg-neutral-900 border-b border-neutral-700\"><tr><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Domain</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Name</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Path</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Secure</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Expiration</th><th class=\"px-4 py-3 text-left font-semibold text-neutral-300\">Value Preview</th></tr></thead> <tbody class=\"divide-y divide-neutral-700\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -115,7 +124,7 @@ func CookiesContent(cookies []*db.GetUserCookiesRow) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "<tr class=\"")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "<tr class=\"")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -128,61 +137,61 @@ func CookiesContent(cookies []*db.GetUserCookiesRow) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "\"><td class=\"px-4 py-3 font-mono text-xs text-neutral-300\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "\"><td class=\"px-4 py-3 font-sans text-xs text-neutral-300\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var7 string
 				templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.JoinStringErrs(cookie.Domain)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 68, Col: 81}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 72, Col: 81}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var7))
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "</td><td class=\"px-4 py-3 font-mono text-xs text-primary\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "</td><td class=\"px-4 py-3 font-sans text-xs text-primary\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var8 string
 				templ_7745c5c3_Var8, templ_7745c5c3_Err = templ.JoinStringErrs(cookie.Name)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 69, Col: 75}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 73, Col: 75}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var8))
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "</td><td class=\"px-4 py-3 font-mono text-xs text-neutral-400\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</td><td class=\"px-4 py-3 font-sans text-xs text-neutral-400\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var9 string
 				templ_7745c5c3_Var9, templ_7745c5c3_Err = templ.JoinStringErrs(cookie.Path)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 70, Col: 79}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 74, Col: 79}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var9))
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "</td><td class=\"px-4 py-3\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</td><td class=\"px-4 py-3\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				if cookie.Secure == "TRUE" {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<span class=\"inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-green-900/30 text-green-400 border border-green-700\"><i class=\"fa-sharp fa-solid fa-lock mr-1\" aria-hidden=\"true\"></i> Yes</span>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "<span class=\"inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-green-900/30 text-green-400 border border-green-700\"><i class=\"fa-sharp fa-solid fa-lock mr-1\" aria-hidden=\"true\"></i> Yes</span>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				} else {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "<span class=\"inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-neutral-700/50 text-neutral-400\">No</span>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<span class=\"inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-neutral-700/50 text-neutral-400\">No</span>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "</td><td class=\"px-4 py-3 text-xs text-neutral-400\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</td><td class=\"px-4 py-3 text-xs text-neutral-400\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -190,29 +199,29 @@ func CookiesContent(cookies []*db.GetUserCookiesRow) templ.Component {
 					var templ_7745c5c3_Var10 string
 					templ_7745c5c3_Var10, templ_7745c5c3_Err = templ.JoinStringErrs(time.Unix(cookie.Expiration, 0).Format("2006-01-02 15:04"))
 					if templ_7745c5c3_Err != nil {
-						return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 85, Col: 71}
+						return templ.Error{Err: templ_7745c5c3_Err, FileName: `cookies.templ`, Line: 89, Col: 71}
 					}
 					_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var10))
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				} else {
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "<span class=\"text-neutral-500\">Session</span>")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<span class=\"text-neutral-500\">Session</span>")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "</td><td class=\"px-4 py-3 font-mono text-xs text-neutral-500\"><span class=\"inline-block max-w-xs truncate\">•••••••••</span> <span class=\"text-neutral-600 ml-1\">(encrypted)</span></td></tr>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "</td><td class=\"px-4 py-3 font-sans text-xs text-neutral-500\"><span class=\"inline-block max-w-xs truncate\">•••••••••</span> <span class=\"text-neutral-600 ml-1\">(encrypted)</span></td></tr>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "</tbody></table></div></div><div class=\"mt-6 bg-blue-900/20 border border-blue-700 rounded p-4\"><p class=\"text-sm text-blue-300\"><strong>Note:</strong> Cookie values are encrypted for security and cannot be displayed in plain text.  You can download the full cookies file using the button above to use it with other tools.</p></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "</tbody></table></div></div><div class=\"mt-6 bg-blue-900/20 border border-blue-700 rounded p-4\"><p class=\"text-sm text-blue-300\"><strong>Note:</strong> Cookie values are encrypted for security and cannot be displayed in plain text.  You can download the full cookies file using the button above to use it with other tools.</p></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "</div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "</div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

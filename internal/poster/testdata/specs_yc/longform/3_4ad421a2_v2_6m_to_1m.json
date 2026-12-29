@@ -1,0 +1,75 @@
+{
+ "style": "kino.jer",
+ "out": "/workspace/rewind/thumbs/4ad421a2-11ed-5418-b13a-13e8103752d4/v2_6m_to_1m.jpg",
+ "layers": [
+  {
+   "type": "frame",
+   "t": 10258,
+   "crop": [
+    0,
+    140,
+    1435,
+    960
+   ],
+   "box": [
+    0,
+    0,
+    1280,
+    720
+   ],
+   "focus": [
+    0.5,
+    0.3
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 9484,
+   "crop": [
+    1435,
+    225,
+    1920,
+    563
+   ],
+   "box": [
+    900,
+    420,
+    350,
+    260
+   ],
+   "border": "accent",
+   "border_w": 8,
+   "rotate": -3
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "6M",
+     null
+    ],
+    [
+     "TO",
+     "fill2"
+    ],
+    [
+     "1.2M",
+     "box"
+    ]
+   ],
+   "xy": [
+    40,
+    20
+   ],
+   "size": 170,
+   "maxw": 820,
+   "effect": {
+    "glow": {
+     "color": "#FF8C00",
+     "radius": 24,
+     "opacity": 200
+    }
+   }
+  }
+ ]
+}

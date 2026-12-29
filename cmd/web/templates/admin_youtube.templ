@@ -1,0 +1,358 @@
+package templates
+
+import (
+	"strings"
+
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+type AdminYouTubeRow struct {
+	ID                 string
+	Label              string
+	RewindChannelID    string
+	YouTubeChannelID   string
+	YouTubeChannelName string
+	StatusMessage      string
+	Active             bool
+	Connected          bool
+	TokenValid         bool
+	NeedsReconnect     bool
+}
+
+type AdminYouTubePlaylistOption struct {
+	ID    string
+	Title string
+}
+
+type AdminYouTubeExportOption struct {
+	ID       string
+	Kind     string
+	Title    string
+	Thumb    string
+	Portrait bool
+}
+
+type AdminYouTubeAnalyticsRow struct {
+	Values []string
+}
+
+templ AdminYouTubePage(username, alertType, alertMsg, redirectURI string, accounts []AdminYouTubeRow, exports []AdminYouTubeExportOption, playlistAccount string, playlists []AdminYouTubePlaylistOption, analyticsAccount, analyticsFrom, analyticsTo string, analyticsHeaders []string, analytics []AdminYouTubeAnalyticsRow) {
+	@Layout("YouTube", username) {
+		@Container("wide") {
+			@components.AdminPageHeader("YouTube", "/admin")
+			@AdminYouTubeAlert(alertType, alertMsg)
+			@AdminYouTubeAccounts(accounts)
+			if hasConnectedYouTubeAccount(accounts) {
+				<details class="info-box grid gap-4 mb-6">
+					<summary class="cursor-pointer font-medium">Add another YouTube account</summary>
+					@AdminYouTubeForm(redirectURI)
+				</details>
+			} else {
+				@AdminYouTubeForm(redirectURI)
+			}
+			@AdminYouTubeManagement(accounts, exports, playlistAccount, playlists, analyticsAccount, analyticsFrom, analyticsTo, analyticsHeaders, analytics)
+			@AdminYouTubePublishResult("")
+		}
+	}
+}
+
+templ AdminYouTubeManagement(accounts []AdminYouTubeRow, exports []AdminYouTubeExportOption, playlistAccount string, playlists []AdminYouTubePlaylistOption, analyticsAccount, analyticsFrom, analyticsTo string, analyticsHeaders []string, analytics []AdminYouTubeAnalyticsRow) {
+	<div id="youtube-management" class="info-box grid gap-5 mt-6">
+		<div class="grid gap-2">
+			<div class="font-medium">Upload a ready export</div>
+			<p class="text-sm text-white/60">Publishing uses the selected account and records the upload. YouTube may take time to process the video. Rewind keeps the generated export available after upload; manage its file availability separately in the export queue.</p>
+			<form id="youtube-publish-export" method="post" action="/admin/youtube/publish" class="grid gap-3 md:grid-cols-2" data-indicator:youtube-publish data-attr:aria-busy="$youtubePublish" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,retry:'never'})">
+				@components.FieldSelect(components.FieldOptions{ID: "youtube-export-id", Label: "Ready export", Required: true}, "export_id", nil) {
+					<option value="">Choose a ready export</option>
+					for _, export := range exports {
+						<option value={ export.ID }>{ export.Kind } — { export.Title } ({ export.ID })</option>
+					}
+				}
+				@components.FieldSelect(components.FieldOptions{ID: "youtube-account-id", Label: "Connected account", Required: true}, "account_id", nil) {
+					for _, account := range accounts {
+						if account.Active && account.Connected {
+							<option value={ account.ID }>{ youtubeAccountDisplayName(account) }</option>
+						}
+					}
+				}
+				<label class="grid gap-1 text-xs">Title<input class="form-input" name="title" maxlength="100" autocomplete="off"/></label>
+				@components.FieldSelect(components.FieldOptions{ID: "youtube-privacy", Label: "Visibility", Required: true}, "privacy", nil) {
+					<option value="">Choose visibility</option><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option><option value="scheduled">Scheduled</option>
+				}
+				<label class="grid gap-1 text-xs">Publish time (for scheduled)<input class="form-input" name="publish_at" placeholder="2030-01-02T15:04:05Z"/><span class="text-white/50">Use RFC3339 with a time zone.</span></label>
+				<label class="flex items-start gap-2 text-xs md:col-span-2"><input class="mt-0.5" type="checkbox" name="notify_subscribers" value="true"/><span><span class="font-medium">Notify subscribers</span><span class="block text-white/50">Off for bulk Shorts uploads. Turn this on for selected long-form videos and related Shorts.</span></span></label>
+				<label class="flex items-start gap-2 text-xs md:col-span-2"><input class="mt-0.5" type="checkbox" name="confirm" value="true"/><span><span class="font-medium">Upload again if this video is still public</span><span class="block text-white/50">If the old video was deleted or made private, you do not need this.</span></span></label>
+				<label class="grid gap-1 text-xs">Playlist name (optional)<input class="form-input" name="playlist" autocomplete="off"/><span class="text-white/50">Uses a matching playlist or creates one.</span></label>
+				<label class="grid gap-1 text-xs md:col-span-2">Description (required)<textarea class="form-input" rows="3" name="description" required></textarea></label>
+				<label class="grid gap-1 text-xs">Tags (required, comma separated)<input class="form-input" name="tags" autocomplete="off" required/></label>
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "md", PendingSignal: "youtubePublish", PendingLabel: "Uploading…"}, nil) {
+					{ "Upload to YouTube" }
+				}
+			</form>
+		</div>
+		<div class="border-t border-white/10 pt-4"></div>
+		<div>
+			<div class="section-label">MANAGE YOUTUBE VIDEOS</div>
+			<p class="text-sm text-white/60 mt-2">Changes are checked against the connected channel before YouTube applies them. Scheduled videos stay private until their publish time.</p>
+		</div>
+		<form id="youtube-visibility-update" method="post" action="/admin/youtube/visibility" class="grid gap-3 md:grid-cols-2" data-indicator:youtube-visibility-update data-attr:aria-busy="$youtubeVisibilityUpdate" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,retry:'never'})">
+			@components.FieldSelect(components.FieldOptions{ID: "youtube-visibility-account", Label: "Connected account", Required: true}, "account_id", nil) {
+				for _, account := range accounts {
+					if account.Active && account.Connected {
+						<option value={ account.ID }>{ youtubeAccountDisplayName(account) }</option>
+					}
+				}
+			}
+			<label class="grid gap-1 text-xs">YouTube video ID<input class="form-input" name="video_id" required autocomplete="off" placeholder="Video ID from YouTube"/></label>
+			@components.FieldSelect(components.FieldOptions{ID: "youtube-update-privacy", Label: "Visibility", Required: true}, "privacy", nil) {
+				<option value="">Choose visibility</option><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option><option value="scheduled">Scheduled</option>
+			}
+			<label class="grid gap-1 text-xs">Publish time (for scheduled)<input class="form-input" name="publish_at" placeholder="2030-01-02T15:04:05Z"/><span class="text-white/50">Use RFC3339 with a time zone, such as Z or -05:00.</span></label>
+			@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "md", PendingSignal: "youtubeVisibilityUpdate", PendingLabel: "Updating…"}, nil) {
+				{ "Update visibility" }
+			}
+		</form>
+		<div class="grid gap-3 border-t border-white/10 pt-4">
+			<div class="font-medium">Playlist placement</div>
+			<form method="get" action="/admin/youtube" class="flex flex-wrap items-end gap-3">
+				@components.FieldSelect(components.FieldOptions{ID: "youtube-playlists-for", Label: "Connected account", Required: true}, "playlists_for", nil) {
+					for _, account := range accounts {
+						if account.Active && account.Connected {
+							<option value={ account.ID } selected?={ playlistAccount == account.ID }>{ youtubeAccountDisplayName(account) }</option>
+						}
+					}
+				}
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "md"}, nil) {
+					{ "Load playlists" }
+				}
+			</form>
+			if playlistAccount != "" {
+				if len(playlists) == 0 {
+					<p class="text-sm text-white/60">No playlists were returned for this account.</p>
+				} else {
+					<form id="youtube-playlist-add" method="post" action="/admin/youtube/playlist" class="grid gap-3 md:grid-cols-3" data-indicator:youtube-playlist-add data-attr:aria-busy="$youtubePlaylistAdd" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,retry:'never'})">
+						<input type="hidden" name="account_id" value={ playlistAccount }/>
+						@components.FieldSelect(components.FieldOptions{ID: "youtube-playlist-id", Label: "Playlist", Required: true}, "playlist_id", nil) {
+							for _, playlist := range playlists {
+								<option value={ playlist.ID }>{ playlist.Title }</option>
+							}
+						}
+						<label class="grid gap-1 text-xs">YouTube video ID<input class="form-input" name="video_id" required autocomplete="off"/></label>
+						@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "md", PendingSignal: "youtubePlaylistAdd", PendingLabel: "Adding…"}, nil) {
+							{ "Add video to playlist" }
+						}
+					</form>
+				}
+			}
+		</div>
+		<div class="grid gap-3 border-t border-white/10 pt-4">
+			<div class="font-medium">Channel analytics</div>
+			<form method="get" action="/admin/youtube" class="flex flex-wrap items-end gap-3">
+				@components.FieldSelect(components.FieldOptions{ID: "youtube-analytics-account", Label: "Connected account", Required: true}, "analytics_account", nil) {
+					for _, account := range accounts {
+						if account.Active && account.Connected {
+							<option value={ account.ID } selected?={ analyticsAccount == account.ID }>{ youtubeAccountDisplayName(account) }</option>
+						}
+					}
+				}
+				<label class="grid gap-1 text-xs">Start<input class="form-input" type="date" name="from" required value={ analyticsFrom }/></label>
+				<label class="grid gap-1 text-xs">End<input class="form-input" type="date" name="to" required value={ analyticsTo }/></label>
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "md"}, nil) {
+					{ "Load analytics" }
+				}
+			</form>
+			if len(analytics) > 0 {
+				<div class="overflow-x-auto">
+					<table class="w-full text-sm">
+						<thead>
+							<tr class="text-left text-white/60">
+								for _, header := range analyticsHeaders {
+									<th class="p-2">{ header }</th>
+								}
+							</tr>
+						</thead>
+						<tbody>
+							for _, row := range analytics {
+								<tr class="border-t border-white/10">
+									for _, value := range row.Values {
+										<td class="p-2">{ value }</td>
+									}
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			} else if analyticsAccount != "" {
+				<p class="text-sm text-white/60">No analytics rows were returned for this date range.</p>
+			}
+		</div>
+		<div class="border-t border-white/10 pt-4 text-sm text-white/70">
+			<strong>Shorts related video:</strong> YouTube does not expose this setting through its public API. Open the video editor below or <a class="underline" href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studio</a>, choose Content, select the Short, then edit Related video and save. <a class="underline" href="https://support.google.com/youtube/answer/14075157" target="_blank" rel="noopener noreferrer">YouTube’s instructions</a> require advanced features and a public or unlisted related video from the same channel.
+			<form method="get" action="/admin/youtube/studio" target="_blank" class="mt-2 flex flex-wrap items-end gap-2">
+				<label class="grid gap-1 text-xs">YouTube video ID<input class="form-input" name="video_id" required minlength="11" maxlength="11" pattern="[A-Za-z0-9_-]{11}" autocomplete="off" placeholder="11-character video ID"/></label>
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "md"}, nil) {
+					{ "Open YouTube Studio" }
+				}
+			</form>
+		</div>
+	</div>
+}
+
+templ AdminYouTubePublishResult(videoID string) {
+	<div id="youtube-publish-result">
+		if studioURL := youtubeStudioEditURLForTemplate(videoID); studioURL != "" {
+			<p class="text-sm"><a class="underline" href={ templ.SafeURL("https://www.youtube.com/watch?v=" + videoID) } target="_blank" rel="noopener noreferrer">Watch uploaded video</a> · <a class="underline" href={ templ.SafeURL(studioURL) } target="_blank" rel="noopener noreferrer">Edit in YouTube Studio</a></p>
+		}
+	</div>
+}
+
+templ AdminYouTubeForm(redirectURI string) {
+	<div class="info-box grid gap-4 mb-6">
+		<div class="section-label">CONNECT A YOUTUBE CHANNEL</div>
+		<p class="text-sm text-white/70">Create a Google OAuth client for this Rewind server. Save its client ID and secret here, then use Connect to Google to authorize the channel. Rewind stores the returned refresh token securely; you do not need to paste a token for the normal setup.</p>
+		<ol class="grid gap-2 list-decimal list-inside text-sm text-white/80">
+			<li>Select or <a class="underline" href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">create a Google Cloud project</a>.</li>
+			<li>In that project, <a class="underline" href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">enable YouTube Data API v3</a>.</li>
+			<li>Set up <a class="underline" href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener noreferrer">OAuth branding</a>, <a class="underline" href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">audience</a>, and <a class="underline" href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener noreferrer">data access</a>. If the app is External and in Testing, add the Google account you will connect as a test user. Refresh tokens expire after 7 days while the app remains in Testing.</li>
+			<li><a class="underline" href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Create an OAuth client</a> with application type <strong>Web application</strong>. Add the exact redirect URI shown below under Authorized redirect URIs. Copy its client ID and secret before closing the client details.</li>
+			<li>Paste the client ID and client secret below, save the account, then choose <strong>Connect</strong>. Sign in to Google and approve access.</li>
+		</ol>
+		<p class="text-xs text-white/60">Follow Google’s <a class="underline" href="https://developers.google.com/youtube/data/guides/auth/server-side-web-apps" target="_blank" rel="noopener noreferrer">server-side OAuth guide</a>. Enable the <a class="underline" href="https://console.cloud.google.com/apis/library/youtubeanalytics.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Analytics API</a> in the same project for analytics. Rewind requests upload, channel read, playlist edit, and read-only analytics scopes; use Connect or Reconnect to grant them. This form never asks for your Google password.</p>
+		<label class="grid gap-1 text-xs">
+			Authorized redirect URI (copy exactly)
+			if redirectURI != "" {
+				<input class="form-input font-mono" type="text" readonly value={ redirectURI } onfocus="this.select()" aria-describedby="youtube-redirect-help"/>
+			} else {
+				<input class="form-input font-mono" type="text" readonly value="" aria-describedby="youtube-redirect-help"/>
+			}
+		</label>
+		<p id="youtube-redirect-help" class="text-xs text-white/50">
+			if redirectURI != "" {
+				This value comes from the server’s public BASE_URL setting and matches Rewind’s OAuth callback.
+			} else {
+				The server’s BASE_URL is invalid, so Rewind cannot start YouTube authorization yet.
+			}
+		</p>
+		if redirectURI != "" {
+			<p class="text-xs text-amber-200/80">Before connecting, open this setup page at Rewind’s configured public address: <a class="underline" href={ templ.SafeURL(strings.TrimSuffix(redirectURI, "/callback")) }>{ strings.TrimSuffix(redirectURI, "/callback") }</a>. Starting on localhost sets OAuth state in a different browser site, so Google’s public callback cannot complete that authorization.</p>
+		}
+		<form id="youtube-account-save" method="post" action="/admin/youtube" autocomplete="off" class="grid gap-3" data-indicator:youtube-account-save data-attr:aria-busy="$youtubeAccountSave" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+			<div class="grid gap-3 md:grid-cols-2">
+				<label class="grid gap-1 text-xs">Account label<input class="form-input" name="label" maxlength="200" autocomplete="off" placeholder="e.g. Main publishing channel"/></label>
+				<label class="grid gap-1 text-xs">Internal Rewind channel UUID (optional)<input class="form-input" name="channel_id" autocomplete="off" placeholder="Leave blank unless you have a channel UUID"/><span class="font-sans text-white/50">This links the account to a Rewind channel for publishing settings. It is not your YouTube channel ID. Find internal channels in <a class="underline" href="/channels">Channels</a>.</span></label>
+				<label class="grid gap-1 text-xs">OAuth client ID<input class="form-input" name="client_id" autocomplete="off" required/></label>
+				<label class="grid gap-1 text-xs">OAuth client secret<input class="form-input" name="client_secret" type="password" autocomplete="new-password" required/><span class="font-sans text-white/50">Copy this from the OAuth client in Google Cloud. Do not enter your Google account password.</span></label>
+			</div>
+			<details class="text-xs text-white/70">
+				<summary class="cursor-pointer underline">Advanced: enter an existing refresh token manually</summary>
+				<label class="grid gap-1 mt-3">Refresh token<input class="form-input" name="refresh_token" type="password" autocomplete="new-password" placeholder="Usually leave blank"/></label>
+				<p class="mt-2 text-white/50">For normal setup, leave this blank and use Connect after saving. Rewind obtains and stores the refresh token during Google authorization.</p>
+			</details>
+			@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "md", PendingSignal: "youtubeAccountSave", PendingLabel: "Saving…"}, nil) {
+				{ "Save account" }
+			}
+		</form>
+	</div>
+}
+
+templ AdminYouTubeAlert(alertType, alertMsg string) {
+	<div id="youtube-alerts" class="mb-4">
+		if alertMsg != "" {
+			@Alert(alertType, alertMsg)
+		}
+	</div>
+}
+
+templ AdminYouTubeAccounts(accounts []AdminYouTubeRow) {
+	<div id="youtube-accounts">
+		if len(accounts) == 0 {
+			<p class="text-sm text-white/60">No YouTube accounts configured.</p>
+		}
+		for _, account := range accounts {
+			<div class="info-box mb-4 flex flex-wrap items-center justify-between gap-4">
+				<div class="grid gap-1 text-sm">
+					<div class="font-medium">{ youtubeAccountDisplayName(account) }</div>
+					<div class="font-mono text-xs text-white/50">Account { account.ID }</div>
+					if account.RewindChannelID != "" {
+						<div class="font-mono text-xs text-white/50">Rewind channel { account.RewindChannelID }</div>
+					}
+					if account.YouTubeChannelName != "" {
+						<div>YouTube channel: { account.YouTubeChannelName }</div>
+					}
+					if account.YouTubeChannelID != "" {
+						<div class="font-mono text-xs text-white/50">YouTube channel id { account.YouTubeChannelID }</div>
+					}
+					if !account.Active {
+						@components.StatusBadge("Inactive", "warning", nil)
+					} else if account.TokenValid {
+						@components.StatusBadge("Connected", "positive", nil)
+					} else if account.NeedsReconnect {
+						@components.StatusBadge("Reconnect required", "warning", nil)
+					} else if account.Connected {
+						@components.StatusBadge("Connected · status unavailable", "neutral", nil)
+					} else {
+						@components.StatusBadge("Not connected", "neutral", nil)
+					}
+					if account.StatusMessage != "" {
+						<div class="text-xs text-white/60">{ account.StatusMessage }</div>
+					}
+				</div>
+				<div class="flex gap-2">
+					if account.Active {
+						@components.LinkButtonWithOptions("/admin/youtube/"+account.ID+"/connect", components.ButtonOptions{Variant: "secondary", Size: "md"}, nil) {
+							{ reconnectLabel(account.Connected) }
+						}
+					}
+					<form id={ "youtube-account-deactivate-" + account.ID } method="post" action={ "/admin/youtube/" + account.ID + "/deactivate" } data-indicator:youtube-account-action data-attr:aria-busy="$youtubeAccountAction" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+						@components.FormButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "md", PendingSignal: "youtubeAccountAction", PendingLabel: "Deactivating…"}, nil) {
+							{ "Deactivate" }
+						}
+					</form>
+				</div>
+			</div>
+		}
+	</div>
+}
+
+func reconnectLabel(connected bool) string {
+	if connected {
+		return "Reconnect"
+	}
+	return "Connect"
+}
+
+func hasConnectedYouTubeAccount(accounts []AdminYouTubeRow) bool {
+	for _, account := range accounts {
+		if account.Active && account.Connected {
+			return true
+		}
+	}
+	return false
+}
+
+func youtubeShelfExports(exports []AdminYouTubeExportOption, portrait bool) []AdminYouTubeExportOption {
+	out := make([]AdminYouTubeExportOption, 0)
+	for _, export := range exports {
+		if export.Portrait == portrait {
+			out = append(out, export)
+		}
+	}
+	return out
+}
+
+func youtubeAccountDisplayName(account AdminYouTubeRow) string {
+	if label := strings.TrimSpace(account.Label); label != "" {
+		return label
+	}
+	if channelName := strings.TrimSpace(account.YouTubeChannelName); channelName != "" {
+		return channelName
+	}
+	if account.ID == "" {
+		return "YouTube account"
+	}
+	shortID := account.ID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	return "YouTube account " + shortID
+}

@@ -1,0 +1,100 @@
+package templates
+
+import "fmt"
+
+// DeleteVideoDialogItem is one title in the delete dialog.
+type DeleteVideoDialogItem struct {
+	Title     string
+	Source    string
+	Generated string
+	Protected bool
+	Note      string
+}
+
+// DeleteVideoDialogView is the shared delete dialog.
+type DeleteVideoDialogView struct {
+	Heading          string
+	Items            []DeleteVideoDialogItem
+	ShowArchive      bool
+	ProtectedOmitted int
+	EmptyText        string
+}
+
+// DeleteVideoDialogClosed renders the empty dialog host.
+templ DeleteVideoDialogClosed() {
+	<div id="delete-video-dialog"></div>
+}
+
+// DeleteVideoDialog renders the confirm step for one or more videos.
+templ DeleteVideoDialog(view DeleteVideoDialogView) {
+	<div id="delete-video-dialog" class="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center" role="dialog" aria-modal="true" aria-labelledby="delete-video-heading">
+		<div class="max-h-[85vh] w-full max-w-2xl overflow-y-auto border-2 border-white/30 bg-black p-4 text-white">
+			<div class="mb-3 flex items-start justify-between gap-3">
+				<h2 id="delete-video-heading" class="text-sm font-sans uppercase tracking-wider">{ view.Heading }</h2>
+				<button type="button" class="btn-ghost btn-sm" data-on:click="$deleteDialogClose = true; @post('/api/videos/delete-preview')">Close</button>
+			</div>
+			if view.EmptyText != "" {
+				<p class="text-sm font-sans text-white/70">{ view.EmptyText }</p>
+			}
+			if view.ProtectedOmitted > 0 {
+				<p class="mb-3 text-sm font-sans text-white/70">{ fmt.Sprintf("%d protected videos were left out.", view.ProtectedOmitted) }</p>
+			}
+			if len(view.Items) > 0 {
+				<ul class="mb-4 space-y-2 text-sm font-sans">
+					for _, item := range view.Items {
+						<li class="border border-white/15 p-3">
+							if item.Protected {
+								<p class="text-xs text-amber-200">Protected</p>
+							}
+							<div class="text-white">{ item.Title }</div>
+							<p class="mt-1 text-xs text-white/60">Source { item.Source } · Generated { item.Generated }</p>
+							if item.Note != "" {
+								<p class="mt-1 text-xs text-white/70">{ item.Note }</p>
+							}
+						</li>
+					}
+				</ul>
+			}
+			if len(view.Items) > 0 {
+				<label class="mb-2 flex items-center gap-2 text-sm font-sans">
+					<input type="checkbox" class="h-4 w-4 accent-white" data-bind="deleteGenerated"/>
+					Also delete generated files
+				</label>
+				<label class="mb-3 flex items-center gap-2 text-sm font-sans">
+					<input type="checkbox" class="h-4 w-4 accent-white" data-bind="deleteMetadata"/>
+					Also delete metadata
+				</label>
+				if view.ShowArchive {
+					<label class="mb-3 flex items-center gap-2 text-sm font-sans">
+						<input type="checkbox" class="h-4 w-4 accent-white" data-bind="archiveProjects"/>
+						Archive those stitch projects, then delete
+					</label>
+				}
+				<div class="mb-4 space-y-1 text-xs font-sans text-white/70">
+					<p data-show="!$deleteGenerated && !$deleteMetadata">The video stays in the library. Seek images, preview, waveform, and thumbnails stay.</p>
+					<p data-show="$deleteGenerated">Seek images, preview, waveform, and thumbnails are deleted.</p>
+					<p data-show="$deleteMetadata">The library row, clips, and markers are deleted.</p>
+					<p data-show="$deleteMetadata && !$deleteGenerated && $deleteHasGenerated">Generated files stay on disk after the library row is gone. <span data-text="$deleteGeneratedLabel"></span></p>
+				</div>
+				<p class="mb-3 text-xs font-sans text-white/60" data-show="$deleteStatus !== ''" data-text="$deleteStatus" role="status"></p>
+				<div class="mb-3 h-1.5 w-full bg-white/10" data-show="$deleteTotal > 0">
+					<div class="h-full bg-red-500" data-style:width="($deleteTotal > 0 ? Math.round(($deleteDone / $deleteTotal) * 100) : 0) + '%'"></div>
+				</div>
+				<button
+					type="button"
+					class="border-2 border-red-500 px-3 py-2 text-xs font-sans uppercase tracking-wider text-red-300 hover:bg-red-500/20"
+					data-show="$deleteHasSource || ($deleteGenerated && $deleteHasGenerated)"
+					data-on:click="$confirmDisk = true; $deleteDialogClose = false; @post('/api/videos/delete')"
+					data-text="$deleteHasSource && $deleteGenerated && $deleteHasGenerated ? ('Delete ' + $deleteSourceLabel + ' and ' + $deleteGeneratedLabel + ' of generated files from disk now') : ($deleteHasSource ? ('Delete ' + $deleteSourceLabel + ' from disk now') : ('Delete ' + $deleteGeneratedLabel + ' of generated files from disk now'))"
+				>Delete from disk now</button>
+				<button
+					type="button"
+					class="border-2 border-red-500 px-3 py-2 text-xs font-sans uppercase tracking-wider text-red-300 hover:bg-red-500/20"
+					data-show="!$deleteHasSource && !($deleteGenerated && $deleteHasGenerated) && $deleteMetadata"
+					data-on:click="$confirmDisk = false; $deleteDialogClose = false; @post('/api/videos/delete')"
+				>Delete metadata</button>
+				<p class="text-sm font-sans text-white/70" data-show="!$deleteHasSource && !($deleteGenerated && $deleteHasGenerated) && !$deleteMetadata">The file is already gone.</p>
+			}
+		</div>
+	</div>
+}

@@ -23,6 +23,7 @@ type Asset struct {
 	Width     int         `json:"width"`
 	Height    int         `json:"height"`
 	Size      int64       `json:"size"`
+	Kind      string      `json:"kind"`
 }
 
 // AddAsset validates, atomically writes, and records an immutable project asset.
@@ -32,8 +33,29 @@ func (s *Store) AddAsset(ctx context.Context, owner, project pgtype.UUID, r io.R
 		return Asset{}, err
 	}
 	defer tx.Rollback(ctx)
+	a, err := addAssetTx(ctx, tx, owner, project, r, exportsDir)
+	if err != nil {
+		return Asset{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return Asset{}, err
+	}
+	return a, nil
+}
+
+func addAssetTx(ctx context.Context, tx pgx.Tx, owner, project pgtype.UUID, r io.Reader, exportsDir string) (Asset, error) {
+	var err error
 	var exists pgtype.UUID
-	if err = tx.QueryRow(ctx, `SELECT id FROM stitch_projects WHERE id=$1 AND created_by=$2 FOR UPDATE`, project, owner).Scan(&exists); err != nil {
+	if err = func() error {
+		v, err := sqlcQueries(tx).MediaStoreAddAssetArgs(ctx, project, owner)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&exists, v); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
 		if err == pgx.ErrNoRows {
 			return Asset{}, ErrNotFound
 		}
@@ -86,14 +108,44 @@ func (s *Store) AddAsset(ctx context.Context, owner, project pgtype.UUID, r io.R
 		return Asset{}, err
 	}
 	var a Asset
-	err = tx.QueryRow(ctx, `INSERT INTO stitch_assets(project_id,owner_id,hash,path,mime,width,height,size) SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS (SELECT 1 FROM stitch_projects WHERE id=$1 AND created_by=$2) ON CONFLICT(project_id,hash) DO UPDATE SET hash=EXCLUDED.hash RETURNING id,project_id,hash,path,mime,width,height,size`, project, owner, hash, path, mime, cfg.Width, cfg.Height, int64(len(b))).Scan(&a.ID, &a.ProjectID, &a.Hash, &a.Path, &a.MIME, &a.Width, &a.Height, &a.Size)
+	err = func() error {
+		v, err := sqlcQueries(tx).MediaStoreAddAsset2Args(ctx, project, owner, hash, path, mime, cfg.Width, cfg.Height, int64(len(b)))
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&a.ID, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.ProjectID, v.ProjectID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Hash, v.Hash); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Path, v.Path); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.MIME, v.Mime); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Width, v.Width); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Height, v.Height); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Size, v.Size); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return Asset{}, ErrNotFound
 		}
-		return Asset{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
 		return Asset{}, err
 	}
 	return a, nil
@@ -101,8 +153,48 @@ func (s *Store) AddAsset(ctx context.Context, owner, project pgtype.UUID, r io.R
 
 // GetAsset returns an asset only when it belongs to the requesting project and owner.
 func (s *Store) GetAsset(ctx context.Context, owner, project, id pgtype.UUID) (Asset, error) {
+	canonicalOwner, err := s.ResolveOwner(ctx, owner, project)
+	if err != nil {
+		return Asset{}, ErrNotFound
+	}
 	var a Asset
-	err := s.db.QueryRow(ctx, `SELECT a.id,a.project_id,a.hash,a.path,a.mime,a.width,a.height,a.size FROM stitch_assets a JOIN stitch_projects p ON p.id=a.project_id WHERE a.id=$1 AND a.project_id=$2`, id, project).Scan(&a.ID, &a.ProjectID, &a.Hash, &a.Path, &a.MIME, &a.Width, &a.Height, &a.Size)
+	err = func() error {
+		v, err := sqlcQueries(s.db).MediaStoreGetAssetArgs(ctx, id, project, canonicalOwner)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&a.ID, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.ProjectID, v.ProjectID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Hash, v.Hash); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Path, v.Path); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.MIME, v.Mime); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Width, v.Width); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Height, v.Height); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Size, v.Size); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&a.Kind, v.Column9); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err == pgx.ErrNoRows {
 		return Asset{}, ErrNotFound
 	}

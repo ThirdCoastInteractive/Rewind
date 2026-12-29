@@ -7,6 +7,8 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/ingest"
+	"thirdcoast.systems/rewind/internal/livedvr"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 	"thirdcoast.systems/rewind/pkg/videoinfo"
 )
@@ -14,29 +16,139 @@ import (
 // VideoDetail is the view model for the video detail page.
 // Shared with the cut page — keep fields backward-compatible.
 type VideoDetail struct {
-	ID            string
-	Src           string
-	Title         string
-	Description   string
-	Info          videoinfo.VideoInfo
-	ProbeInfo     *videoinfo.ProbeInfo // Parsed ffprobe data (nil when absent)
-	SpoolDir      string
-	VideoPath     string // Absolute path to the main video file on disk
-	ThumbnailPath string
-	Media         string // "file" or "metadata"
-	HasMedia      bool   // true when VideoPath is set
-	CreatedAt     string
-	SavedPosition float64 // Last playback position in seconds
-	FileSize      *int64  // File size in bytes from DB
-	CommentCount  int64   // Number of comments in DB
-	StreamHeights []int   // Heights of additional downloaded streams (from streams/manifest.json)
+	ID             string
+	AutomationHold []byte
+	Src            string
+	Title          string
+	Description    string
+	Info           videoinfo.VideoInfo
+	ProbeInfo      *videoinfo.ProbeInfo // Parsed ffprobe data (nil when absent)
+	SpoolDir       string
+	VideoPath      string // Absolute path to the main video file on disk
+	ThumbnailPath  string
+	Media          string // "file" or "metadata"
+	HasMedia       bool   // true when VideoPath is set
+	CreatedAt      string
+	SavedPosition  float64 // Last playback position in seconds
+	FileSize       *int64  // File size in bytes from DB
+	CommentCount   int64   // Number of comments in DB
+	StreamHeights  []int   // Heights of additional downloaded streams (from streams/manifest.json)
 	// StreamQualities holds info about additional downloaded stream files for
 	// the quality picker. Each entry has a label ("720p") and a filename used
 	// to build the streaming URL.
 	StreamQualities []StreamQuality
 	// ActiveRegenScopes tracks which asset regeneration scopes have active jobs.
-	// Keys: "" (all), "thumbnail", "preview", "seek", "waveform", "captions".
+	// Keys are ingest asset scopes; an empty key covers all scopes.
 	ActiveRegenScopes map[string]bool
+	// AssetQueueNote explains a queued all-assets rebuild, including the previous failure.
+	AssetQueueNote string
+	// AssetStates carries the latest ingest verification for each media file.
+	AssetStates map[string]string
+	// Protected skips this video in an age purge. ChannelProtected means the
+	// channel flag already keeps it. A selected delete still removes it.
+	Protected         bool
+	ChannelProtected  bool
+	CanWrite          bool
+	FaceIndexEnabled  bool
+	FaceIndexStatus   string
+	FaceIndexError    string
+	FaceIndexProgress string
+	FaceIndexNotice   string
+	FacePeople        []FacePersonLink
+	// Show is the part-of-show control. It does not change the publishing channel.
+	Show VideoShowForm
+	// DurationSeconds is the probed length. The player uses it when the
+	// media element has not reported a duration yet. Open ingest leaves
+	// this empty and shows PlayableSeconds instead.
+	DurationSeconds int
+	// PlayableSeconds is how far an open ingest can be watched.
+	PlayableSeconds float64
+	IngestOpen      bool
+}
+
+// FaceSelectionStatus is one result from a bounded face-index selection request.
+type FaceSelectionStatus struct {
+	VideoID string `json:"video_id"`
+	Title   string `json:"title"`
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+}
+
+type FacePersonLink struct {
+	ID     string
+	Name   string
+	FaceID string
+}
+
+func faceScanMessage(message, notice string) string {
+	if strings.TrimSpace(message) != "" {
+		return message
+	}
+	return notice
+}
+
+templ FaceSelectionResults(results []FaceSelectionStatus) {
+	<div id="face-index-selection-results" role="status" aria-live="polite" class="text-xs font-sans">
+		if len(results) == 0 {
+			<p>No videos were selected for face scans.</p>
+		} else {
+			<p>Face scan selection results</p>
+			<ul class="mt-1 space-y-1">
+				for _, result := range results {
+					<li>
+						{{ statusLabel := result.Status }}
+						if result.Status == "current" {
+							{{ statusLabel = "Already scanned" }}
+						} else if result.Status == "queued" {
+							{{ statusLabel = "Queued" }}
+						}
+						{ statusLabel }:
+						if result.Title != "" {
+							<a class="underline" href={ "/videos/" + result.VideoID }>{ result.Title }</a>
+						} else {
+							<span>Video unavailable</span>
+						}
+						if result.Message != "" {
+							<span>· { result.Message }</span>
+						}
+					</li>
+				}
+			</ul>
+		}
+	</div>
+}
+
+templ FaceSelectionStatusFragment(videoID, status, progress, message string, people []FacePersonLink) {
+	<div
+		id="face-index-status"
+		role="status"
+		aria-live="polite"
+		data-on-signal-patch-filter="{include: /^videoJobsTick$/}"
+		data-on-signal-patch={ fmt.Sprintf("(!document.hidden && $videoJobsTick && !document.getElementById('watch-panel-processing').hidden) ? @get('/api/face-index-selection/status?video_id=%s', {filterSignals:{exclude:/.*/}}) : null", videoID) }
+	>
+		<p>Scan status: { strings.ReplaceAll(status, "_", " ") }</p>
+		if progress != "" {
+			<p class="mt-1 text-muted">{ progress }</p>
+		}
+		if message != "" {
+			<p class="mt-1 text-red-300">{ message }</p>
+		}
+		if status == "succeeded" && len(people) > 0 {
+			<p class="mt-2">People found ({ fmt.Sprintf("%d", len(people)) })</p>
+			<ul class="mt-2 flex flex-wrap gap-3">
+				for _, person := range people {
+					<li class="w-24">
+						<a class="block" href={ "/people/" + person.ID }>
+							if person.FaceID != "" {
+								<img class="h-24 w-24 bg-white/5 object-cover" src={ templ.SafeURL("/api/faces/" + person.FaceID + "/preview") } alt="" loading="lazy"/>
+							}
+							<span class="mt-1 block">{ person.Name }</span>
+						</a>
+					</li>
+				}
+			</ul>
+		}
+	</div>
 }
 
 // StreamQuality represents an additional downloaded video quality.
@@ -53,65 +165,122 @@ templ VideoDetailPage(video VideoDetail, clips []*db.Clip, username string, keyb
 }
 
 templ VideoDetailContent(video VideoDetail, clips []*db.Clip, keybindings map[string]string) {
+	{{ section := workspaceSection(ctx, "details", "details", "processing") }}
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	{{ manageTitle := "Manage archive" }}
-	{{ manageDescription := "Downloads and asset repair" }}
-	if liveProduct {
-		{{ manageTitle = "Manage recording" }}
-		{{ manageDescription = "Exports and asset repair" }}
-	}
-	<div class="watch-page mx-auto w-full max-w-wide px-2 py-1" data-watch-page>
+	<div class="watch-page mx-auto w-full max-w-wide px-4 py-6 sm:px-6 lg:px-8" data-watch-page>
+		<div id="video-watch-live" hidden data-signals__ifmissing="{contextLiveTick: 0, contextLiveQuery: '', videoJobsTick: 0}" data-init={ fmt.Sprintf("@get('/api/videos/%s/live', {retry: 'always', openWhenHidden: false, filterSignals:{exclude:/.*/}})", video.ID) }></div>
 		@videoDetailNav(video)
 		<div class="video-detail-grid watch-view-grid">
 			<div class="min-w-0">
 				@videoPlayer(video)
+				if video.HasMedia {
+					<div id="episode-coverage" class="mt-3 text-sm text-muted" data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/coverage?timeline=1', {filterSignals:{include:/^$/}})", video.ID) }>Loading clip coverage…</div>
+				}
+				@VideoPeopleControl(video)
 			</div>
 			<div class="watch-side min-w-0">
 				@videoTranscriptAndClips(video, clips)
 			</div>
 		</div>
 		@videoMetadataCard(video)
-		@videoDescriptionCard(video)
-		@videoInfoCard(video)
-		@videoStreamsCard(video)
-		<div class="recording-tools" data-signals={ regenSignals(video) }>
-			<div class="recording-toolbar">
-				<div class="recording-toolbar-head">
-					<div>
-						<h2 class="font-bold text-sm">{ manageTitle }</h2>
-						<p class="mt-1 text-xs text-white/50">{ manageDescription }</p>
-					</div>
-					@videoActionButtons(video)
-				</div>
-				@videoRegenButtons(video)
-				@VideoProcessingNotice("")
-			</div>
-			<div class="recording-body">
-				<div class="recording-main min-w-0">
-					<div id="video-processing" class="recording-generated text-xs">Loading generated data status…</div>
-				</div>
-				<aside class="recording-aside min-w-0">
+		<div class="watch-task-workspace" data-section-workspace="watch" data-section-selected={ section }>
+			<nav class="section-tabs" role="tablist" aria-label="Recording tasks">
+				@SectionTab("watch", "details", "Details", section, "watch-panel-details")
+				@SectionTab("watch", "processing", "Processing", section, "watch-panel-processing")
+			</nav>
+			<section id="watch-panel-details" data-section-panel="details" role="tabpanel" aria-labelledby="watch-tab-details" hidden?={ section != "details" }>
+				@videoNotes(video)
+				@videoTagsCard(video)
+				if strings.TrimSpace(video.Description) == "" && !video.Info.HasData() {
+					<p class="text-sm text-muted">No description or source metadata is available yet.</p>
+				}
+			</section>
+			<section id="watch-panel-processing" data-section-panel="processing" role="tabpanel" aria-labelledby="watch-tab-processing" hidden?={ section != "processing" }>
+				<div class="recording-tools" data-signals={ regenSignals(video) }>
+					@VideoProcessingNotice("")
 					@videoJobsCard(video)
-					@videoTagsCard(video)
-				</aside>
-			</div>
+					<div id="video-processing" class="recording-generated text-xs" role="status">Loading processing status…</div>
+					<div class="video-processing-grid video-processing-bottom">
+						<div>
+							<details id="archive-media-repair" data-preserve-attr="open" class="video-processing-disclosure">
+								<summary>Media assets</summary>
+								@videoRegenButtons(video)
+							</details>
+							<details id="archive-actions" data-preserve-attr="open" class="video-processing-disclosure">
+								<summary>Archive actions</summary>
+								<div class="mt-2">
+									@videoActionButtons(video)
+								</div>
+								@videoAutomationHold(video)
+							</details>
+						</div>
+						@videoFaceIndexControl(video)
+					</div>
+				</div>
+			</section>
 		</div>
-		<link rel="stylesheet" href="/static/dist/video-player.css"/>
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/video-player.css") }/>
 		@KeybindingsData(keybindings)
-		<script src="/static/dist/video-player.js"></script>
-
+		<script src={ versionedAsset(ctx, "/static/dist/video-player.js") }></script>
 		if !liveProduct {
-			@videoRedownloadScript()
 		}
 	</div>
 }
 
+templ videoFaceIndexControl(video VideoDetail) {
+	{{ buttonLabel := "Find people in this video" }}
+	if video.FaceIndexEnabled {
+		{{ buttonLabel = "Scan selected" }}
+		if video.FaceIndexStatus == "failed" || video.FaceIndexStatus == "cancelled" {
+			{{ buttonLabel = "Retry face scan" }}
+		}
+	}
+	<details id="find-people" data-preserve-attr="open" class="video-processing-disclosure font-sans" open?={ faceScanOpen(video.FaceIndexStatus) }>
+		<summary class="cursor-pointer font-semibold">
+			Find people
+			if video.FaceIndexStatus == "succeeded" && len(video.FacePeople) > 0 {
+				<span class="ml-2 font-normal text-muted">{ facePeopleCount(len(video.FacePeople)) }</span>
+			}
+		</summary>
+		<p class="mt-2 text-muted">Find people appearing in this video.</p>
+		@FaceSelectionStatusFragment(video.ID, video.FaceIndexStatus, video.FaceIndexProgress, faceScanMessage(video.FaceIndexError, video.FaceIndexNotice), video.FacePeople)
+		if video.FaceIndexStatus == "succeeded" {
+			<a class="mt-2 inline-block underline" href="/people">Review face assignments</a>
+		}
+		if video.CanWrite && video.HasMedia {
+			<form method="post" action="/api/face-index-selection" class="mt-2 flex flex-wrap gap-2">
+				<input type="hidden" name="video_id" value={ video.ID }/>
+				<button class="btn-ghost btn-sm" name="enabled" value="true" type="submit">{ buttonLabel }</button>
+				if video.FaceIndexEnabled {
+					<button class="btn-ghost btn-sm" name="enabled" value="false" type="submit">Stop face scans</button>
+				}
+			</form>
+		}
+	</details>
+}
+
+func faceScanOpen(status string) bool {
+	switch status {
+	case "queued", "processing", "retry_wait", "waiting_model", "waiting_assets":
+		return true
+	default:
+		return false
+	}
+}
+
+func facePeopleCount(n int) string {
+	if n == 1 {
+		return "1 person"
+	}
+	return fmt.Sprintf("%d people", n)
+}
+
 // videoDetailSection keeps watch-page content directly accessible.
 templ videoDetailSection(title, description string) {
-	<section class="mb-6">
+	<section class="watch-notes-copy">
 		<header class="mb-3">
 			<h2 class="font-bold text-sm">{ title }</h2>
-			<p class="mt-1 text-xs text-white/50">{ description }</p>
+			<p class="mt-1 text-xs text-muted">{ description }</p>
 		</header>
 		<div>
 			{ children... }
@@ -129,7 +298,7 @@ templ videoTagsCard(video VideoDetail) {
 				data-signals-ifmissing="{_newTag: ''}"
 				data-init={ fmt.Sprintf("@get('/api/videos/%s/tags/render')", video.ID) }
 			>
-				<div class="text-white/40 font-mono text-xs">Loading tags…</div>
+				<div class="text-muted font-sans text-xs">Loading tags…</div>
 			</div>
 		}
 	}
@@ -141,23 +310,34 @@ templ videoTagsCard(video VideoDetail) {
 
 // videoDetailNav renders the top navigation bar with back + action buttons.
 templ videoDetailNav(video VideoDetail) {
-	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	{{ backLabel := "BACK TO VIDEOS" }}
-	if liveProduct {
-		{{ backLabel = "BACK TO RECORDINGS" }}
-	}
 	<div class="mb-4 flex flex-wrap gap-2 justify-between items-center">
 		@components.LinkButton("/videos", "ghost", "sm", "arrow-left", false) {
-			{ backLabel }
+			Back to Library
 		}
 		<div class="flex flex-wrap gap-2">
+			if video.CanWrite {
+				<details class="watch-layout-tools">
+					<summary class="ui-button ui-button-ghost ui-button-sm">
+						Host layout
+						@components.Icon("chevron-down", "")
+					</summary>
+					<div class="watch-layout-actions">
+						@DetectLayoutControls(video.ID)
+						<form method="POST" action={ "/api/videos/" + video.ID + "/source-layout/clear" } onsubmit="return confirm('Clear the saved host layout so the next suggestion detects it again?')">
+							@components.FormButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"title": "Clear the saved face-verified source layout; this leaves video media untouched"}) {
+								{ "Clear saved layout" }
+							}
+						</form>
+					</div>
+				</details>
+			}
 			if video.HasMedia {
 				@components.LinkButton("/api/videos/"+video.ID+"/download", "ghost", "sm", "download", false) {
-					DOWNLOAD
+					Download
 				}
 			}
-			@components.LinkButton("/videos/"+video.ID+"/cut", "ghost", "sm", "scissors", false) {
-				OPEN CUT
+			@components.LinkButton("/videos/"+video.ID+"/cut", "primary", "sm", "scissors", false) {
+				Open in Cut
 			}
 		</div>
 	</div>
@@ -166,104 +346,183 @@ templ videoDetailNav(video VideoDetail) {
 // videoPlayer renders the video element and player controls.
 templ videoPlayer(video VideoDetail) {
 	if !video.HasMedia || strings.TrimSpace(video.VideoPath) == "" {
-		<div class="border-2 border-white/10 p-4">
+		<div class="border border-white/10 p-4">
 			{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 			if liveProduct {
-				<p class="font-mono text-sm text-white mb-3">Master media is not available for this recording.</p>
+				<p class="font-sans text-sm text-white mb-3">Master media is not available for this recording.</p>
+			} else if strings.HasPrefix(strings.TrimSpace(video.Src), "upload://") {
+				<p class="font-sans text-sm text-white mb-3">The uploaded file is still being prepared.</p>
 			} else {
-				<p class="font-mono text-sm text-white mb-3">Metadata only — descriptions indexed, media not archived</p>
+				<p class="font-sans text-sm text-white mb-3">Metadata only — descriptions indexed, media not archived</p>
 				if strings.TrimSpace(video.Src) != "" {
 					<form method="POST" action="/archive" class="flex flex-wrap gap-2 items-center">
 						<input type="hidden" name="url" value={ video.Src }/>
-						<button type="submit" class="btn-primary btn-sm">
-							<i class="fa-sharp fa-solid fa-download mr-1" aria-hidden="true"></i>
-							Download media
-						</button>
+						@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", Icon: "download"}, nil) {
+							{ "Download media" }
+						}
 					</form>
 				} else {
-					<p class="font-mono text-xs text-white/60">Archive the media from <a href="/upload" class="text-white hover:underline">Upload</a>.</p>
+					<p class="font-sans text-xs text-white/60">Archive the media from <a href="/upload" class="text-white hover:underline">Upload</a>.</p>
 				}
 			}
 		</div>
 	} else {
 		<div
-			class="custom-video-player border-2 border-white/10"
+			class="custom-video-player border border-white/10"
 			data-video-player
 			data-video-id={ video.ID }
 			data-saved-position={ fmt.Sprintf("%.3f", video.SavedPosition) }
+			if video.IngestOpen && video.PlayableSeconds > 0 {
+				data-duration={ fmt.Sprintf("%.3f", video.PlayableSeconds) }
+			}
+			if !video.IngestOpen && video.DurationSeconds > 0 {
+				data-duration={ fmt.Sprintf("%d", video.DurationSeconds) }
+			}
+			if video.IngestOpen {
+				data-ingest-open="true"
+			}
 			if len(video.StreamQualities) > 0 {
 				data-qualities={ streamQualitiesJSON(video) }
 			}
 		>
-			<video
-				id="videoPlayer"
-				preload="metadata"
-				playsinline
-			>
-				<source src={ "/api/videos/" + video.ID + "/stream" } type="video/mp4"/>
-				<track kind="subtitles" src={ "/api/videos/" + video.ID + "/captions.vtt?source=transcript" } srclang="en" label="English" default/>
-				Your browser does not support the video tag.
-			</video>
-			@components.VideoPlayerControls()
+			{{ dvr := livedvr.IsPreview(video.ID, video.VideoPath) }}
+			@VideoPlayableState(video.ID, video.PlayableSeconds, video.DurationSeconds, video.IngestOpen, dvr)
+			{{ sourceMIME := "" }}
+			if dvr {
+				{{ sourceMIME = "application/vnd.apple.mpegurl" }}
+			}
+			@components.RecordingVideo(video.ID, "videoPlayer", sourceMIME, "?source=transcript", templ.Attributes{"webkit-playsinline": true})
+			@components.VideoPlayerControls(video.CanWrite)
 		</div>
 	}
+}
+
+// VideoPlayableState carries the authoritative growing-file limit to the existing player.
+templ VideoPlayableState(videoID string, playableSeconds float64, durationSeconds int, ingestOpen, dvr bool) {
+	{{ authoritative := float64(durationSeconds) }}
+	if ingestOpen || durationSeconds <= 0 {
+		{{ authoritative = playableSeconds }}
+	}
+	{{ finalDuration := float64(durationSeconds) }}
+	<div id="video-playable-state" hidden data-playable-state data-video-id={ videoID } data-dvr={ fmt.Sprint(dvr) } data-ingest-open={ fmt.Sprint(ingestOpen) } data-playable-through={ fmt.Sprintf("%.3f", playableSeconds) } data-authoritative-duration={ fmt.Sprintf("%.3f", authoritative) } data-final-duration={ fmt.Sprintf("%.3f", finalDuration) }></div>
+}
+
+// VideoMetadataDuration carries the probed final duration to the player.
+templ VideoMetadataDuration(durationSeconds float64, finalDuration float64) {
+	<div id="video-metadata-duration" data-metadata-duration={ fmt.Sprintf("%.3f", durationSeconds) } data-final-duration={ fmt.Sprintf("%.3f", finalDuration) }>
+		if durationSeconds > 0 {
+			{ format.Duration(durationSeconds) }
+		}
+	</div>
 }
 
 // videoTranscriptAndClips renders transcript, clips, markers, and comments as
 // one tabbed panel (one compact row instead of the old space-hungry 2 columns).
 templ videoTranscriptAndClips(video VideoDetail, clips []*db.Clip) {
-	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
+	{{ initialTab := workspaceSection(ctx, "markers", "markers", "transcript", "comments", "context") }}
 	<div
+		id="watch-explore"
 		class="watch-explore"
 		data-video-panel
 		data-video-id={ video.ID }
-		data-signals="{videoPanelTab: 'markers'}"
+		data-signals={ fmt.Sprintf("{videoPanelTab: %q, speakerIdentityRev: 0, speakerIdentitySeen: 0}", initialTab) }
+		data-effect={ speakerIdentityAnalysisRefresh(video.ID) }
 	>
 		@components.Card(false) {
 			@components.CardHeader("EXPLORE VIDEO", "Navigate, read, and clip")
-			<div class="flex items-center flex-wrap border-b-2 border-white/10">
+			<div class="flex items-center flex-wrap border-b border-white/10">
 				@videoPanelTabButton("markers", "Chapters & markers")
 				@videoPanelTabButton("transcript", "Transcript")
 				@videoPanelTabButton("clips", "Clips")
 				@videoPanelTabButton("comments", fmt.Sprintf("Comments (%s)", format.Number(int(video.CommentCount))))
 				@videoPanelTabButton("context", "Context")
+				@videoPanelTabButton("audio", "Analysis")
 			</div>
 			@components.CardBody(true) {
 				@GenerationRetry(video.ID)
-				<div data-show="$videoPanelTab == 'transcript'" data-transcript-panel data-video-id={ video.ID }>
-					<input
-						type="text"
-						class="w-full px-3 py-2 text-xs font-mono border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none"
-						placeholder="Search transcript"
-						data-transcript-search
-					/>
-					<div
-						class="space-y-2 max-h-96 overflow-auto"
-						data-transcript-list
-						data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/transcript/render')", video.ID) }
-					>
-						<div id="transcript-list-inner">
-							<div class="text-xs text-white/40 font-mono">Loading…</div>
+				<div
+					if initialTab != "transcript" {
+						style="display: none;"
+					}
+					data-show="$videoPanelTab == 'transcript'"
+					data-transcript-panel
+					data-video-id={ video.ID }
+					data-transcript-index={ fmt.Sprintf("/api/videos/%s/transcript/index", video.ID) }
+					data-init={ fmt.Sprintf(`(() => {
+  const waits = [1000, 2000, 5000, 15000];
+  const url = '/api/videos/%s/transcript/progress';
+  let n = 0;
+  let timer = 0;
+  let waiting = false;
+  const start = () => {
+    if (!el.isConnected) return;
+    n++;
+    @get(url, {retry:'never', retryMaxCount:0});
+  };
+  const onFetch = (e) => {
+    if (e.detail?.el !== el) return;
+    const type = e.detail.type;
+    if (type !== 'error' && type !== 'retries-failed') return;
+    if (waiting || n >= 5) return;
+    waiting = true;
+    timer = setTimeout(() => { waiting = false; start(); }, waits[Math.min(n - 1, waits.length - 1)]);
+  };
+  const page = window.RewindPage;
+  if (page && page.listen) page.listen(document, 'datastar-fetch', onFetch);
+  else document.addEventListener('datastar-fetch', onFetch);
+  if (page && page.scope && page.scope.cleanup) page.scope.cleanup(() => clearTimeout(timer));
+  start();
+})()`, video.ID) }
+				>
+					<div class="transcript-panel">
+						<input
+							type="text"
+							class="w-full px-3 py-2 text-xs font-sans border bg-black text-white border-white/20 focus:border-white/40 outline-none"
+							placeholder="Search transcript"
+							data-transcript-search
+						/>
+						<p class="text-xs font-sans text-muted" data-transcript-status hidden></p>
+						@TranscriptProgress(TranscriptProgressView{})
+						<div class="transcript-scroll" data-transcript-list>
+							<div id="transcript-list-inner">
+								<div class="text-xs text-muted font-sans">Loading…</div>
+							</div>
+							<div id="transcript-index-rev" data-transcript-rev="0" hidden></div>
 						</div>
 					</div>
 				</div>
-				<div data-show="$videoPanelTab == 'context'" data-signals="{contextSearch: '', contextClipping: false}">
-					<div class="flex gap-2 mb-3"><button type="button" class="btn-ghost btn-sm" data-indicator:context-queuing data-attr:disabled="$contextQueuing" data-on:click={ fmt.Sprintf("@post('/api/videos/%s/context-windows/generate?render=1')", video.ID) }>Generate context</button><a href="#video-processing" class="text-xs underline">Processing status</a></div>
+				<div style="display: none;" data-show="$videoPanelTab == 'audio'">
+					<div
+						id="video-audio-analysis"
+						class="space-y-3"
+						data-signals="{audioSpeaker: '', audioPage: 1}"
+						data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/audio-analysis?render=1', {filterSignals:{exclude:/.*/}})", video.ID) }
+					>
+						<p class="text-xs font-sans text-muted">Loading speaker and sound-event analysis…</p>
+					</div>
+				</div>
+				<div
+					if initialTab != "context" {
+						style="display: none;"
+					}
+					data-show="$videoPanelTab == 'context'"
+					data-signals="{contextSearch: '', contextClipping: false}"
+				>
+					<div class="mb-3"><button type="button" class="btn-ghost btn-sm" data-on:click="window.RewindSections.select(document.querySelector('[data-section-workspace=watch]'), 'processing'); document.getElementById('watch-tab-processing').scrollIntoView({behavior: 'instant', block: 'start'})">Open Processing</button></div>
 					<label class="block text-xs mb-2" for="context-search">Search this video's context</label>
-					<input id="context-search" type="search" class="w-full px-3 py-2 text-xs border-2 bg-black text-white border-white/20 mb-3" placeholder="Topics, people, or phrases�" data-bind="contextSearch" data-on:input__debounce.250ms={ fmt.Sprintf("@get('/api/videos/%s/context-windows?render=1&q=' + encodeURIComponent($contextSearch))", video.ID) }/>
+					@components.SearchField("context-search", "Search context", "Topics, people, or phrases...", "", templ.Attributes{"class": "w-full mb-3", "data-bind": "contextSearch", "data-on:input__debounce.250ms": "$contextLiveQuery = $contextSearch"})
 					<div
 						data-context-list
-						data-init={ fmt.Sprintf("@get('/api/videos/%s/context-windows?render=1')", video.ID) }
-						data-on-interval__duration.5s={ fmt.Sprintf("if ($videoPanelTab == 'context') @get('/api/videos/%s/context-windows?render=1&q=' + encodeURIComponent($contextSearch))", video.ID) }
+						data-effect={ fmt.Sprintf("void($contextLiveTick + $videoPanelTab + $contextLiveQuery); if (!document.hidden && $videoPanelTab == 'context') @get('/api/videos/%s/context-windows?render=1&q=' + encodeURIComponent($contextLiveQuery), {filterSignals:{exclude:/.*/}})", video.ID) }
 					>
 						<div id="context-window-results" class="space-y-3 max-h-96 overflow-auto">
-							<p class="text-xs text-white/50">Loading context�</p>
+							<p class="text-xs text-muted">Loading context...</p>
 						</div>
 					</div>
 				</div>
-				<div data-show="$videoPanelTab == 'clips'" data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/clips/export-status')", video.ID) }>
+				<div style="display: none;" data-show="$videoPanelTab == 'clips'" data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/clips/export-status')", video.ID) }>
 					<div class="flex flex-wrap gap-2 mb-3">
-						<div class="text-xs text-white/40 self-center font-mono mr-2">Shift+I / O / C</div>
+						<div class="text-xs text-muted self-center font-sans mr-2">Shift+I / O / C</div>
 						<button type="button" data-clip-set-in class="ghost-btn-sm">
 							SET IN
 						</button>
@@ -273,7 +532,7 @@ templ videoTranscriptAndClips(video VideoDetail, clips []*db.Clip) {
 						<button type="button" data-clip-create class="btn-primary btn-sm">
 							CREATE CLIP
 						</button>
-						<div class="text-xs text-white/40 self-center font-mono" data-clip-range></div>
+						<div class="text-xs text-muted self-center font-sans" data-clip-range></div>
 					</div>
 					@components.ClipListContainer(clips)
 					<div class="hidden" data-signals="{_createClipStart: 0, _createClipEnd: 0}">
@@ -286,25 +545,37 @@ templ videoTranscriptAndClips(video VideoDetail, clips []*db.Clip) {
 						></button>
 					</div>
 				</div>
-				<div data-show="$videoPanelTab == 'markers'">
-					if !liveProduct {
-						<p class="text-xs font-mono text-white/50 mb-3">Select a time to jump to a chapter or marker. Only SponsorBlock skip segments are skipped automatically.</p>
+				<div
+					if initialTab != "markers" {
+						style="display: none;"
 					}
-					<div class="space-y-2 max-h-96 overflow-auto" data-markers-list data-init={ fmt.Sprintf("@get('/api/videos/%s/markers/render')", video.ID) }>
-						<div class="text-xs text-white/40 font-mono">Loading…</div>
+					data-show="$videoPanelTab == 'markers'"
+				>
+					@VideoChaptersPanel(video.ID, chaptersMissing(video))
+					<div
+						class="space-y-2 max-h-96 overflow-auto"
+						data-markers-list
+						data-init={ fmt.Sprintf("@get('/api/videos/%s/markers/render')", video.ID) }
+						data-on:rewind-markers-changed__document={ fmt.Sprintf("if (evt.detail === %q) @get('/api/videos/%s/markers/render')", video.ID, video.ID) }
+					>
+						<div class="text-xs text-muted font-sans">Loading…</div>
 					</div>
 				</div>
 				<div
+					if initialTab != "comments" {
+						style="display: none;"
+					}
 					data-show="$videoPanelTab == 'comments'"
 					class="max-h-96 overflow-auto"
 					data-comments-list
 					data-signals="{commentSearch: '', commentPage: 0}"
 					data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/comments/render')", video.ID) }
 				>
-					<div class="text-white/40 font-mono text-xs">Loading comments…</div>
+					<div class="text-muted font-sans text-xs">Loading comments…</div>
 				</div>
 			}
 		}
+		@SpeakerIdentityDialog(video.ID)
 	</div>
 }
 
@@ -312,31 +583,43 @@ templ videoTranscriptAndClips(video VideoDetail, clips []*db.Clip) {
 templ videoPanelTabButton(tab string, label string) {
 	<button
 		type="button"
-		class="px-3 py-3 text-xs font-mono transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+		class="px-3 py-3 text-xs font-sans transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
 		data-attr:aria-pressed={ fmt.Sprintf("$videoPanelTab == '%s'", tab) }
-		data-class={ fmt.Sprintf("{'text-white border-b-2 border-white -mb-0.5': $videoPanelTab == '%s', 'text-white/40 hover:text-white/70': $videoPanelTab != '%s'}", tab, tab) }
+		data-class={ fmt.Sprintf("{'text-white border-b border-white -mb-0.5': $videoPanelTab == '%s', 'text-muted hover:text-ink': $videoPanelTab != '%s'}", tab, tab) }
 		data-on:click={ fmt.Sprintf("$videoPanelTab = '%s'", tab) }
 	>
 		{ label }
 	</button>
 }
 
-// videoMetadataCard puts the title and archive line under the player.
+// videoMetadataCard puts the title, channel, publish date, and views under the player.
 templ videoMetadataCard(video VideoDetail) {
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 	<header class="watch-title">
 		<h1 class="text-xl sm:text-2xl font-bold text-white leading-tight mb-3">{ video.Title }</h1>
-		<div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-mono text-white/50">
+		<div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-sans text-muted">
 			if video.Info.Uploader != "" {
-				<a href={ templ.SafeURL(channelViewURL(video.Info.Uploader)) } class="text-white/80 hover:text-white underline underline-offset-4" title="Browse this channel">{ video.Info.Uploader }</a>
+				<a href={ templ.SafeURL(channelViewURL(video.Info.Uploader)) } class="text-muted hover:text-white underline underline-offset-4" title="Browse this channel">{ video.Info.Uploader }</a>
 			}
-			if video.Info.Duration > 0 {
-				<span>{ format.Duration(video.Info.Duration) }</span>
+			{{ initialDuration := float64(0) }}
+			{{ finalDuration := float64(video.DurationSeconds) }}
+			if video.IngestOpen {
+				{{ initialDuration = video.PlayableSeconds }}
+			} else if video.DurationSeconds > 0 {
+				{{ initialDuration = float64(video.DurationSeconds) }}
+			} else if video.Info.Duration > 0 {
+				{{ initialDuration = video.Info.Duration }}
 			}
-			if !liveProduct && strings.TrimSpace(video.Src) != "" {
-				<a href={ templ.SafeURL(video.Src) } target="_blank" rel="noopener" class="text-white/80 hover:text-white underline underline-offset-4">Original source ↗</a>
+			@VideoMetadataDuration(initialDuration, finalDuration)
+			if published := cardPublished(video.Info.UploadDate != "", uploadDate(video.Info.UploadDate)); published != "" {
+				<span>{ published }</span>
 			}
-			<span>Archived { video.CreatedAt }</span>
+			if video.Info.ViewCount > 0 {
+				<span>{ format.Number(int(video.Info.ViewCount)) } views</span>
+			}
+			if !liveProduct && strings.TrimSpace(video.Src) != "" && !strings.HasPrefix(strings.TrimSpace(video.Src), "upload://") {
+				<a href={ templ.SafeURL(video.Src) } target="_blank" rel="noopener" class="text-muted hover:text-white underline underline-offset-4">Original source ↗</a>
+			}
 		</div>
 	</header>
 }
@@ -344,77 +627,154 @@ templ videoMetadataCard(video VideoDetail) {
 // videoActionButtons renders download, redownload, and delete buttons.
 templ videoActionButtons(video VideoDetail) {
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	<div class="flex flex-wrap gap-2">
-			if !liveProduct {
-				<button
-					type="button"
-					onclick={ templ.JSFuncCall("redownloadVideo", video.ID) }
-					class="btn-ghost btn-sm"
-				>
-					<i class="fa-sharp fa-solid fa-rotate"></i>
-					FORCE REDOWNLOAD
-				</button>
+	{{ protectValue := "true" }}
+	{{ protectLabel := "Block deletion" }}
+	if video.Protected {
+		{{ protectValue = "false" }}
+		{{ protectLabel = "Allow deletion" }}
+	}
+	<div class="flex flex-wrap items-center gap-2">
+		if video.Protected {
+			<span class="badge" title="Block deletion skips this video when a filter selects it. Delete video on this page still asks you to confirm.">Protected</span>
+		}
+		if video.ChannelProtected {
+			<span class="badge" title="Block deletion skips this video when a filter selects it. Delete video on this page still asks you to confirm.">Channel protected</span>
+		}
+		<form method="POST" class="inline" action={ templ.SafeURL("/videos/" + video.ID + "/protected") }>
+			<input type="hidden" name="protected" value={ protectValue }/>
+			@components.FormButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "md"}, templ.Attributes{"title": "Block deletion skips this video when a filter selects it. Delete video on this page still asks you to confirm."}) {
+				{ protectLabel }
 			}
-			if liveProduct {
-				<button
-					type="button"
-					data-on:click="!$deleteArmed ? ($deleteArmed = true) : (confirm('Delete this recording? This cannot be undone.') ? @delete($deleteUrl) : ($deleteArmed = false))"
-					data-indicator:_deleting
-					data-attr:disabled="$_deleting"
-					class="btn-ghost btn-sm"
-				>
-					<i class="fa-sharp fa-solid fa-trash"></i>
-					<span data-text="$deleteArmed ? 'ARE YOU SURE?' : 'DELETE RECORDING'">DELETE RECORDING</span>
-				</button>
-			} else {
-				<button
-					type="button"
-					data-on:click="!$deleteArmed ? ($deleteArmed = true) : (confirm('Delete this video from the database? This cannot be undone.') ? @delete($deleteDisk ? $deleteUrlDisk : $deleteUrl) : ($deleteArmed = false, $deleteDisk = false))"
-					data-indicator:_deleting
-					data-attr:disabled="$_deleting"
-					class="btn-ghost btn-sm"
-				>
-					<i class="fa-sharp fa-solid fa-trash"></i>
-					<span
-						class="inline-flex items-center gap-2"
-						data-class:hidden="!$deleteArmed"
-						data-on:click__stop="true"
-					>
-						<input
-							type="checkbox"
-							data-bind:delete-disk
-							data-on:click__stop="true"
-							class="h-4 w-4 accent-white"
-						/>
-						<span class="text-white/80">DELETE CONTENT ON DISK</span>
-					</span>
-					<span data-text="$deleteArmed ? 'ARE YOU SURE?' : 'DELETE VIDEO'">DELETE VIDEO</span>
-				</button>
+		</form>
+		if !liveProduct {
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "md", PendingSignal: "videoRedownload", PendingLabel: "Queueing…"}, templ.Attributes{"title": "Download the source again and replace this file.", "data-on:click": fmt.Sprintf("if (confirm('This will create a new download job to redownload this video. The existing video will be replaced. Continue?')) @post('/api/videos/%s/redownload')", video.ID)}) {
+				{ "Force redownload" }
 			}
+		}
+		if liveProduct {
+			<button
+				type="button"
+				data-on:click={ fmt.Sprintf("$deleteVideoIds = ['%s']; $deleteAllMatching = false; $deleteDialogClose = false; $confirmDisk = false; @post('/api/videos/delete-preview')", video.ID) }
+				class="btn-ghost btn-md"
+				title="Remove this recording. Asks you to confirm before anything is deleted."
+			>Delete recording</button>
+		} else {
+			<button
+				type="button"
+				data-on:click={ fmt.Sprintf("$deleteVideoIds = ['%s']; $deleteAllMatching = false; $deleteDialogClose = false; $confirmDisk = false; @post('/api/videos/delete-preview')", video.ID) }
+				class="btn-ghost btn-md"
+				title="Delete this video. Asks you to confirm before any file is removed."
+			>Delete video</button>
+		}
+		@DeleteVideoDialogClosed()
 	</div>
 }
 
-// videoRegenButtons renders asset regeneration buttons.
+// videoRegenButtons renders media status separately from regeneration actions.
 templ videoRegenButtons(video VideoDetail) {
-	<div class="recording-regen">
-		<p class="section-label mb-2">REGENERATE ASSETS</p>
-		<div class="flex flex-wrap gap-2">
-			@regenButton(video.ID, "", "ALL MEDIA ASSETS", "wand-magic-sparkles", "_regenAll")
-			@regenButton(video.ID, "thumbnail", "THUMBNAIL", "image", "_regenThumb")
-			@regenButton(video.ID, "preview", "PREVIEW", "film", "_regenPreview")
-			@regenButton(video.ID, "seek", "SEEK SPRITES", "grip", "_regenSeek")
-			@regenButton(video.ID, "waveform", "WAVEFORM", "wave-square", "_regenWaveform")
-			@regenButton(video.ID, "captions", "CAPTIONS / TRANSCRIPT", "closed-captioning", "_regenCaptions")
-			@regenButton(video.ID, "streams", "STREAM MANIFEST", "film", "_regenStreams")
+	<div id="video-asset-controls" class="recording-regen">
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+			<p class="section-label">Regenerate assets</p>
+			@regenButton(video.ID, "", "All media assets", "wand-magic-sparkles", "Rebuild the poster, preview, waveform, seek sheet, and stream list. Also queue captions.", "_regenAll", "")
 		</div>
+		if video.AssetQueueNote != "" {
+			<p class="mb-3 text-xs">{ video.AssetQueueNote }</p>
+		}
+		<table class="w-full text-left text-xs font-sans border border-white/20" aria-label="Media assets">
+			<thead class="text-muted border-b border-white/20">
+				<tr>
+					<th scope="col" class="px-3 py-2 font-normal md:w-32">Asset</th>
+					<th scope="col" class="px-2 py-2 font-normal w-20 sm:w-28">Status</th>
+					<th scope="col" class="hidden md:table-cell px-3 py-2 font-normal">Details</th>
+					<th scope="col" class="px-3 py-2 font-normal w-24 sm:w-28 text-right">Action</th>
+				</tr>
+			</thead>
+			<tbody class="divide-y divide-white/10">
+				for _, scope := range ingest.AssetScopes {
+					if scope.PresenceFile != "" {
+						@regenAssetRow(video, scope.Name, scope.Label, scope.Icon, scope.Help, scope.Signal)
+					}
+				}
+			</tbody>
+		</table>
 	</div>
+}
+
+// videoAutomationHold pauses asset catchup, transcription, or diarization for this video.
+templ videoAutomationHold(video VideoDetail) {
+	<form id="video-automation-hold" method="POST" action={ templ.SafeURL("/api/videos/" + video.ID + "/automation-hold") } class="mt-3 border-t border-white/20 pt-3" data-indicator:video-hold-saving data-attr:aria-busy="$videoHoldSaving" data-on:submit__prevent="@post(el.action + '?render=1&clear=' + (evt.submitter?.value === 'true'), {contentType:'form',selector:'#video-automation-hold',filterSignals:{exclude:/.*/},retry:'never'})">
+		<p class="font-semibold mb-2">Pause automation</p>
+		@VideoAutomationHoldStatus(video.AutomationHold, "")
+		<p class="text-muted mb-2">Choose which stages to pause or resume. Resume with nothing selected clears every pause.</p>
+		<div class="flex flex-wrap gap-3 mb-2">
+			for _, kind := range ingest.HoldKinds {
+				<label class="inline-flex items-center gap-1"><input type="checkbox" name="kinds" value={ kind.Name }/> { kind.Label }</label>
+			}
+		</div>
+		<input type="text" name="reason" placeholder="Reason" class="w-full mb-2 px-2 py-1.5 ui-control text-xs"/>
+		<div class="flex flex-wrap gap-2">
+			<button type="submit" name="clear" value="false" class="btn-ghost btn-sm" data-attr:disabled="$videoHoldSaving">Pause automation</button>
+			<button type="submit" name="clear" value="true" class="btn-ghost btn-sm" data-attr:disabled="$videoHoldSaving">Resume selected</button>
+			<span data-show="$videoHoldSaving" role="status">Saving…</span>
+		</div>
+	</form>
+}
+
+// VideoAutomationHoldStatus shows the saved pause settings and feedback from the last action.
+templ VideoAutomationHoldStatus(raw []byte, message string) {
+	<div id="video-automation-hold-status" role="status" class="mb-2">
+		<p>{ videoAutomationHoldLabel(raw) }</p>
+		if message != "" {
+			<p>{ message }</p>
+		}
+	</div>
+}
+
+templ regenAssetRow(video VideoDetail, scope, label, icon, help, signal string) {
+	{{ state := mediaAssetState(video, scope) }}
+	<tr data-asset={ scope }>
+		<th scope="row" class="px-3 py-3 font-semibold" title={ help }><i class={ "fa-sharp fa-solid fa-" + icon + " mr-2" } aria-hidden="true"></i>{ label }</th>
+		<td class="px-2 py-3"><span data-asset-status={ state }>{ state }</span></td>
+		<td class="hidden md:table-cell px-3 py-3 text-muted">{ help }</td>
+		<td class="px-3 py-3 text-right">
+			@regenButton(video.ID, scope, label, icon, help, signal, state)
+		</td>
+	</tr>
+}
+
+// videoNotes places the creator description and probed streams beside the video metadata.
+templ videoNotes(video VideoDetail) {
+	{{ hasDescription := strings.TrimSpace(video.Description) != "" }}
+	{{ hasInfo := video.Info.HasData() }}
+	{{ hasStreams := video.ProbeInfo != nil && len(video.ProbeInfo.Streams) > 0 }}
+	{{ hasShows := video.Show.Loaded }}
+	if hasDescription || hasInfo || hasStreams || hasShows {
+		<div class="watch-notes">
+			if hasDescription || hasStreams || hasShows {
+				<div class="watch-notes-main">
+					if hasDescription {
+						@videoDescriptionCard(video)
+					}
+					if hasStreams {
+						@videoStreamsCard(video)
+					}
+					@videoShowForm(video)
+				</div>
+			}
+			if hasInfo {
+				<div class="watch-notes-meta">
+					@videoInfoCard(video)
+				</div>
+			}
+		</div>
+	}
 }
 
 // videoDescriptionCard renders the video description (if present).
 templ videoDescriptionCard(video VideoDetail) {
 	if strings.TrimSpace(video.Description) != "" {
 		@videoDetailSection("Description", "Original notes and links from the creator") {
-			<div class="text-sm text-white/80 whitespace-pre-wrap break-words leading-relaxed">
+			<div class="text-sm text-muted whitespace-pre-wrap break-words leading-relaxed">
 				{ video.Description }
 			</div>
 		}
@@ -427,17 +787,14 @@ templ videoInfoCard(video VideoDetail) {
 		@components.Card(false) {
 			@components.CardHeader("VIDEO INFORMATION", "")
 			@components.CardBody(true) {
-				<div class="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
-					// Column 1: Source & Engagement
+				<div class="video-info-cols text-xs">
 					@components.InfoColumn("Source", video.Info.SourceInfoRows(), video.Info.SourceLinkRows())
-					// Column 2: Technical (prefer ffprobe → fallback to yt-dlp)
+					@components.InfoColumnWithTags("Classification", video.Info.ClassificationInfoRows(), video.Info.Tags)
 					if probe := video.ProbeInfo; probe != nil {
 						@components.InfoColumn("Technical", probe.TechnicalInfoRows(video.Info, video.FileSize), nil)
 					} else {
 						@components.InfoColumn("Technical", video.Info.TechnicalInfoRows(video.FileSize), nil)
 					}
-					// Column 3: Classification with tags
-					@components.InfoColumnWithTags("Classification", video.Info.ClassificationInfoRows(), video.Info.Tags)
 				</div>
 				// Audio tracks badge list
 				if audioTracks := video.Info.UniqueAudioLanguages(); len(audioTracks) > 1 {
@@ -483,87 +840,60 @@ templ videoStreamsCard(video VideoDetail) {
 	}
 }
 
-// videoJobsCard renders the download jobs list.
+// videoJobsCard loads the archive status and starts live processing updates.
 templ videoJobsCard(video VideoDetail) {
-	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	{{ jobsTitle := "DOWNLOAD AND ASSET JOBS" }}
-	{{ jobsDescription := "Download and regeneration history · refreshes every 5 seconds" }}
-	if liveProduct {
-		{{ jobsTitle = "RECORDING AND ASSET JOBS" }}
-		{{ jobsDescription = "Recording and regeneration history · refreshes every 5 seconds" }}
-	}
-	@components.Card(false) {
-		@components.CardHeader(jobsTitle, jobsDescription)
-		@components.CardBody(true) {
-			<div
-				id="video-jobs-list"
-				class="space-y-2 text-xs"
-				data-init={ fmt.Sprintf("@get('/api/videos/%s/jobs')", video.ID) }
-				data-on-interval__duration.5s={ fmt.Sprintf("@get('/api/videos/%s/jobs')", video.ID) }
-			>
-				<div class="text-white/40 font-mono">Loading jobs...</div>
-			</div>
-		}
-	}
+	<div
+		id="video-jobs-list"
+		data-signals__ifmissing="{videoJobsVersion: '', videoJobsRefreshing: false}"
+		data-indicator:video-jobs-refreshing
+		class="recording-archive-status"
+		data-on-intersect__once={ fmt.Sprintf("@get('/api/videos/%s/jobs', {filterSignals:{exclude:/.*/}})", video.ID) }
+		data-on-signal-patch-filter="{include: /^videoJobsTick$/}"
+		data-on-signal-patch={ fmt.Sprintf("(!document.hidden && $videoJobsTick && !document.getElementById('watch-panel-processing').hidden) ? @get('/api/videos/%s/jobs?version=' + encodeURIComponent($videoJobsVersion), {filterSignals:{exclude:/.*/}}) : null", video.ID) }
+	>
+		<div class="text-muted font-sans">Loading archive history…</div>
+	</div>
 }
 
 // (comments are now rendered as a tab in videoTranscriptAndClips)
-
-// videoRedownloadScript injects the redownload confirmation script.
-templ videoRedownloadScript() {
-	<script type="text/javascript">
-		async function redownloadVideo(videoId) {
-			if (!confirm('This will create a new download job to redownload this video. The existing video will be replaced. Continue?')) {
-				return;
-			}
-			
-			try {
-				const response = await fetch(`/api/videos/${videoId}/redownload`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' }
-				});
-				
-				if (response.ok) {
-					const data = await response.json();
-					window.RewindNavigation.navigate(`/jobs/${data.job_id}`);
-				} else {
-					const text = await response.text();
-					alert(`Failed to create redownload job: ${text}`);
-				}
-			} catch (error) {
-				alert(`Error: ${error.message}`);
-			}
-		}
-	</script>
-}
 
 // ============================================================================
 // SUB-TEMPLATES (jobs, regen)
 // ============================================================================
 templ VideoJobsList(jobs []*db.DownloadJob, ingestJobsByDJ map[string][]*db.IngestJob) {
-	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	if len(jobs) == 0 {
-		if liveProduct {
-			<div class="text-white/40 font-mono">No recording jobs found for this video</div>
-		} else {
-			<div class="text-white/40 font-mono">No download jobs found for this video</div>
+	if len(jobs) > 0 {
+		if job, ingest, label, detail := videoArchiveStatus(jobs, ingestJobsByDJ); job != nil {
+			<div class="video-archive-summary" aria-label="Media archive">
+				<strong>{ label }</strong>
+				if detail != "" {
+					<p class="text-muted">{ detail }</p>
+				}
+				<a href={ templ.SafeURL("/jobs/" + job.ID.String()) }>Download job</a>
+				if ingest != nil && ingest.Status == "failed" {
+					<a href={ templ.SafeURL("#video-archive-history") } data-on:click="document.getElementById('video-archive-history').open = true">Ingest error</a>
+				}
+			</div>
 		}
-	} else {
-		for _, job := range jobs {
-			@VideoJobCard(job, ingestJobsByDJ[job.ID.String()])
-		}
+		<details id="video-archive-history" data-preserve-attr="open" class="video-processing-disclosure">
+			<summary>Archive job history</summary>
+			<div class="mt-3 space-y-2">
+				for _, item := range jobs {
+					@VideoJobCard(item, ingestJobsByDJ[item.ID.String()])
+				}
+			</div>
+		</details>
 	}
 }
 
 templ VideoJobCard(job *db.DownloadJob, ingestJobs []*db.IngestJob) {
-	<div class="info-box">
+	<div id={ "video-download-job-" + job.ID.String() } class="info-box">
 		<div class="flex items-center justify-between mb-2">
-			<a href={ templ.SafeURL("/jobs/" + job.ID.String()) } class="text-white/80 hover:text-white font-mono text-xs">
+			<a href={ templ.SafeURL("/jobs/" + job.ID.String()) } class="text-muted hover:text-white font-sans text-xs">
 				Job { job.ID.String()[:8] }...
 			</a>
-			@StatusBadge(job.Status)
+			<span class="text-muted">{ downloadHistoryKind(job) }</span>@StatusBadge(job.Status)
 		</div>
-		<div class="text-white/60 font-mono text-xs space-y-1">
+		<div class="text-muted font-sans text-xs space-y-1">
 			<div>Created: { job.CreatedAt.Time.Format("Jan 2, 2006 3:04 PM") }</div>
 			if job.FinishedAt.Valid {
 				<div>Finished: { job.FinishedAt.Time.Format("Jan 2, 2006 3:04 PM") }</div>
@@ -577,19 +907,22 @@ templ VideoJobCard(job *db.DownloadJob, ingestJobs []*db.IngestJob) {
 		</div>
 		if len(ingestJobs) > 0 {
 			<div class="mt-2 pt-2 border-t border-white/10 space-y-1.5">
-				<div class="text-white/30 font-mono text-xs uppercase tracking-wider">Ingest Jobs</div>
+				<div class="text-muted font-sans text-xs uppercase tracking-wider">Ingest Jobs</div>
 				for _, ij := range ingestJobs {
-					<div class="flex items-center justify-between text-xs font-mono">
-						<span class="text-white/50">
+					<div id={ "video-ingest-job-" + ij.ID.String() } class="flex items-center justify-between text-xs font-sans">
+						<span class="text-muted">
 							{ ij.ID.String()[:8] }...
 							if ij.AssetScope != nil && *ij.AssetScope != "" {
-								<span class="text-white/30">({ *ij.AssetScope })</span>
+								<span class="text-muted">({ *ij.AssetScope })</span>
 							}
 						</span>
 						@StatusBadge(ij.Status)
 					</div>
+					if label := ingestJobLabel(ij); label != "" {
+						<div class="text-muted font-sans text-xs pl-2">{ label }</div>
+					}
 					if ij.LastError != nil && *ij.LastError != "" {
-						<div class="text-red-400 font-mono text-xs pl-2">{ *ij.LastError }</div>
+						<div class="text-red-400 font-sans text-xs pl-2">{ *ij.LastError }</div>
 					}
 				}
 			</div>
@@ -638,20 +971,37 @@ func qualityChipsToComponent(chips []videoinfo.QualityChip) []components.Quality
 func regenSignals(video VideoDetail) string {
 
 	signals := map[string]interface{}{
-		"_regenStreams":  false,
 		"contextQueuing": false,
-		"deleteArmed":    false,
-		"deleteDisk":     false,
-		"deleteUrl":      "/api/videos/" + video.ID,
-		"deleteUrlDisk":  "/api/videos/" + video.ID + "?delete_disk=1",
+		"deleteVideoIds": []string{video.ID}, "deleteGenerated": false, "deleteMetadata": false,
+		"archiveProjects": false, "confirmDisk": false, "deleteAllMatching": false, "deleteDialogClose": false,
+		"deleteStatus": "", "deleteDone": 0, "deleteTotal": 0, "deleteHasSource": false, "deleteHasGenerated": false,
+		"deleteSourceLabel": "", "deleteGeneratedLabel": "",
 
-		"_regenAll":      false,
-		"_regenThumb":    false,
-		"_regenPreview":  false,
-		"_regenSeek":     false,
-		"_regenWaveform": false,
-		"_regenCaptions":  false,
+		"_regenAll":       false,
 		"captionsQueuing": false,
+		"wfMissing":       false,
+		"wfCaptions":      false,
+		"wfContext":       false,
+		"wfSpeakers":      false,
+		"wfVoiceMatch":    false,
+		"wfBoundaries":    false,
+		"wfClipJudgment":  false,
+		"wfEvents":        false,
+		"wfFaces":         false,
+		"wfCommentTone":   false,
+		"wfSpeechTone":    false,
+		"wfVisual":        false,
+		"clearCaptions":   false,
+		"clearContext":    false,
+		"clearAudio":      false,
+		"deadzoneStart":   "0:00",
+		"deadzoneEnd":     "",
+		"deadzoneSave":    false,
+		"deadzoneTrim":    false,
+	}
+
+	for _, scope := range ingest.AssetScopes {
+		signals[scope.Signal] = false
 	}
 
 	j, err := templ.JSONString(signals)
@@ -661,21 +1011,29 @@ func regenSignals(video VideoDetail) string {
 	return j
 }
 
-// regenButton renders a single asset regeneration button.
-templ regenButton(videoID, scope, label, icon, signal string) {
+// regenButton renders an action without putting asset status inside its label.
+templ regenButton(videoID, scope, label, icon, help, signal, state string) {
 	<button
 		type="button"
 		if scope == "" {
 			data-on:click={ fmt.Sprintf("@post('/api/videos/%s/regenerate-assets?render=1')", videoID) }
+			class="btn-ghost btn-sm w-40 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 		} else {
 			data-on:click={ fmt.Sprintf("@post('/api/videos/%s/regenerate-assets?render=1&scope=%s')", videoID, scope) }
+			class="btn-ghost btn-sm w-24 sm:w-28 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 		}
 		data-indicator={ signal }
-		data-attr:disabled={ "$" + signal }
-		class="btn-ghost btn-sm disabled:opacity-50 disabled:cursor-not-allowed"
+		disabled?={ state == "Queued" }
+		data-attr:disabled={ fmt.Sprintf("%t || $%s", state == "Queued", signal) }
+		title={ help }
+		aria-label={ mediaAssetActionLabel(scope, state, label) }
 	>
-		<i class={ "fa-sharp fa-solid fa-" + icon } data-class:fa-spin={ "$" + signal }></i>
-		<span data-show={ "!$" + signal }>{ label }</span>
-		<span data-show={ "$" + signal }>QUEUING...</span>
+		<span data-show={ "!$" + signal }>{ mediaAssetActionLabel(scope, state, label) }</span>
+		<span data-show={ "$" + signal }>Queuing…</span>
 	</button>
+}
+
+// VideoAssetControls renders the asset status section updated by video job snapshots.
+templ VideoAssetControls(video VideoDetail) {
+	@videoRegenButtons(video)
 }

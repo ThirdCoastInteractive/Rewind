@@ -6,15 +6,16 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"thirdcoast.systems/rewind/internal/comments"
+	"thirdcoast.systems/rewind/internal/clipready"
 	"thirdcoast.systems/rewind/internal/config"
-	"thirdcoast.systems/rewind/internal/creatorlink"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/internal/storage"
 )
 
 // assetCatchupLockID is a session-level advisory lock so only one ingest
@@ -22,15 +23,12 @@ import (
 const assetCatchupLockID int64 = 76001
 
 const (
-	ingestWorkerSlots      = 32
-	ingestIdlePoll         = 30 * time.Second
-	assetCatchupBusyPoll   = 30 * time.Second
-	assetCatchupIdlePoll   = 8 * time.Minute
-	linkHarvestPoll        = 30 * time.Second
-	creatorlinkPoll        = 20 * time.Second
-	commenterIdentityPoll  = 1 * time.Minute
-	commenterIdentityBatch = int32(5)
-	stuckJobRecoveryPoll   = 2 * time.Minute
+	ingestWorkerSlots    = 32
+	ingestIdlePoll       = 30 * time.Second
+	assetCatchupBusyPoll = 30 * time.Second
+	assetCatchupIdlePoll = 8 * time.Minute
+	linkHarvestPoll      = 30 * time.Second
+	stuckJobRecoveryPoll = 2 * time.Minute
 )
 
 // Start runs ingest workers, asset workers, and background loops until ctx is cancelled.
@@ -54,16 +52,22 @@ func Start(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config)
 	)
 
 	slog.Info("Recovering stuck ingest jobs from previous service instances")
-	if err := dbc.Queries(ctx).RecoverStuckIngestJobs(ctx); err != nil {
+	if n, err := dbc.Queries(ctx).RecoverStuckIngestJobs(ctx); err != nil {
 		slog.Error("failed to recover stuck ingest jobs", "error", err)
-	}
-	if n, err := dbc.Queries(ctx).FailExcessiveRetryIngestJobs(ctx); err != nil {
-		slog.Error("failed to fail excessive retry ingest jobs", "error", err)
 	} else if n > 0 {
-		slog.Warn("permanently failed ingest jobs exceeding max retries", "count", n)
+		slog.Info("ingest jobs requeued", "count", n, "reason", "stale heartbeat on startup")
+	}
+	failExcessiveRetryIngest(ctx, dbc, false)
+
+	// Repair video.created rows missed before the indexed lookup. A second start inserts 0.
+	if inserted, err := clipready.BackfillVideoCreated(ctx, dbc, time.Time{}); err != nil {
+		slog.Warn("video.created backfill", "error", err)
+	} else {
+		slog.Info("video.created backfill", "inserted", inserted)
 	}
 
 	go recoverStuckIngestJobsLoop(ctx, dbc)
+	go reconcileOpenCaptureVideosLoop(ctx, dbc)
 
 	workers := envInt("INGEST_WORKERS", 2)
 	assetWorkers := envInt("ASSET_WORKERS", 2)
@@ -81,21 +85,54 @@ func Start(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config)
 	// processing.ingest_workers / processing.asset_workers are the live caps;
 	// surplus slots park in WaitWorker.
 	slog.Info("Ingest workers started", "ingest_workers", workers, "asset_workers", assetWorkers, "slots", ingestWorkerSlots)
+	var workerWG sync.WaitGroup
 	for i := 0; i < ingestWorkerSlots; i++ {
-		go ingestWorker(ctx, dbc, wake, i)
-		go assetWorker(ctx, dbc, wake, i)
+		workerWG.Add(2)
+		go func(index int) { defer workerWG.Done(); ingestWorker(ctx, dbc, wake, index) }(i)
+		go func(index int) { defer workerWG.Done(); assetWorker(ctx, dbc, wake, index) }(i)
 	}
 
 	go runAssetCatchupLoop(ctx, dbc)
 	go runLinkHarvestLoop(ctx, dbc)
-	go runCreatorlinkLoop(ctx, dbc)
-	go runCommenterIdentityLoop(ctx, dbc)
+	go runStoragePurgeLoop(ctx, dbc)
 
 	<-ctx.Done()
 	slog.Info("Ingest service stopping")
+	drained := make(chan struct{})
+	go func() { workerWG.Wait(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(10 * time.Second):
+		slog.Warn("ingest worker shutdown deadline reached; remaining claims recover through stale-heartbeat recovery")
+	}
 	return nil
 }
 
+func runStoragePurgeLoop(ctx context.Context, dbc *db.DatabaseConnection) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-storage.CleanupWake():
+		}
+		count, err := storage.PurgeDue(ctx, dbc, time.Now().UTC(), storage.MediaRoot())
+		if err != nil {
+			slog.Error("storage purge worker failed", "error", err)
+			continue
+		}
+		if count > 0 {
+			slog.Info("storage deletion purge completed", "count", count)
+		}
+	}
+}
+
+// recoverStuckIngestJobsLoop requeues processing jobs whose heartbeat
+// (updated_at) is older than 5 minutes. A live job writes that column at
+// least every 60s, so one restart raises attempts by 1 on the next claim
+// instead of resetting the same job until the attempt cap.
 func recoverStuckIngestJobsLoop(ctx context.Context, dbc *db.DatabaseConnection) {
 	ticker := time.NewTicker(stuckJobRecoveryPoll)
 	defer ticker.Stop()
@@ -104,14 +141,12 @@ func recoverStuckIngestJobsLoop(ctx context.Context, dbc *db.DatabaseConnection)
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := dbc.Queries(ctx).RecoverStuckIngestJobs(ctx); err != nil {
+			if n, err := dbc.Queries(ctx).RecoverStuckIngestJobs(ctx); err != nil {
 				slog.Error("periodic: failed to recover stuck ingest jobs", "error", err)
-			}
-			if n, err := dbc.Queries(ctx).FailExcessiveRetryIngestJobs(ctx); err != nil {
-				slog.Error("periodic: failed to fail excessive retry ingest jobs", "error", err)
 			} else if n > 0 {
-				slog.Warn("periodic: permanently failed ingest jobs exceeding max retries", "count", n)
+				slog.Info("ingest jobs requeued", "count", n, "reason", "stale heartbeat")
 			}
+			failExcessiveRetryIngest(ctx, dbc, true)
 		}
 	}
 }
@@ -139,6 +174,7 @@ func runAssetCatchupLoop(ctx context.Context, dbc *db.DatabaseConnection) {
 	}()
 
 	ctx = withSharedFFmpeg(ctx)
+	go runArchiveTailLoop(ctx, dbc)
 	recoverOrphanedVideoPaths(ctx, dbc)
 	runProbeBackfill(ctx, dbc)
 
@@ -167,37 +203,6 @@ func runLinkHarvestLoop(ctx context.Context, dbc *db.DatabaseConnection) {
 	defer ticker.Stop()
 	for {
 		runLinkHarvestUnit(ctx, dbc)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func runCreatorlinkLoop(ctx context.Context, dbc *db.DatabaseConnection) {
-	ticker := time.NewTicker(creatorlinkPoll)
-	defer ticker.Stop()
-	for {
-		creatorlink.Apply(ctx, dbc.Queries(ctx))
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func runCommenterIdentityLoop(ctx context.Context, dbc *db.DatabaseConnection) {
-	ticker := time.NewTicker(commenterIdentityPoll)
-	defer ticker.Stop()
-	for {
-		n, err := comments.RunIdentityBackfill(ctx, dbc, commenterIdentityBatch)
-		if err != nil {
-			slog.Warn("commenter identity backfill error", "error", err)
-		} else if n > 0 {
-			slog.Info("commenter identity backfill", "videos", n)
-		}
 		select {
 		case <-ctx.Done():
 			return

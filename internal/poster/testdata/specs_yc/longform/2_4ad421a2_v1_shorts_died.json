@@ -1,0 +1,95 @@
+{
+ "style": "kino.jer",
+ "out": "/workspace/rewind/thumbs/4ad421a2-11ed-5418-b13a-13e8103752d4/v1_shorts_died.jpg",
+ "layers": [
+  {
+   "type": "bgblur",
+   "t": 8887
+  },
+  {
+   "type": "frame",
+   "t": 8887,
+   "crop": [
+    200,
+    140,
+    1300,
+    960
+   ],
+   "box": [
+    0,
+    0,
+    820,
+    720
+   ],
+   "focus": [
+    0.5,
+    0.25
+   ],
+   "vignette": true
+  },
+  {
+   "type": "bar",
+   "box": [
+    812,
+    0,
+    14,
+    720
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 9782,
+   "crop": [
+    1435,
+    563,
+    1920,
+    900
+   ],
+   "box": [
+    860,
+    385,
+    390,
+    300
+   ],
+   "border": "accent",
+   "border_w": 8
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "SHORTS",
+     null
+    ]
+   ],
+   "xy": [
+    1050,
+    15
+   ],
+   "size": 150,
+   "anchor": "center",
+   "maxw": 420
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "DIED",
+     "box"
+    ]
+   ],
+   "xy": [
+    1050,
+    175
+   ],
+   "size": 160,
+   "anchor": "center",
+   "maxw": 380,
+   "effect": {
+    "gradient": null,
+    "fill": "#FFFFFF",
+    "rotate": -2
+   }
+  }
+ ]
+}

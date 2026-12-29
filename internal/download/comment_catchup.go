@@ -14,63 +14,8 @@ import (
 	"thirdcoast.systems/rewind/pkg/ytdlp"
 )
 
-const (
-	commentCatchupInterval = 5 * time.Minute
-	commentCatchupBatch    = 3
-	commentCatchupThrottle = 3 * time.Second
-)
-
-// commentCatchupLoop periodically backfills comments for older videos that have
-// none (e.g. downloaded before comment ingest existed), re-fetching them via
-// yt-dlp. It is deliberately gentle (small batches, throttled, newest-first) to
-// respect source rate limits.
-func commentCatchupLoop(ctx context.Context, dbc *db.DatabaseConnection, encMgr *encryption.Manager, ytdlpPath string) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(30 * time.Second):
-	}
-	runCommentCatchupUnit(ctx, dbc, encMgr, ytdlpPath)
-
-	ticker := time.NewTicker(commentCatchupInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runCommentCatchupUnit(ctx, dbc, encMgr, ytdlpPath)
-		}
-	}
-}
-
-func runCommentCatchupUnit(ctx context.Context, dbc *db.DatabaseConnection, encMgr *encryption.Manager, ytdlpPath string) {
-	q := dbc.Queries(ctx)
-	rows, err := q.ClaimVideosForCommentCatchup(ctx, commentCatchupBatch)
-	if err != nil {
-		slog.Warn("comment catchup claim failed", "error", err)
-		return
-	}
-	if len(rows) == 0 {
-		return
-	}
-	slog.Info("comment catchup unit", "videos", len(rows))
-	for _, r := range rows {
-		if ctx.Err() != nil {
-			return
-		}
-		fetchAndIngestComments(ctx, q, encMgr, ytdlpPath, r.ID, r.Src, r.ArchivedBy)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(commentCatchupThrottle):
-		}
-	}
-}
-
 // fetchAndIngestComments re-fetches one video's comments via yt-dlp and ingests
-// them. Best-effort: failures are logged, not retried here (the claim already
-// marked the video checked, so it won't be re-picked for 30 days).
+// them only for an explicit operator request. No background loop calls this.
 func fetchAndIngestComments(ctx context.Context, q *db.Queries, encMgr *encryption.Manager, ytdlpPath string, videoID pgtype.UUID, src string, archivedBy pgtype.UUID) {
 	src = strings.TrimSpace(src)
 	if src == "" {

@@ -33,8 +33,39 @@ func (q *Queries) DeleteWikiLinksForPage(ctx context.Context, arg *DeleteWikiLin
 	return err
 }
 
+const getRandomWikiPage = `-- name: GetRandomWikiPage :one
+SELECT tree, slug
+FROM wiki_pages
+WHERE tenant_id = $1
+  AND status <> 'archived'
+  AND NOT hidden
+ORDER BY random()
+LIMIT 1
+`
+
+type GetRandomWikiPageRow struct {
+	Tree string `db:"tree" json:"Tree"`
+	Slug string `db:"slug" json:"Slug"`
+}
+
+// GetRandomWikiPage
+//
+//	SELECT tree, slug
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	  AND status <> 'archived'
+//	  AND NOT hidden
+//	ORDER BY random()
+//	LIMIT 1
+func (q *Queries) GetRandomWikiPage(ctx context.Context, tenantID pgtype.UUID) (*GetRandomWikiPageRow, error) {
+	row := q.db.QueryRow(ctx, getRandomWikiPage, tenantID)
+	var i GetRandomWikiPageRow
+	err := row.Scan(&i.Tree, &i.Slug)
+	return &i, err
+}
+
 const getWikiPage = `-- name: GetWikiPage :one
-SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 WHERE tenant_id = $1 AND tree = $2 AND slug = $3
 `
 
@@ -46,7 +77,7 @@ type GetWikiPageParams struct {
 
 // GetWikiPage
 //
-//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 //	WHERE tenant_id = $1 AND tree = $2 AND slug = $3
 func (q *Queries) GetWikiPage(ctx context.Context, arg *GetWikiPageParams) (*WikiPage, error) {
 	row := q.db.QueryRow(ctx, getWikiPage, arg.TenantID, arg.Tree, arg.Slug)
@@ -62,6 +93,23 @@ func (q *Queries) GetWikiPage(ctx context.Context, arg *GetWikiPageParams) (*Wik
 		&i.UpdatedBy,
 		&i.UpdatedAt,
 		&i.TenantID,
+		&i.Status,
+		&i.Hidden,
+		&i.WindowCount,
+		&i.ChannelCount,
+		&i.EpisodeCount,
+		&i.TopChannel,
+		&i.TopChannelCount,
+		&i.LastMomentAt,
+		&i.SampleTitles,
+		&i.Nights,
+		&i.StitchLinks,
+		&i.TimestampCount,
+		&i.WikiLinkCount,
+		&i.WeakCount,
+		&i.ConfidentCount,
+		&i.RuntimeSeconds,
+		&i.PersonID,
 	)
 	return &i, err
 }
@@ -155,7 +203,7 @@ INSERT INTO wiki_pages (
     $7,
     $8
 )
-RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id
+RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id
 `
 
 type InsertWikiPageParams struct {
@@ -183,7 +231,7 @@ type InsertWikiPageParams struct {
 //	    $7,
 //	    $8
 //	)
-//	RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id
+//	RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id
 func (q *Queries) InsertWikiPage(ctx context.Context, arg *InsertWikiPageParams) (*WikiPage, error) {
 	row := q.db.QueryRow(ctx, insertWikiPage,
 		arg.TenantID,
@@ -207,6 +255,23 @@ func (q *Queries) InsertWikiPage(ctx context.Context, arg *InsertWikiPageParams)
 		&i.UpdatedBy,
 		&i.UpdatedAt,
 		&i.TenantID,
+		&i.Status,
+		&i.Hidden,
+		&i.WindowCount,
+		&i.ChannelCount,
+		&i.EpisodeCount,
+		&i.TopChannel,
+		&i.TopChannelCount,
+		&i.LastMomentAt,
+		&i.SampleTitles,
+		&i.Nights,
+		&i.StitchLinks,
+		&i.TimestampCount,
+		&i.WikiLinkCount,
+		&i.WeakCount,
+		&i.ConfidentCount,
+		&i.RuntimeSeconds,
+		&i.PersonID,
 	)
 	return &i, err
 }
@@ -317,6 +382,85 @@ func (q *Queries) InsertWikiRevision(ctx context.Context, arg *InsertWikiRevisio
 	return &i, err
 }
 
+const listWikiAllPages = `-- name: ListWikiAllPages :many
+SELECT tree, slug, title, revision, updated_at
+FROM wiki_pages
+WHERE tenant_id = $1
+  AND status <> 'archived'
+  AND NOT hidden
+  AND ($2::text = '' OR tree = $2)
+  AND (
+    $3::text = ''
+    OR tree > $3::text
+    OR (tree = $3::text AND slug > $4::text)
+  )
+ORDER BY tree, slug
+LIMIT $5
+`
+
+type ListWikiAllPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Tree      string      `db:"tree" json:"Tree"`
+	FromTree  string      `db:"from_tree" json:"FromTree"`
+	FromSlug  string      `db:"from_slug" json:"FromSlug"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiAllPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiAllPages
+//
+//	SELECT tree, slug, title, revision, updated_at
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	  AND status <> 'archived'
+//	  AND NOT hidden
+//	  AND ($2::text = '' OR tree = $2)
+//	  AND (
+//	    $3::text = ''
+//	    OR tree > $3::text
+//	    OR (tree = $3::text AND slug > $4::text)
+//	  )
+//	ORDER BY tree, slug
+//	LIMIT $5
+func (q *Queries) ListWikiAllPages(ctx context.Context, arg *ListWikiAllPagesParams) ([]*ListWikiAllPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiAllPages,
+		arg.TenantID,
+		arg.Tree,
+		arg.FromTree,
+		arg.FromSlug,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiAllPagesRow
+	for rows.Next() {
+		var i ListWikiAllPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWikiBacklinks = `-- name: ListWikiBacklinks :many
 SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
 FROM wiki_links l
@@ -355,6 +499,183 @@ func (q *Queries) ListWikiBacklinks(ctx context.Context, arg *ListWikiBacklinksP
 	var items []*ListWikiBacklinksRow
 	for rows.Next() {
 		var i ListWikiBacklinksRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiDeadEndPages = `-- name: ListWikiDeadEndPages :many
+SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+FROM wiki_pages p
+WHERE p.tenant_id = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM wiki_links l
+    WHERE l.tenant_id = p.tenant_id
+      AND l.from_tree = p.tree
+      AND l.from_slug = p.slug
+  )
+ORDER BY p.tree, p.slug
+LIMIT $2
+`
+
+type ListWikiDeadEndPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiDeadEndPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiDeadEndPages
+//
+//	SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+//	FROM wiki_pages p
+//	WHERE p.tenant_id = $1
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM wiki_links l
+//	    WHERE l.tenant_id = p.tenant_id
+//	      AND l.from_tree = p.tree
+//	      AND l.from_slug = p.slug
+//	  )
+//	ORDER BY p.tree, p.slug
+//	LIMIT $2
+func (q *Queries) ListWikiDeadEndPages(ctx context.Context, arg *ListWikiDeadEndPagesParams) ([]*ListWikiDeadEndPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiDeadEndPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiDeadEndPagesRow
+	for rows.Next() {
+		var i ListWikiDeadEndPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiEmptyPages = `-- name: ListWikiEmptyPages :many
+
+SELECT tree, slug, title, revision, updated_at
+FROM wiki_pages
+WHERE tenant_id = $1
+  AND btrim(body) = ''
+ORDER BY tree, slug
+LIMIT $2
+`
+
+type ListWikiEmptyPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiEmptyPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// Special-page reports. btrim is trim() of spaces. The caller caps page_limit.
+//
+//	SELECT tree, slug, title, revision, updated_at
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	  AND btrim(body) = ''
+//	ORDER BY tree, slug
+//	LIMIT $2
+func (q *Queries) ListWikiEmptyPages(ctx context.Context, arg *ListWikiEmptyPagesParams) ([]*ListWikiEmptyPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiEmptyPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiEmptyPagesRow
+	for rows.Next() {
+		var i ListWikiEmptyPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiFewestRevisionPages = `-- name: ListWikiFewestRevisionPages :many
+SELECT tree, slug, title, revision, updated_at
+FROM wiki_pages
+WHERE tenant_id = $1
+ORDER BY revision, tree, slug
+LIMIT $2
+`
+
+type ListWikiFewestRevisionPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiFewestRevisionPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiFewestRevisionPages
+//
+//	SELECT tree, slug, title, revision, updated_at
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	ORDER BY revision, tree, slug
+//	LIMIT $2
+func (q *Queries) ListWikiFewestRevisionPages(ctx context.Context, arg *ListWikiFewestRevisionPagesParams) ([]*ListWikiFewestRevisionPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiFewestRevisionPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiFewestRevisionPagesRow
+	for rows.Next() {
+		var i ListWikiFewestRevisionPagesRow
 		if err := rows.Scan(
 			&i.Tree,
 			&i.Slug,
@@ -461,10 +782,270 @@ func (q *Queries) ListWikiLinksFromPage(ctx context.Context, arg *ListWikiLinksF
 	return items, nil
 }
 
+const listWikiLongPages = `-- name: ListWikiLongPages :many
+SELECT tree, slug, title, revision, updated_at, char_length(body)::int AS metric
+FROM wiki_pages
+WHERE tenant_id = $1
+ORDER BY char_length(body) DESC, tree, slug
+LIMIT $2
+`
+
+type ListWikiLongPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiLongPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Metric    int32              `db:"metric" json:"Metric"`
+}
+
+// ListWikiLongPages
+//
+//	SELECT tree, slug, title, revision, updated_at, char_length(body)::int AS metric
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	ORDER BY char_length(body) DESC, tree, slug
+//	LIMIT $2
+func (q *Queries) ListWikiLongPages(ctx context.Context, arg *ListWikiLongPagesParams) ([]*ListWikiLongPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiLongPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiLongPagesRow
+	for rows.Next() {
+		var i ListWikiLongPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+			&i.Metric,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiMostLinkedPages = `-- name: ListWikiMostLinkedPages :many
+SELECT p.tree, p.slug, p.title, p.revision, p.updated_at,
+       COUNT(*)::int AS metric
+FROM wiki_pages p
+JOIN wiki_links l
+  ON l.tenant_id = p.tenant_id
+ AND l.to_tree = p.tree
+ AND l.to_slug = p.slug
+ AND (l.from_tree <> p.tree OR l.from_slug <> p.slug)
+WHERE p.tenant_id = $1
+GROUP BY p.tenant_id, p.tree, p.slug, p.title, p.revision, p.updated_at
+ORDER BY metric DESC, p.tree, p.slug
+LIMIT $2
+`
+
+type ListWikiMostLinkedPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiMostLinkedPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Metric    int32              `db:"metric" json:"Metric"`
+}
+
+// ListWikiMostLinkedPages
+//
+//	SELECT p.tree, p.slug, p.title, p.revision, p.updated_at,
+//	       COUNT(*)::int AS metric
+//	FROM wiki_pages p
+//	JOIN wiki_links l
+//	  ON l.tenant_id = p.tenant_id
+//	 AND l.to_tree = p.tree
+//	 AND l.to_slug = p.slug
+//	 AND (l.from_tree <> p.tree OR l.from_slug <> p.slug)
+//	WHERE p.tenant_id = $1
+//	GROUP BY p.tenant_id, p.tree, p.slug, p.title, p.revision, p.updated_at
+//	ORDER BY metric DESC, p.tree, p.slug
+//	LIMIT $2
+func (q *Queries) ListWikiMostLinkedPages(ctx context.Context, arg *ListWikiMostLinkedPagesParams) ([]*ListWikiMostLinkedPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiMostLinkedPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiMostLinkedPagesRow
+	for rows.Next() {
+		var i ListWikiMostLinkedPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+			&i.Metric,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiNewPages = `-- name: ListWikiNewPages :many
+SELECT p.tree, p.slug, p.title, p.revision, r.created_at
+FROM wiki_pages p
+JOIN wiki_revisions r
+  ON r.tenant_id = p.tenant_id
+ AND r.tree = p.tree
+ AND r.slug = p.slug
+ AND r.revision = 1
+WHERE p.tenant_id = $1
+ORDER BY r.created_at DESC, p.tree, p.slug
+LIMIT $2
+`
+
+type ListWikiNewPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiNewPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+}
+
+// ListWikiNewPages
+//
+//	SELECT p.tree, p.slug, p.title, p.revision, r.created_at
+//	FROM wiki_pages p
+//	JOIN wiki_revisions r
+//	  ON r.tenant_id = p.tenant_id
+//	 AND r.tree = p.tree
+//	 AND r.slug = p.slug
+//	 AND r.revision = 1
+//	WHERE p.tenant_id = $1
+//	ORDER BY r.created_at DESC, p.tree, p.slug
+//	LIMIT $2
+func (q *Queries) ListWikiNewPages(ctx context.Context, arg *ListWikiNewPagesParams) ([]*ListWikiNewPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiNewPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiNewPagesRow
+	for rows.Next() {
+		var i ListWikiNewPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiOrphanedPages = `-- name: ListWikiOrphanedPages :many
+SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+FROM wiki_pages p
+WHERE p.tenant_id = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM wiki_links l
+    WHERE l.tenant_id = p.tenant_id
+      AND l.to_tree = p.tree
+      AND l.to_slug = p.slug
+      AND (l.from_tree <> p.tree OR l.from_slug <> p.slug)
+  )
+ORDER BY p.tree, p.slug
+LIMIT $2
+`
+
+type ListWikiOrphanedPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiOrphanedPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiOrphanedPages
+//
+//	SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+//	FROM wiki_pages p
+//	WHERE p.tenant_id = $1
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM wiki_links l
+//	    WHERE l.tenant_id = p.tenant_id
+//	      AND l.to_tree = p.tree
+//	      AND l.to_slug = p.slug
+//	      AND (l.from_tree <> p.tree OR l.from_slug <> p.slug)
+//	  )
+//	ORDER BY p.tree, p.slug
+//	LIMIT $2
+func (q *Queries) ListWikiOrphanedPages(ctx context.Context, arg *ListWikiOrphanedPagesParams) ([]*ListWikiOrphanedPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiOrphanedPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiOrphanedPagesRow
+	for rows.Next() {
+		var i ListWikiOrphanedPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWikiPages = `-- name: ListWikiPages :many
-SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 WHERE tenant_id = $1
   AND ($2::text = '' OR tree = $2)
+  AND status <> 'archived'
+  AND NOT hidden
 ORDER BY tree, slug
 `
 
@@ -475,9 +1056,11 @@ type ListWikiPagesParams struct {
 
 // ListWikiPages
 //
-//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 //	WHERE tenant_id = $1
 //	  AND ($2::text = '' OR tree = $2)
+//	  AND status <> 'archived'
+//	  AND NOT hidden
 //	ORDER BY tree, slug
 func (q *Queries) ListWikiPages(ctx context.Context, arg *ListWikiPagesParams) ([]*WikiPage, error) {
 	rows, err := q.db.Query(ctx, listWikiPages, arg.TenantID, arg.Tree)
@@ -499,6 +1082,88 @@ func (q *Queries) ListWikiPages(ctx context.Context, arg *ListWikiPagesParams) (
 			&i.UpdatedBy,
 			&i.UpdatedAt,
 			&i.TenantID,
+			&i.Status,
+			&i.Hidden,
+			&i.WindowCount,
+			&i.ChannelCount,
+			&i.EpisodeCount,
+			&i.TopChannel,
+			&i.TopChannelCount,
+			&i.LastMomentAt,
+			&i.SampleTitles,
+			&i.Nights,
+			&i.StitchLinks,
+			&i.TimestampCount,
+			&i.WikiLinkCount,
+			&i.WeakCount,
+			&i.ConfidentCount,
+			&i.RuntimeSeconds,
+			&i.PersonID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiPagesByPrefix = `-- name: ListWikiPagesByPrefix :many
+SELECT tree, slug, title, revision, updated_at
+FROM wiki_pages
+WHERE tenant_id = $1
+  AND ($2::text = '' OR tree = $2)
+  AND slug LIKE $3
+ORDER BY tree, slug
+LIMIT $4
+`
+
+type ListWikiPagesByPrefixParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Tree      string      `db:"tree" json:"Tree"`
+	Pattern   string      `db:"pattern" json:"Pattern"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiPagesByPrefixRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiPagesByPrefix
+//
+//	SELECT tree, slug, title, revision, updated_at
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	  AND ($2::text = '' OR tree = $2)
+//	  AND slug LIKE $3
+//	ORDER BY tree, slug
+//	LIMIT $4
+func (q *Queries) ListWikiPagesByPrefix(ctx context.Context, arg *ListWikiPagesByPrefixParams) ([]*ListWikiPagesByPrefixRow, error) {
+	rows, err := q.db.Query(ctx, listWikiPagesByPrefix,
+		arg.TenantID,
+		arg.Tree,
+		arg.Pattern,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiPagesByPrefixRow
+	for rows.Next() {
+		var i ListWikiPagesByPrefixRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -511,7 +1176,7 @@ func (q *Queries) ListWikiPages(ctx context.Context, arg *ListWikiPagesParams) (
 }
 
 const listWikiPagesForChannel = `-- name: ListWikiPagesForChannel :many
-SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 WHERE tenant_id = $1 AND channel_id = $2
 ORDER BY tree, slug
 `
@@ -523,7 +1188,7 @@ type ListWikiPagesForChannelParams struct {
 
 // ListWikiPagesForChannel
 //
-//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 //	WHERE tenant_id = $1 AND channel_id = $2
 //	ORDER BY tree, slug
 func (q *Queries) ListWikiPagesForChannel(ctx context.Context, arg *ListWikiPagesForChannelParams) ([]*WikiPage, error) {
@@ -546,6 +1211,23 @@ func (q *Queries) ListWikiPagesForChannel(ctx context.Context, arg *ListWikiPage
 			&i.UpdatedBy,
 			&i.UpdatedAt,
 			&i.TenantID,
+			&i.Status,
+			&i.Hidden,
+			&i.WindowCount,
+			&i.ChannelCount,
+			&i.EpisodeCount,
+			&i.TopChannel,
+			&i.TopChannelCount,
+			&i.LastMomentAt,
+			&i.SampleTitles,
+			&i.Nights,
+			&i.StitchLinks,
+			&i.TimestampCount,
+			&i.WikiLinkCount,
+			&i.WeakCount,
+			&i.ConfidentCount,
+			&i.RuntimeSeconds,
+			&i.PersonID,
 		); err != nil {
 			return nil, err
 		}
@@ -558,7 +1240,7 @@ func (q *Queries) ListWikiPagesForChannel(ctx context.Context, arg *ListWikiPage
 }
 
 const listWikiPagesForCreator = `-- name: ListWikiPagesForCreator :many
-SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 WHERE tenant_id = $1 AND creator_id = $2
 ORDER BY tree, slug
 `
@@ -570,7 +1252,7 @@ type ListWikiPagesForCreatorParams struct {
 
 // ListWikiPagesForCreator
 //
-//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id FROM wiki_pages
+//	SELECT tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id FROM wiki_pages
 //	WHERE tenant_id = $1 AND creator_id = $2
 //	ORDER BY tree, slug
 func (q *Queries) ListWikiPagesForCreator(ctx context.Context, arg *ListWikiPagesForCreatorParams) ([]*WikiPage, error) {
@@ -593,6 +1275,184 @@ func (q *Queries) ListWikiPagesForCreator(ctx context.Context, arg *ListWikiPage
 			&i.UpdatedBy,
 			&i.UpdatedAt,
 			&i.TenantID,
+			&i.Status,
+			&i.Hidden,
+			&i.WindowCount,
+			&i.ChannelCount,
+			&i.EpisodeCount,
+			&i.TopChannel,
+			&i.TopChannelCount,
+			&i.LastMomentAt,
+			&i.SampleTitles,
+			&i.Nights,
+			&i.StitchLinks,
+			&i.TimestampCount,
+			&i.WikiLinkCount,
+			&i.WeakCount,
+			&i.ConfidentCount,
+			&i.RuntimeSeconds,
+			&i.PersonID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiPagesWithoutTopicLink = `-- name: ListWikiPagesWithoutTopicLink :many
+SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+FROM wiki_pages p
+WHERE p.tenant_id = $1
+  AND p.tree <> 'topic'
+  AND NOT EXISTS (
+    SELECT 1 FROM wiki_links l
+    WHERE l.tenant_id = p.tenant_id
+      AND l.from_tree = p.tree
+      AND l.from_slug = p.slug
+      AND l.to_tree = 'topic'
+  )
+ORDER BY p.tree, p.slug
+LIMIT $2
+`
+
+type ListWikiPagesWithoutTopicLinkParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiPagesWithoutTopicLinkRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiPagesWithoutTopicLink
+//
+//	SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+//	FROM wiki_pages p
+//	WHERE p.tenant_id = $1
+//	  AND p.tree <> 'topic'
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM wiki_links l
+//	    WHERE l.tenant_id = p.tenant_id
+//	      AND l.from_tree = p.tree
+//	      AND l.from_slug = p.slug
+//	      AND l.to_tree = 'topic'
+//	  )
+//	ORDER BY p.tree, p.slug
+//	LIMIT $2
+func (q *Queries) ListWikiPagesWithoutTopicLink(ctx context.Context, arg *ListWikiPagesWithoutTopicLinkParams) ([]*ListWikiPagesWithoutTopicLinkRow, error) {
+	rows, err := q.db.Query(ctx, listWikiPagesWithoutTopicLink, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiPagesWithoutTopicLinkRow
+	for rows.Next() {
+		var i ListWikiPagesWithoutTopicLinkRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiRevisionLog = `-- name: ListWikiRevisionLog :many
+SELECT r.tree,
+       r.slug,
+       p.title,
+       r.revision,
+       r.created_at,
+       r.summary,
+       r.actor_kind,
+       r.actor_id
+FROM wiki_revisions r
+JOIN wiki_pages p
+  ON p.tenant_id = r.tenant_id
+ AND p.tree = r.tree
+ AND p.slug = r.slug
+WHERE r.tenant_id = $1
+  AND (
+    $2::text = ''
+    OR strpos(lower(r.actor_id), lower($2::text)) > 0
+  )
+ORDER BY r.created_at DESC, r.tree, r.slug, r.revision DESC
+LIMIT $3
+`
+
+type ListWikiRevisionLogParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Actor     string      `db:"actor" json:"Actor"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiRevisionLogRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	Summary   string             `db:"summary" json:"Summary"`
+	ActorKind string             `db:"actor_kind" json:"ActorKind"`
+	ActorID   string             `db:"actor_id" json:"ActorID"`
+}
+
+// ListWikiRevisionLog
+//
+//	SELECT r.tree,
+//	       r.slug,
+//	       p.title,
+//	       r.revision,
+//	       r.created_at,
+//	       r.summary,
+//	       r.actor_kind,
+//	       r.actor_id
+//	FROM wiki_revisions r
+//	JOIN wiki_pages p
+//	  ON p.tenant_id = r.tenant_id
+//	 AND p.tree = r.tree
+//	 AND p.slug = r.slug
+//	WHERE r.tenant_id = $1
+//	  AND (
+//	    $2::text = ''
+//	    OR strpos(lower(r.actor_id), lower($2::text)) > 0
+//	  )
+//	ORDER BY r.created_at DESC, r.tree, r.slug, r.revision DESC
+//	LIMIT $3
+func (q *Queries) ListWikiRevisionLog(ctx context.Context, arg *ListWikiRevisionLogParams) ([]*ListWikiRevisionLogRow, error) {
+	rows, err := q.db.Query(ctx, listWikiRevisionLog, arg.TenantID, arg.Actor, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiRevisionLogRow
+	for rows.Next() {
+		var i ListWikiRevisionLogRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.Summary,
+			&i.ActorKind,
+			&i.ActorID,
 		); err != nil {
 			return nil, err
 		}
@@ -661,14 +1521,278 @@ func (q *Queries) ListWikiRevisions(ctx context.Context, arg *ListWikiRevisionsP
 	return items, nil
 }
 
+const listWikiShortPages = `-- name: ListWikiShortPages :many
+SELECT tree, slug, title, revision, updated_at, char_length(body)::int AS metric
+FROM wiki_pages
+WHERE tenant_id = $1
+  AND btrim(body) <> ''
+  AND char_length(body) < 400
+ORDER BY char_length(body), tree, slug
+LIMIT $2
+`
+
+type ListWikiShortPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiShortPagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Metric    int32              `db:"metric" json:"Metric"`
+}
+
+// ListWikiShortPages
+//
+//	SELECT tree, slug, title, revision, updated_at, char_length(body)::int AS metric
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	  AND btrim(body) <> ''
+//	  AND char_length(body) < 400
+//	ORDER BY char_length(body), tree, slug
+//	LIMIT $2
+func (q *Queries) ListWikiShortPages(ctx context.Context, arg *ListWikiShortPagesParams) ([]*ListWikiShortPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiShortPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiShortPagesRow
+	for rows.Next() {
+		var i ListWikiShortPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+			&i.Metric,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiStalePages = `-- name: ListWikiStalePages :many
+SELECT tree, slug, title, revision, updated_at
+FROM wiki_pages
+WHERE tenant_id = $1
+ORDER BY updated_at, tree, slug
+LIMIT $2
+`
+
+type ListWikiStalePagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiStalePagesRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiStalePages
+//
+//	SELECT tree, slug, title, revision, updated_at
+//	FROM wiki_pages
+//	WHERE tenant_id = $1
+//	ORDER BY updated_at, tree, slug
+//	LIMIT $2
+func (q *Queries) ListWikiStalePages(ctx context.Context, arg *ListWikiStalePagesParams) ([]*ListWikiStalePagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiStalePages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiStalePagesRow
+	for rows.Next() {
+		var i ListWikiStalePagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiWantedPages = `-- name: ListWikiWantedPages :many
+SELECT l.to_tree AS tree,
+       l.to_slug AS slug,
+       ''::text AS title,
+       0::int AS revision,
+       COUNT(*)::int AS metric
+FROM wiki_links l
+WHERE l.tenant_id = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM wiki_pages p
+    WHERE p.tenant_id = l.tenant_id
+      AND p.tree = l.to_tree
+      AND p.slug = l.to_slug
+  )
+GROUP BY l.to_tree, l.to_slug
+ORDER BY metric DESC, l.to_tree, l.to_slug
+LIMIT $2
+`
+
+type ListWikiWantedPagesParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiWantedPagesRow struct {
+	Tree     string `db:"tree" json:"Tree"`
+	Slug     string `db:"slug" json:"Slug"`
+	Title    string `db:"title" json:"Title"`
+	Revision int32  `db:"revision" json:"Revision"`
+	Metric   int32  `db:"metric" json:"Metric"`
+}
+
+// ListWikiWantedPages
+//
+//	SELECT l.to_tree AS tree,
+//	       l.to_slug AS slug,
+//	       ''::text AS title,
+//	       0::int AS revision,
+//	       COUNT(*)::int AS metric
+//	FROM wiki_links l
+//	WHERE l.tenant_id = $1
+//	  AND NOT EXISTS (
+//	    SELECT 1 FROM wiki_pages p
+//	    WHERE p.tenant_id = l.tenant_id
+//	      AND p.tree = l.to_tree
+//	      AND p.slug = l.to_slug
+//	  )
+//	GROUP BY l.to_tree, l.to_slug
+//	ORDER BY metric DESC, l.to_tree, l.to_slug
+//	LIMIT $2
+func (q *Queries) ListWikiWantedPages(ctx context.Context, arg *ListWikiWantedPagesParams) ([]*ListWikiWantedPagesRow, error) {
+	rows, err := q.db.Query(ctx, listWikiWantedPages, arg.TenantID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiWantedPagesRow
+	for rows.Next() {
+		var i ListWikiWantedPagesRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.Metric,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWikiWhatLinksHere = `-- name: ListWikiWhatLinksHere :many
+SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+FROM wiki_links l
+JOIN wiki_pages p
+  ON p.tenant_id = l.tenant_id
+ AND p.tree = l.from_tree
+ AND p.slug = l.from_slug
+WHERE l.tenant_id = $1
+  AND l.to_tree = $2
+  AND l.to_slug = $3
+ORDER BY p.tree, p.slug
+LIMIT $4
+`
+
+type ListWikiWhatLinksHereParams struct {
+	TenantID  pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Tree      string      `db:"tree" json:"Tree"`
+	Slug      string      `db:"slug" json:"Slug"`
+	PageLimit int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListWikiWhatLinksHereRow struct {
+	Tree      string             `db:"tree" json:"Tree"`
+	Slug      string             `db:"slug" json:"Slug"`
+	Title     string             `db:"title" json:"Title"`
+	Revision  int32              `db:"revision" json:"Revision"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// ListWikiWhatLinksHere
+//
+//	SELECT p.tree, p.slug, p.title, p.revision, p.updated_at
+//	FROM wiki_links l
+//	JOIN wiki_pages p
+//	  ON p.tenant_id = l.tenant_id
+//	 AND p.tree = l.from_tree
+//	 AND p.slug = l.from_slug
+//	WHERE l.tenant_id = $1
+//	  AND l.to_tree = $2
+//	  AND l.to_slug = $3
+//	ORDER BY p.tree, p.slug
+//	LIMIT $4
+func (q *Queries) ListWikiWhatLinksHere(ctx context.Context, arg *ListWikiWhatLinksHereParams) ([]*ListWikiWhatLinksHereRow, error) {
+	rows, err := q.db.Query(ctx, listWikiWhatLinksHere,
+		arg.TenantID,
+		arg.Tree,
+		arg.Slug,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWikiWhatLinksHereRow
+	for rows.Next() {
+		var i ListWikiWhatLinksHereRow
+		if err := rows.Scan(
+			&i.Tree,
+			&i.Slug,
+			&i.Title,
+			&i.Revision,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchWikiPages = `-- name: SearchWikiPages :many
-SELECT p.tree, p.slug, p.title, p.body, p.revision, p.creator_id, p.channel_id, p.updated_by, p.updated_at, p.tenant_id,
+SELECT p.tree, p.slug, p.title, p.body, p.revision, p.creator_id, p.channel_id, p.updated_by, p.updated_at, p.tenant_id, p.status, p.hidden, p.window_count, p.channel_count, p.episode_count, p.top_channel, p.top_channel_count, p.last_moment_at, p.sample_titles, p.nights, p.stitch_links, p.timestamp_count, p.wiki_link_count, p.weak_count, p.confident_count, p.runtime_seconds, p.person_id,
        ts_rank(s.search, websearch_to_tsquery('simple', $1))::float8 AS rank
 FROM wiki_pages p
 JOIN wiki_search s ON s.tenant_id = p.tenant_id AND s.tree = p.tree AND s.slug = p.slug
 WHERE s.search @@ websearch_to_tsquery('simple', $1)
   AND p.tenant_id = $2
   AND ($3::text = '' OR p.tree = $3)
+  AND p.status <> 'archived'
 ORDER BY rank DESC, p.updated_at DESC
 LIMIT $4
 `
@@ -681,28 +1805,46 @@ type SearchWikiPagesParams struct {
 }
 
 type SearchWikiPagesRow struct {
-	Tree      string             `db:"tree" json:"Tree"`
-	Slug      string             `db:"slug" json:"Slug"`
-	Title     string             `db:"title" json:"Title"`
-	Body      string             `db:"body" json:"Body"`
-	Revision  int32              `db:"revision" json:"Revision"`
-	CreatorID pgtype.UUID        `db:"creator_id" json:"CreatorID"`
-	ChannelID pgtype.UUID        `db:"channel_id" json:"ChannelID"`
-	UpdatedBy string             `db:"updated_by" json:"UpdatedBy"`
-	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	TenantID  pgtype.UUID        `db:"tenant_id" json:"TenantID"`
-	Rank      float64            `db:"rank" json:"Rank"`
+	Tree            string             `db:"tree" json:"Tree"`
+	Slug            string             `db:"slug" json:"Slug"`
+	Title           string             `db:"title" json:"Title"`
+	Body            string             `db:"body" json:"Body"`
+	Revision        int32              `db:"revision" json:"Revision"`
+	CreatorID       pgtype.UUID        `db:"creator_id" json:"CreatorID"`
+	ChannelID       pgtype.UUID        `db:"channel_id" json:"ChannelID"`
+	UpdatedBy       string             `db:"updated_by" json:"UpdatedBy"`
+	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	TenantID        pgtype.UUID        `db:"tenant_id" json:"TenantID"`
+	Status          string             `db:"status" json:"Status"`
+	Hidden          bool               `db:"hidden" json:"Hidden"`
+	WindowCount     int32              `db:"window_count" json:"WindowCount"`
+	ChannelCount    int32              `db:"channel_count" json:"ChannelCount"`
+	EpisodeCount    int32              `db:"episode_count" json:"EpisodeCount"`
+	TopChannel      string             `db:"top_channel" json:"TopChannel"`
+	TopChannelCount int32              `db:"top_channel_count" json:"TopChannelCount"`
+	LastMomentAt    pgtype.Timestamptz `db:"last_moment_at" json:"LastMomentAt"`
+	SampleTitles    string             `db:"sample_titles" json:"SampleTitles"`
+	Nights          int32              `db:"nights" json:"Nights"`
+	StitchLinks     int32              `db:"stitch_links" json:"StitchLinks"`
+	TimestampCount  int32              `db:"timestamp_count" json:"TimestampCount"`
+	WikiLinkCount   int32              `db:"wiki_link_count" json:"WikiLinkCount"`
+	WeakCount       int32              `db:"weak_count" json:"WeakCount"`
+	ConfidentCount  int32              `db:"confident_count" json:"ConfidentCount"`
+	RuntimeSeconds  int32              `db:"runtime_seconds" json:"RuntimeSeconds"`
+	PersonID        pgtype.UUID        `db:"person_id" json:"PersonID"`
+	Rank            float64            `db:"rank" json:"Rank"`
 }
 
 // SearchWikiPages
 //
-//	SELECT p.tree, p.slug, p.title, p.body, p.revision, p.creator_id, p.channel_id, p.updated_by, p.updated_at, p.tenant_id,
+//	SELECT p.tree, p.slug, p.title, p.body, p.revision, p.creator_id, p.channel_id, p.updated_by, p.updated_at, p.tenant_id, p.status, p.hidden, p.window_count, p.channel_count, p.episode_count, p.top_channel, p.top_channel_count, p.last_moment_at, p.sample_titles, p.nights, p.stitch_links, p.timestamp_count, p.wiki_link_count, p.weak_count, p.confident_count, p.runtime_seconds, p.person_id,
 //	       ts_rank(s.search, websearch_to_tsquery('simple', $1))::float8 AS rank
 //	FROM wiki_pages p
 //	JOIN wiki_search s ON s.tenant_id = p.tenant_id AND s.tree = p.tree AND s.slug = p.slug
 //	WHERE s.search @@ websearch_to_tsquery('simple', $1)
 //	  AND p.tenant_id = $2
 //	  AND ($3::text = '' OR p.tree = $3)
+//	  AND p.status <> 'archived'
 //	ORDER BY rank DESC, p.updated_at DESC
 //	LIMIT $4
 func (q *Queries) SearchWikiPages(ctx context.Context, arg *SearchWikiPagesParams) ([]*SearchWikiPagesRow, error) {
@@ -730,6 +1872,23 @@ func (q *Queries) SearchWikiPages(ctx context.Context, arg *SearchWikiPagesParam
 			&i.UpdatedBy,
 			&i.UpdatedAt,
 			&i.TenantID,
+			&i.Status,
+			&i.Hidden,
+			&i.WindowCount,
+			&i.ChannelCount,
+			&i.EpisodeCount,
+			&i.TopChannel,
+			&i.TopChannelCount,
+			&i.LastMomentAt,
+			&i.SampleTitles,
+			&i.Nights,
+			&i.StitchLinks,
+			&i.TimestampCount,
+			&i.WikiLinkCount,
+			&i.WeakCount,
+			&i.ConfidentCount,
+			&i.RuntimeSeconds,
+			&i.PersonID,
 			&i.Rank,
 		); err != nil {
 			return nil, err
@@ -755,7 +1914,7 @@ WHERE tree = $6
   AND tenant_id = $7
   AND slug = $8
   AND revision = $9
-RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id
+RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id
 `
 
 type UpdateWikiPageParams struct {
@@ -784,7 +1943,7 @@ type UpdateWikiPageParams struct {
 //	  AND tenant_id = $7
 //	  AND slug = $8
 //	  AND revision = $9
-//	RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id
+//	RETURNING tree, slug, title, body, revision, creator_id, channel_id, updated_by, updated_at, tenant_id, status, hidden, window_count, channel_count, episode_count, top_channel, top_channel_count, last_moment_at, sample_titles, nights, stitch_links, timestamp_count, wiki_link_count, weak_count, confident_count, runtime_seconds, person_id
 func (q *Queries) UpdateWikiPage(ctx context.Context, arg *UpdateWikiPageParams) (*WikiPage, error) {
 	row := q.db.QueryRow(ctx, updateWikiPage,
 		arg.Title,
@@ -809,6 +1968,137 @@ func (q *Queries) UpdateWikiPage(ctx context.Context, arg *UpdateWikiPageParams)
 		&i.UpdatedBy,
 		&i.UpdatedAt,
 		&i.TenantID,
+		&i.Status,
+		&i.Hidden,
+		&i.WindowCount,
+		&i.ChannelCount,
+		&i.EpisodeCount,
+		&i.TopChannel,
+		&i.TopChannelCount,
+		&i.LastMomentAt,
+		&i.SampleTitles,
+		&i.Nights,
+		&i.StitchLinks,
+		&i.TimestampCount,
+		&i.WikiLinkCount,
+		&i.WeakCount,
+		&i.ConfidentCount,
+		&i.RuntimeSeconds,
+		&i.PersonID,
+	)
+	return &i, err
+}
+
+const wikiSpecialStats = `-- name: WikiSpecialStats :one
+SELECT
+    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.status <> 'archived' AND NOT p.hidden) AS pages,
+    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'creator' AND p.status <> 'archived' AND NOT p.hidden) AS creator_pages,
+    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'channel' AND p.status <> 'archived' AND NOT p.hidden) AS channel_pages,
+    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'clipping' AND p.status <> 'archived' AND NOT p.hidden) AS clipping_pages,
+    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'topic' AND p.status <> 'archived' AND NOT p.hidden) AS topic_pages,
+    (SELECT count(*)::bigint FROM wiki_revisions r WHERE r.tenant_id = $1) AS revisions,
+    (SELECT count(*)::bigint FROM wiki_links l WHERE l.tenant_id = $1) AS links,
+    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND btrim(p.body) = '') AS empty_pages,
+    (SELECT count(*)::bigint FROM wiki_pages p
+        WHERE p.tenant_id = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM wiki_links l
+            WHERE l.tenant_id = p.tenant_id
+              AND l.from_tree = p.tree
+              AND l.from_slug = p.slug
+          )) AS dead_end_pages,
+    (SELECT count(*)::bigint FROM wiki_pages p
+        WHERE p.tenant_id = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM wiki_links l
+            WHERE l.tenant_id = p.tenant_id
+              AND l.to_tree = p.tree
+              AND l.to_slug = p.slug
+              AND (l.from_tree <> p.tree OR l.from_slug <> p.slug)
+          )) AS orphaned_pages,
+    (SELECT count(*)::bigint FROM (
+        SELECT l.to_tree, l.to_slug
+        FROM wiki_links l
+        WHERE l.tenant_id = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM wiki_pages p
+            WHERE p.tenant_id = l.tenant_id
+              AND p.tree = l.to_tree
+              AND p.slug = l.to_slug
+          )
+        GROUP BY l.to_tree, l.to_slug
+    ) AS wanted) AS wanted_pages
+`
+
+type WikiSpecialStatsRow struct {
+	Pages         int64 `db:"pages" json:"Pages"`
+	CreatorPages  int64 `db:"creator_pages" json:"CreatorPages"`
+	ChannelPages  int64 `db:"channel_pages" json:"ChannelPages"`
+	ClippingPages int64 `db:"clipping_pages" json:"ClippingPages"`
+	TopicPages    int64 `db:"topic_pages" json:"TopicPages"`
+	Revisions     int64 `db:"revisions" json:"Revisions"`
+	Links         int64 `db:"links" json:"Links"`
+	EmptyPages    int64 `db:"empty_pages" json:"EmptyPages"`
+	DeadEndPages  int64 `db:"dead_end_pages" json:"DeadEndPages"`
+	OrphanedPages int64 `db:"orphaned_pages" json:"OrphanedPages"`
+	WantedPages   int64 `db:"wanted_pages" json:"WantedPages"`
+}
+
+// WikiSpecialStats
+//
+//	SELECT
+//	    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.status <> 'archived' AND NOT p.hidden) AS pages,
+//	    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'creator' AND p.status <> 'archived' AND NOT p.hidden) AS creator_pages,
+//	    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'channel' AND p.status <> 'archived' AND NOT p.hidden) AS channel_pages,
+//	    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'clipping' AND p.status <> 'archived' AND NOT p.hidden) AS clipping_pages,
+//	    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND p.tree = 'topic' AND p.status <> 'archived' AND NOT p.hidden) AS topic_pages,
+//	    (SELECT count(*)::bigint FROM wiki_revisions r WHERE r.tenant_id = $1) AS revisions,
+//	    (SELECT count(*)::bigint FROM wiki_links l WHERE l.tenant_id = $1) AS links,
+//	    (SELECT count(*)::bigint FROM wiki_pages p WHERE p.tenant_id = $1 AND btrim(p.body) = '') AS empty_pages,
+//	    (SELECT count(*)::bigint FROM wiki_pages p
+//	        WHERE p.tenant_id = $1
+//	          AND NOT EXISTS (
+//	            SELECT 1 FROM wiki_links l
+//	            WHERE l.tenant_id = p.tenant_id
+//	              AND l.from_tree = p.tree
+//	              AND l.from_slug = p.slug
+//	          )) AS dead_end_pages,
+//	    (SELECT count(*)::bigint FROM wiki_pages p
+//	        WHERE p.tenant_id = $1
+//	          AND NOT EXISTS (
+//	            SELECT 1 FROM wiki_links l
+//	            WHERE l.tenant_id = p.tenant_id
+//	              AND l.to_tree = p.tree
+//	              AND l.to_slug = p.slug
+//	              AND (l.from_tree <> p.tree OR l.from_slug <> p.slug)
+//	          )) AS orphaned_pages,
+//	    (SELECT count(*)::bigint FROM (
+//	        SELECT l.to_tree, l.to_slug
+//	        FROM wiki_links l
+//	        WHERE l.tenant_id = $1
+//	          AND NOT EXISTS (
+//	            SELECT 1 FROM wiki_pages p
+//	            WHERE p.tenant_id = l.tenant_id
+//	              AND p.tree = l.to_tree
+//	              AND p.slug = l.to_slug
+//	          )
+//	        GROUP BY l.to_tree, l.to_slug
+//	    ) AS wanted) AS wanted_pages
+func (q *Queries) WikiSpecialStats(ctx context.Context, scopeTenant pgtype.UUID) (*WikiSpecialStatsRow, error) {
+	row := q.db.QueryRow(ctx, wikiSpecialStats, scopeTenant)
+	var i WikiSpecialStatsRow
+	err := row.Scan(
+		&i.Pages,
+		&i.CreatorPages,
+		&i.ChannelPages,
+		&i.ClippingPages,
+		&i.TopicPages,
+		&i.Revisions,
+		&i.Links,
+		&i.EmptyPages,
+		&i.DeadEndPages,
+		&i.OrphanedPages,
+		&i.WantedPages,
 	)
 	return &i, err
 }

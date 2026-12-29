@@ -49,7 +49,10 @@ expect 1 'private author' bash "$guard" --commit "$bad_author"
 bad_committer="$(GIT_COMMITTER_EMAIL=private@example.com commit)"
 expect 1 'private committer' bash "$guard" --commit "$bad_committer"
 
-for p in AGENTS.md CLAUDE.md .grok/skills/test.md .claude/settings.json .codex/skills/test.md .agents/skills/test.md; do
+for p in AGENTS.md CLAUDE.md .grok/skills/test.md .claude/settings.json .codex/skills/test.md .agents/skills/test.md scratch/stitch-demo/main.go scratch/stitch-demo/sample.mp4 cmd/web/templates/.tmp/ui-review/caption-preview-mobile.html \
+  docker-compose.override.yml 'Start Rewind.command' scripts/release.sh docs/engineering/censor-timing-handoff.md cmd/repair-publish/main.go \
+  scripts/repair-kick-video.py scripts/assemble-kick-repair.py scripts/finalize-kick-repair-manifest.py \
+  scripts/test-assemble-kick-repair.py scripts/test_finalize_kick_repair_manifest.py; do
   mkdir -p "$(dirname "$p")"
   printf 'private\n' > "$p"
   git add -- "$p"
@@ -58,10 +61,67 @@ for p in AGENTS.md CLAUDE.md .grok/skills/test.md .claude/settings.json .codex/s
   [[ -f "$p" ]] || { echo "FAIL: strip removed working file $p"; exit 1; }
   [[ "$(git write-tree)" == "$(git rev-parse "$baseline^{tree}")" ]] || exit 1
 done
+
+mkdir -p .agents/skills/rewind_clip
+printf 'private\n' > .agents/skills/rewind_clip/SKILL.md
+git add -- .agents/skills/rewind_clip/SKILL.md
+expect 1 'reject skill name with underscore' bash "$guard" --commit "$(commit)"
+expect 0 'strip skill name with underscore' bash "$guard" --strip-index
+[[ -f .agents/skills/rewind_clip/SKILL.md ]] || { echo "FAIL: strip removed working skill file"; exit 1; }
+[[ "$(git write-tree)" == "$(git rev-parse "$baseline^{tree}")" ]] || exit 1
+
+mkdir -p .agents/skills/rewind-clip
+printf 'public skill\n' > .agents/skills/rewind-clip/SKILL.md
+git add -- .agents/skills/rewind-clip/SKILL.md
+expect 0 'public agent skill' bash "$guard" --commit "$(commit)"
+expect 0 'strip keeps public agent skill' bash "$guard" --strip-index
+git ls-files --error-unmatch -- .agents/skills/rewind-clip/SKILL.md >/dev/null
+skill_tree="$(git write-tree)"
+printf 'private\n' > .agents/skills/rewind-clip/notes.md
+git add -- .agents/skills/rewind-clip/notes.md
+expect 1 'reject sibling under public skill' bash "$guard" --commit "$(commit)"
+expect 0 'strip sibling under public skill' bash "$guard" --strip-index
+git ls-files --error-unmatch -- .agents/skills/rewind-clip/SKILL.md >/dev/null
+if git ls-files --error-unmatch -- .agents/skills/rewind-clip/notes.md >/dev/null 2>&1; then
+  echo "FAIL: strip left .agents/skills/rewind-clip/notes.md" >&2
+  exit 1
+fi
+[[ "$(git write-tree)" == "$skill_tree" ]] || { echo "FAIL: strip changed the public skill tree"; exit 1; }
+[[ -f .agents/skills/rewind-clip/notes.md ]] || { echo "FAIL: strip removed working notes.md"; exit 1; }
+
+mkdir -p .agents/skills/rewind-clip/references
+printf 'public tool reference\n' > .agents/skills/rewind-clip/references/mcp-tools.md
+git add -- .agents/skills/rewind-clip/references/mcp-tools.md
+expect 0 'reviewed public tool reference' bash "$guard" --commit "$(commit)"
+expect 0 'strip keeps reviewed public tool reference' bash "$guard" --strip-index
+git ls-files --error-unmatch -- .agents/skills/rewind-clip/references/mcp-tools.md >/dev/null
+references=(
+  .agents/skills/rewind-clip/references/audio-review.md
+  .agents/skills/rewind-clip/references/titles-and-covers.md
+  .agents/skills/rewind-longform/references/episode-coverage.md
+)
+mkdir -p .agents/skills/rewind-longform/references
+for ref in "${references[@]}"; do printf 'public reference\n' > "$ref"; done
+git add -- "${references[@]}"
+expect 0 'allow reviewed editing references' bash "$guard" --commit "$(commit)"
+expect 0 'strip keeps editing references' bash "$guard" --strip-index
+git ls-files --error-unmatch -- "${references[@]}" >/dev/null
+reference_tree="$(git write-tree)"
+printf 'private\n' > .agents/skills/rewind-clip/references/notes.md
+git add -- .agents/skills/rewind-clip/references/notes.md
+expect 1 'reject unreviewed reference sibling' bash "$guard" --commit "$(commit)"
+expect 0 'strip unreviewed reference sibling' bash "$guard" --strip-index
+[[ "$(git write-tree)" == "$reference_tree" ]] || { echo "FAIL: strip changed the public reference tree"; exit 1; }
+[[ -f .agents/skills/rewind-clip/references/notes.md ]] || { echo "FAIL: strip removed working reference notes"; exit 1; }
+git rm -r --cached -q -- .agents
+[[ "$(git write-tree)" == "$(git rev-parse "$baseline^{tree}")" ]] || { echo "FAIL: public skill test left index dirty"; exit 1; }
+
 mkdir -p vendor/example
 printf 'public vendor documentation\n' > vendor/example/AGENTS.md
 printf 'public example\n' > AGENTS.md.example
-git add vendor AGENTS.md.example
+mkdir -p scratch/stitch-demo-example
+printf 'public synthetic demo\n' > scratch/stitch-demo-example/main.go
+git add vendor AGENTS.md.example scratch/stitch-demo-example
 expect 0 'nested docs and similarly named public files' bash "$guard" --commit "$(commit)"
 git read-tree "$baseline"
 

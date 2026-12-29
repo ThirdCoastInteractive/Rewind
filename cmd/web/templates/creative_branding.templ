@@ -1,0 +1,174 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+import "strconv"
+
+templ brandField(group, name, label, value string) {
+	@components.FieldInput(components.FieldOptions{ID: "brand-" + group + "-" + name, Label: label, Value: value, Required: name == "name"}, name, "text", "", nil)
+}
+
+templ brandChoice(group, name, label string) {
+	@components.FieldSelect(components.FieldOptions{ID: "brand-" + group + "-" + name, Label: label}, name, nil)
+}
+
+templ brandNumber(group, name, label, value, low, high string) {
+	@components.FieldInput(components.FieldOptions{ID: "brand-" + group + "-" + name, Label: label, Value: value}, name, "number", "", templ.Attributes{"min": low, "max": high, "step": "any"})
+}
+
+templ creativeBranding() {
+	<template id="creative-branding">
+		<div class="cr-stack" data-signals__ifmissing="{creativeBrand:'card'}">
+			@components.Toolbar("Branding tools", nil) {
+				for _, tool := range []struct{key, title string}{{"card","End cards"},{"package","Show packages"},{"bank","Soundboard"},{"extract","Extract a sound"}} {
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-on:click": "$creativeBrand='" + tool.key + "'", "data-attr:aria-pressed": "String($creativeBrand==='" + tool.key + "')"}) {
+						{ tool.title }
+					}
+				}
+			}
+			<form class="cr-grid" data-card data-show="$creativeBrand==='card'">
+				@components.Panel("End card", "Add a title, artwork and a cue to the closing shot.", nil) {
+					<div class="cr-stack">
+						@brandChoice("card", "edit", "Edit card")
+						@brandField("card", "name", "Name", "")
+						@brandField("card", "title", "Title", "Watch next")
+						<div class="cr-row">
+							@brandField("card", "brand", "Brand or channel", "")
+							@brandField("card", "source_show", "Source show", "")
+							@brandField("card", "cue_code", "Cue code", "")
+						</div>
+						<div class="cr-row">
+							@brandChoice("card", "render_id", "Finished video")
+							@brandNumber("card", "seconds", "Duration (seconds)", "20", "0.1", "120")
+							<label><input name="audio_included" type="checkbox"/> Sound included in video</label>
+						</div>
+						<div class="cr-row">
+							@brandChoice("card", "brand_id", "Inherit package")
+							@brandChoice("card", "image_id", "Background")
+							@brandChoice("card", "music_id", "Music")
+						</div>
+						<div class="cr-row">
+							@components.FieldInput(components.FieldOptions{ID: "brand-card-color", Label: "Color", Value: "#ffffff"}, "color", "color", "", nil)
+							@components.FieldSelect(components.FieldOptions{ID: "brand-motion", Label: "Title motion"}, "motion", nil) {
+								<option value="glitch">Glitch</option>
+								<option value="fade">Fade in</option>
+								<option value="none">Still</option>
+							}
+							@components.ButtonWithOptions(components.ButtonOptions{Size: "sm", Variant: "secondary", Icon: "play"}, templ.Attributes{"data-motion-preview": ""}) {
+								Preview
+							}
+						</div>
+						@components.FormButton("primary", "md", "check", false) {
+							Check placement and save
+						}
+					</div>
+				}
+				<div class="cr-stack">
+					<div class="cr-screen" aria-label="End card preview"></div>
+					@components.Disclosure("Adjust placement", false, nil) {
+						for _, k := range []string{"heading","video","subscribe"} {
+							<div class="cr-row cr-placement">
+								<strong>{ k }</strong>
+								for j, axis := range []string{"Left","Top","Width","Height"} {
+									@brandNumber("card", k+strconv.Itoa(j), axis, "", "0", "1")
+								}
+							</div>
+						}
+					}
+				</div>
+			</form>
+			@components.Panel("Show package", "Save a reusable look and choose the assets for this show.", templ.Attributes{"data-show": "$creativeBrand==='package'", "style": "display:none"}) {
+				<form data-package class="cr-stack">
+					<div class="cr-row">
+						@brandChoice("pack", "edit", "Edit package")
+						@brandField("pack", "name", "Name", "")
+						@brandField("pack", "show", "Show", "")
+						@brandField("pack", "channel", "Channel", "")
+						@brandField("pack", "font", "Font", "")
+						@components.FieldInput(components.FieldOptions{ID: "brand-color", Label: "Color", Value: "#ffffff"}, "color", "color", "", nil)
+					</div>
+					@components.FieldTextarea(components.FieldOptions{ID: "brand-rules", Label: "Editorial preferences"}, "rules", 3, "", nil)
+					@components.FieldSelect(components.FieldOptions{ID: "brand-links", Label: "Graphics, bumpers and end cards"}, "links", templ.Attributes{"multiple": ""})
+					@components.FormButton("primary", "sm", "check", false) {
+						Save package
+					}
+				</form>
+			}
+			<div class="cr-stack" data-show="$creativeBrand==='bank'" style="display:none">
+				<form class="cr-row" data-filters>
+					@brandField("filter", "search", "Search", "")
+					@brandField("filter", "show", "Show", "")
+					@brandField("filter", "mood", "Mood", "")
+					@brandField("filter", "family", "Family", "")
+					@components.FieldSelect(components.FieldOptions{ID: "brand-length", Label: "Length"}, "length", nil) {
+						<option value="">Any</option>
+						for _, length := range []string{"1","4","10","18","35","60"} {
+							<option value={ length }>{ length+"s" }</option>
+						}
+					}
+					@components.FieldSelect(components.FieldOptions{ID: "brand-vocals", Label: "Vocals"}, "vocals", nil) {
+						<option value="">Any</option>
+						<option>Yes</option>
+						<option>No</option>
+					}
+					@brandNumber("filter", "energy", "Min energy", "0", "0", "10")
+					@components.FormButton("primary", "md", "shuffle", false) {
+						Rotate approved
+					}
+				</form>
+				<div data-pick class="cr-row"></div>
+				<div class="cr-grid" data-bank></div>
+				@components.Panel("Rotate into a shot", "Uses the filters above and the shot length. Attaching a cue returns the shot to draft.", nil) {
+					<form data-rotate class="cr-row">
+						@brandChoice("rotate", "shot_id", "Shot")
+						@brandChoice("rotate", "end_card_id", "End card")
+						@brandChoice("rotate", "brand_id", "Package")
+						@components.FormButton("secondary", "md", "play", false) {
+							Preview rotation
+						}
+					</form>
+				}
+			</div>
+			<form class="cr-stack" data-extract data-show="$creativeBrand==='extract'" style="display:none">
+				<div class="cr-row">
+					@brandChoice("cut", "source", "Source")
+					@brandNumber("cut", "start", "Scan from (s)", "0", "0", "864000")
+					@brandNumber("cut", "scan", "Scan duration (s)", "60", "1", "600")
+					@brandNumber("cut", "length", "Cut length (s)", "10", "0.1", "120")
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary"}, templ.Attributes{"data-analyze": ""}) {
+						Suggest cuts
+					}
+				</div>
+				<div data-cuts class="cr-grid"></div>
+				<div class="cr-row">
+					@brandField("cut", "name", "Name", "")
+					@components.FieldSelect(components.FieldOptions{ID: "brand-kind", Label: "Type"}, "kind", nil) {
+						<option>bumper</option>
+						<option>sample</option>
+					}
+					@brandField("cut", "role", "Role", "transition")
+					@brandField("cut", "show", "Show", "")
+					@brandField("cut", "family", "Family", "")
+					@brandField("cut", "mood", "Mood", "")
+					@brandField("cut", "speaker", "Speaker", "")
+					@components.FieldSelect(components.FieldOptions{ID: "brand-cut-vocals", Label: "Vocals"}, "vocals", nil) {
+						<option>No</option>
+						<option>Yes</option>
+					}
+					@brandNumber("cut", "energy", "Energy", "5", "0", "10")
+					@brandNumber("cut", "weight", "Weight", "1", "1", "100")
+					@brandNumber("cut", "cooldown", "Cooldown", "1", "0", "10000")
+					@brandNumber("cut", "fit", "Fit to (s)", "", "0.1", "120")
+				</div>
+				@components.Toolbar("Cut actions", nil) {
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Icon: "play"}, templ.Attributes{"data-listen": ""}) {
+						Preview
+					}
+					@components.FormButton("primary", "md", "check", false) {
+						Save cut
+					}
+					<div data-audition></div>
+				}
+			</form>
+		</div>
+	</template>
+}

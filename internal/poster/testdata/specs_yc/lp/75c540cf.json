@@ -1,0 +1,176 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/75c540cf/thumb_916.jpg",
+ "video": "6584aa60-1575-5a4a-964b-f42da7b5f7f3",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#FF2A2A",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#FF2A2A"
+ },
+ "layers": [
+  {
+   "type": "frame",
+   "t": 648.2,
+   "crop": [
+    766.5,
+    0.0,
+    1576.5,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    1440
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 648.2,
+   "crop": [
+    0.0,
+    760.0,
+    720.0,
+    1080.0
+   ],
+   "box": [
+    0,
+    1440,
+    1080,
+    480
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.0,
+   "contrast": 1.0
+  },
+  {
+   "type": "frame",
+   "t": 5798.5,
+   "crop": [
+    0.0,
+    153.8,
+    1920.0,
+    926.2
+   ],
+   "box": [
+    40,
+    1080,
+    870,
+    350
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#FF2A2A",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "NOT 100 LBS",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    485,
+    170
+   ],
+   "size": 166,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "OVERWEIGHT?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    485,
+    352
+   ],
+   "size": 133,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF2A2A"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#FF2A2A"
+  }
+ ]
+}

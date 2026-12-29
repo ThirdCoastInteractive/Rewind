@@ -18,6 +18,7 @@ import (
 	"thirdcoast.systems/rewind/internal/textcls"
 	"thirdcoast.systems/rewind/internal/videoid"
 	"thirdcoast.systems/rewind/pkg/plugin"
+	"thirdcoast.systems/rewind/pkg/utils/commentfmt"
 	"thirdcoast.systems/rewind/pkg/ytdlp"
 )
 
@@ -92,11 +93,11 @@ func registerOSINTTools(srv *mcpsdk.Server, dbc *db.DatabaseConnection) {
 	}, assertCommenterLinkMCP(dbc))
 	mcpsdk.AddTool(srv, &mcpsdk.Tool{
 		Name:        "enqueue_comment_classify",
-		Description: "Enqueue ML job kind=comment_classify for a video. Requires mcp:write.",
+		Description: "Enqueue ML job kind=comment_classify for a video. A missing video is an error. Requires mcp:write. dry_run checks the same preconditions and does not write.",
 	}, enqueueCommentClassifyMCP(dbc))
 	mcpsdk.AddTool(srv, &mcpsdk.Tool{
 		Name:        "enqueue_speech_tone",
-		Description: "Enqueue ML job kind=speech_tone for a video. Requires mcp:write.",
+		Description: "Enqueue ML job kind=speech_tone for a video. A missing video is an error. Requires mcp:write. dry_run checks the same preconditions and does not write.",
 	}, enqueueSpeechToneMCP(dbc))
 	mcpsdk.AddTool(srv, &mcpsdk.Tool{
 		Name:        "index_x_replies",
@@ -143,6 +144,11 @@ type campaignIDArgs struct {
 
 type videoIDArgs struct {
 	VideoID string `json:"video_id" jsonschema:"Video UUID"`
+}
+
+type enqueueOSINTArgs struct {
+	VideoID string `json:"video_id" jsonschema:"Video UUID"`
+	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"Check the same preconditions and do not write"`
 }
 
 type watchCommenterArgs struct {
@@ -243,7 +249,7 @@ LIMIT $%d`, argn)
 				"source":        source,
 				"author_id":     authorID,
 				"author_url":    authorURL,
-				"display_name":  display,
+				"display_name":  commentfmt.NormalizeEmotes(display),
 				"comment_count": commentCount,
 				"first_seen":    firstSeen,
 				"last_seen":     lastSeen,
@@ -279,13 +285,52 @@ func getCommenterMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.C
 			styleFeatures                        []byte
 			simhash                              *int64
 		)
-		err = dbc.QueryRow(ctx, `
-SELECT source, author_id, author_url, display_name, comment_count, first_seen, last_seen, created_at,
-       channel_id, style_features, style_n, simhash
-FROM commenters WHERE id = $1`, id).Scan(
-			&source, &authorID, &authorURL, &display, &commentCount, &firstSeen, &lastSeen, &createdAt,
-			&channelID, &styleFeatures, &styleN, &simhash,
-		)
+		err = func() error {
+			v, err := sqlcQueries(dbc).OsintGetCommenterMCPArgs(ctx, id)
+			if err != nil {
+				return err
+			}
+			if v == nil {
+				return err
+			}
+			if err = sqlcAssign(&source, v.Source); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&authorID, v.AuthorID); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&authorURL, v.AuthorURL); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&display, v.DisplayName); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&commentCount, v.CommentCount); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&firstSeen, v.FirstSeen); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&lastSeen, v.LastSeen); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&createdAt, v.CreatedAt); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&channelID, v.ChannelID); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&styleFeatures, v.StyleFeatures); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&styleN, v.StyleN); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&simhash, v.Simhash); err != nil {
+				return err
+			}
+			return nil
+		}()
 		if err != nil {
 			if err == pgx.ErrNoRows {
 				return nil, nil, fmt.Errorf("commenter not found")
@@ -297,7 +342,7 @@ FROM commenters WHERE id = $1`, id).Scan(
 			"source":        source,
 			"author_id":     authorID,
 			"author_url":    authorURL,
-			"display_name":  display,
+			"display_name":  commentfmt.NormalizeEmotes(display),
 			"comment_count": commentCount,
 			"first_seen":    firstSeen,
 			"last_seen":     lastSeen,
@@ -319,11 +364,25 @@ FROM commenters WHERE id = $1`, id).Scan(
 
 		var scoredCount int64
 		var avgSentiment, avgToxicity *float64
-		_ = dbc.QueryRow(ctx, `
-SELECT COUNT(s.comment_id)::bigint, AVG(s.sentiment)::float8, AVG(s.toxicity)::float8
-FROM video_comments c
-JOIN comment_scores s ON s.comment_id = c.id
-WHERE c.commenter_id = $1`, id).Scan(&scoredCount, &avgSentiment, &avgToxicity)
+		_ = func() error {
+			v, err := sqlcQueries(dbc).OsintGetCommenterMCP2Args(ctx, id)
+			if err != nil {
+				return err
+			}
+			if v == nil {
+				return err
+			}
+			if err = sqlcAssign(&scoredCount, v.Column1); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&avgSentiment, v.Column2); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&avgToxicity, v.Column3); err != nil {
+				return err
+			}
+			return nil
+		}()
 		scores := map[string]any{"scored_count": scoredCount}
 		if avgSentiment != nil {
 			scores["avg_sentiment"] = *avgSentiment
@@ -380,35 +439,51 @@ func listCommenterCommentsMCP(dbc *db.DatabaseConnection) func(context.Context, 
 		if dbc == nil {
 			return nil, nil, fmt.Errorf("database unavailable")
 		}
-		rows, err := dbc.Query(ctx, `
-SELECT c.id, c.video_id, c.author, c.text, v.title, v.uploader
-FROM video_comments c
-JOIN videos v ON v.id = c.video_id
-WHERE c.commenter_id = $1
-ORDER BY c.published_at DESC NULLS LAST, c.created_at DESC
-LIMIT $2 OFFSET $3`, id, limit, a.Offset)
+		rows, err := sqlcQueries(dbc).OsintListCommenterCommentsMCPArgs(ctx, id, limit, a.Offset)
 		if err != nil {
 			return nil, nil, err
 		}
-		defer rows.Close()
 		out := make([]citation, 0)
-		for rows.Next() {
+		for _, sqlcRow := range rows {
 			var (
 				cid, vid        pgtype.UUID
 				author, text    *string
 				title, uploader string
 			)
-			if err := rows.Scan(&cid, &vid, &author, &text, &title, &uploader); err != nil {
+			if err := func() error {
+				if sqlcRow == nil {
+					return nil
+				}
+				if err := sqlcAssign(&cid, sqlcRow.ID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&vid, sqlcRow.VideoID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&author, sqlcRow.Author); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&text, sqlcRow.Text); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&title, sqlcRow.Title); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&uploader, sqlcRow.Uploader); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
 				return nil, nil, err
 			}
 			sid := uuidString(vid)
 			quote := ""
 			if text != nil {
-				quote = *text
+				quote = commentfmt.NormalizeEmotes(*text)
 			}
 			ctitle := title
 			if author != nil && *author != "" {
-				ctitle = *author
+				ctitle = commentfmt.NormalizeEmotes(*author)
 			}
 			out = append(out, citation{
 				Kind:     "comment",
@@ -421,7 +496,7 @@ LIMIT $2 OFFSET $3`, id, limit, a.Offset)
 				Uploader: uploader,
 			})
 		}
-		if err := rows.Err(); err != nil {
+		if err != nil {
 			return nil, nil, err
 		}
 		return jsonResult(out)
@@ -532,11 +607,25 @@ func getVideoCommentToneMCP(dbc *db.DatabaseConnection) func(context.Context, *m
 		}
 		var scoredCount int64
 		var avgSentiment, avgToxicity *float64
-		if err := dbc.QueryRow(ctx, `
-SELECT COUNT(s.comment_id)::bigint, AVG(s.sentiment)::float8, AVG(s.toxicity)::float8
-FROM video_comments c
-JOIN comment_scores s ON s.comment_id = c.id
-WHERE c.video_id = $1`, id).Scan(&scoredCount, &avgSentiment, &avgToxicity); err != nil {
+		if err := func() error {
+			v, err := sqlcQueries(dbc).OsintGetVideoCommentToneMCPArgs(ctx, id)
+			if err != nil {
+				return err
+			}
+			if v == nil {
+				return err
+			}
+			if err = sqlcAssign(&scoredCount, v.Column1); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&avgSentiment, v.Column2); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&avgToxicity, v.Column3); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return nil, nil, err
 		}
 		rollup := map[string]any{"video_id": a.VideoID, "scored_count": scoredCount}
@@ -546,27 +635,43 @@ WHERE c.video_id = $1`, id).Scan(&scoredCount, &avgSentiment, &avgToxicity); err
 		if avgToxicity != nil {
 			rollup["avg_toxicity"] = *avgToxicity
 		}
-		rows, err := dbc.Query(ctx, `
-SELECT c.id, c.author, c.text, s.sentiment, s.toxicity, s.labels
-FROM video_comments c
-JOIN comment_scores s ON s.comment_id = c.id
-WHERE c.video_id = $1
-ORDER BY c.published_at DESC NULLS LAST, c.created_at DESC
-LIMIT 10`, id)
+		rows, err := sqlcQueries(dbc).OsintGetVideoCommentToneMCP2Args(ctx, id)
 		if err != nil {
 			return nil, nil, err
 		}
-		defer rows.Close()
 		samples := make([]map[string]any, 0)
 		sid := strings.TrimSpace(a.VideoID)
-		for rows.Next() {
+		for _, sqlcRow := range rows {
 			var (
 				cid            pgtype.UUID
 				author, text   *string
 				sentiment, tox *float64
 				labels         []byte
 			)
-			if err := rows.Scan(&cid, &author, &text, &sentiment, &tox, &labels); err != nil {
+			if err := func() error {
+				if sqlcRow == nil {
+					return nil
+				}
+				if err := sqlcAssign(&cid, sqlcRow.ID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&author, sqlcRow.Author); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&text, sqlcRow.Text); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&sentiment, sqlcRow.Sentiment); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&tox, sqlcRow.Toxicity); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&labels, sqlcRow.Labels); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
 				return nil, nil, err
 			}
 			item := map[string]any{
@@ -576,10 +681,10 @@ LIMIT 10`, id)
 				"video_id": sid,
 			}
 			if author != nil {
-				item["author"] = *author
+				item["author"] = commentfmt.NormalizeEmotes(*author)
 			}
 			if text != nil {
-				item["text"] = *text
+				item["text"] = commentfmt.NormalizeEmotes(*text)
 			}
 			if sentiment != nil {
 				item["sentiment"] = *sentiment
@@ -595,7 +700,7 @@ LIMIT 10`, id)
 			}
 			samples = append(samples, item)
 		}
-		if err := rows.Err(); err != nil {
+		if err != nil {
 			return nil, nil, err
 		}
 		return jsonResult(map[string]any{"rollup": rollup, "samples": samples})
@@ -611,17 +716,12 @@ func getVideoSpeechToneMCP(dbc *db.DatabaseConnection) func(context.Context, *mc
 		if dbc == nil {
 			return nil, nil, fmt.Errorf("database unavailable")
 		}
-		rows, err := dbc.Query(ctx, `
-SELECT id, set_id, start_ts, end_ts, model_digest, sentiment, toxicity, labels, scored_at
-FROM speech_scores
-WHERE video_id = $1
-ORDER BY start_ts, end_ts, scored_at DESC`, id)
+		rows, err := sqlcQueries(dbc).OsintGetVideoSpeechToneMCPArgs(ctx, id)
 		if err != nil {
 			return nil, nil, err
 		}
-		defer rows.Close()
 		out := make([]map[string]any, 0)
-		for rows.Next() {
+		for _, sqlcRow := range rows {
 			var (
 				sid, setID          pgtype.UUID
 				startTS, endTS      float64
@@ -630,7 +730,39 @@ ORDER BY start_ts, end_ts, scored_at DESC`, id)
 				labels              []byte
 				scoredAt            time.Time
 			)
-			if err := rows.Scan(&sid, &setID, &startTS, &endTS, &modelDigest, &sentiment, &toxicity, &labels, &scoredAt); err != nil {
+			if err := func() error {
+				if sqlcRow == nil {
+					return nil
+				}
+				if err := sqlcAssign(&sid, sqlcRow.ID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&setID, sqlcRow.SetID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&startTS, sqlcRow.StartTs); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&endTS, sqlcRow.EndTs); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&modelDigest, sqlcRow.ModelDigest); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&sentiment, sqlcRow.Sentiment); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&toxicity, sqlcRow.Toxicity); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&labels, sqlcRow.Labels); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&scoredAt, sqlcRow.ScoredAt); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
 				return nil, nil, err
 			}
 			item := map[string]any{
@@ -660,7 +792,7 @@ ORDER BY start_ts, end_ts, scored_at DESC`, id)
 			}
 			out = append(out, item)
 		}
-		if err := rows.Err(); err != nil {
+		if err != nil {
 			return nil, nil, err
 		}
 		return jsonResult(map[string]any{"video_id": a.VideoID, "scores": out})
@@ -679,11 +811,7 @@ func watchCommenterMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk
 		if dbc == nil {
 			return nil, nil, fmt.Errorf("database unavailable")
 		}
-		_, err = dbc.Exec(ctx, `
-INSERT INTO commenter_watchlist (user_id, commenter_id, note)
-VALUES ($1, $2, $3)
-ON CONFLICT (user_id, commenter_id)
-DO UPDATE SET note = EXCLUDED.note`, tokenFrom(ctx).UserID, cid, a.Note)
+		err = sqlcQueries(dbc).OsintWatchCommenterMCPArgs(ctx, tokenFrom(ctx).UserID, cid, a.Note)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -703,9 +831,7 @@ func unwatchCommenterMCP(dbc *db.DatabaseConnection) func(context.Context, *mcps
 		if dbc == nil {
 			return nil, nil, fmt.Errorf("database unavailable")
 		}
-		_, err = dbc.Exec(ctx, `
-DELETE FROM commenter_watchlist
-WHERE user_id = $1 AND commenter_id = $2`, tokenFrom(ctx).UserID, cid)
+		err = sqlcQueries(dbc).OsintUnwatchCommenterMCPArgs(ctx, tokenFrom(ctx).UserID, cid)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -725,14 +851,11 @@ func dismissOSINTFlagMCP(dbc *db.DatabaseConnection) func(context.Context, *mcps
 		if dbc == nil {
 			return nil, nil, fmt.Errorf("database unavailable")
 		}
-		tag, err := dbc.Exec(ctx, `
-UPDATE osint_flags
-SET dismissed_at = NOW(), dismissed_by = $1
-WHERE id = $2 AND dismissed_at IS NULL`, tokenFrom(ctx).UserID, fid)
+		tag, err := sqlcQueries(dbc).OsintDismissOSINTFlagMCPArgs(ctx, tokenFrom(ctx).UserID, fid)
 		if err != nil {
 			return nil, nil, err
 		}
-		if tag.RowsAffected() == 0 {
+		if tag == 0 {
 			return nil, nil, fmt.Errorf("flag not found or already dismissed")
 		}
 		return jsonResult(map[string]any{"status": "dismissed", "flag_id": a.FlagID})
@@ -760,15 +883,7 @@ func assertCommenterLinkMCP(dbc *db.DatabaseConnection) func(context.Context, *m
 			return nil, nil, fmt.Errorf("database unavailable")
 		}
 		evidence, _ := json.Marshal(map[string]any{"asserted_by": "mcp", "kind": "user"})
-		_, err = dbc.Exec(ctx, `
-INSERT INTO commenter_links (a_id, b_id, kind, score, evidence, created_by)
-VALUES ($1, $2, 'user', 1, $3::jsonb, $4)
-ON CONFLICT (a_id, b_id, kind)
-DO UPDATE SET
-  score = EXCLUDED.score,
-  evidence = EXCLUDED.evidence,
-  created_by = COALESCE(EXCLUDED.created_by, commenter_links.created_by)`,
-			lo, hi, evidence, tokenFrom(ctx).UserID)
+		err = sqlcQueries(dbc).OsintAssertCommenterLinkMCPArgs(ctx, lo, hi, evidence, tokenFrom(ctx).UserID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -782,27 +897,8 @@ DO UPDATE SET
 	}
 }
 
-func enqueueCommentClassifyMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *videoIDArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *videoIDArgs) (*mcpsdk.CallToolResult, any, error) {
-		if err := requireWrite(ctx); err != nil {
-			return nil, nil, err
-		}
-		id, err := parseUUID(a.VideoID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if dbc == nil {
-			return nil, nil, fmt.Errorf("database unavailable")
-		}
-		hash := ""
-		_ = dbc.QueryRow(ctx, `
-SELECT (COALESCE(MAX(c.updated_at), 'epoch'::timestamptz)::text || COUNT(*)::text)::text
-FROM video_comments c WHERE c.video_id = $1`, id).Scan(&hash)
-		if err := enqueueOSINTMLJob(ctx, dbc, id, "comment_classify", hash); err != nil {
-			return nil, nil, err
-		}
-		return jsonResult(map[string]any{"status": "queued", "video_id": a.VideoID, "kind": "comment_classify", "transcript_hash": hash})
-	}
+func enqueueCommentClassifyMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *enqueueOSINTArgs) (*mcpsdk.CallToolResult, any, error) {
+	return runEnqueueOSINTJob(dbc, "comment_classify", true, nil, nil)
 }
 
 type indexXRepliesArgs struct {
@@ -875,22 +971,75 @@ func getChannelCommentEngagementMCP(dbc *db.DatabaseConnection) func(context.Con
 	}
 }
 
-func enqueueSpeechToneMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *videoIDArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *videoIDArgs) (*mcpsdk.CallToolResult, any, error) {
+func enqueueSpeechToneMCP(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *enqueueOSINTArgs) (*mcpsdk.CallToolResult, any, error) {
+	return runEnqueueOSINTJob(dbc, "speech_tone", false, nil, nil)
+}
+
+func runEnqueueOSINTJob(dbc *db.DatabaseConnection, kind string, withHash bool, load func(context.Context, pgtype.UUID) (*db.Video, error), write func(context.Context, pgtype.UUID, string, string) error) func(context.Context, *mcpsdk.CallToolRequest, *enqueueOSINTArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *enqueueOSINTArgs) (*mcpsdk.CallToolResult, any, error) {
 		if err := requireWrite(ctx); err != nil {
 			return nil, nil, err
+		}
+		if a == nil || strings.TrimSpace(a.VideoID) == "" {
+			return nil, nil, fmt.Errorf("video_id is required")
 		}
 		id, err := parseUUID(a.VideoID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if dbc == nil {
-			return nil, nil, fmt.Errorf("database unavailable")
+		if load == nil {
+			if dbc == nil {
+				return nil, nil, fmt.Errorf("database unavailable")
+			}
+			load = func(ctx context.Context, id pgtype.UUID) (*db.Video, error) {
+				return dbc.Queries(ctx).GetVideoByID(ctx, id)
+			}
 		}
-		if err := enqueueOSINTMLJob(ctx, dbc, id, "speech_tone", ""); err != nil {
+		video, err := load(ctx, id)
+		if isNoRows(err) || (err == nil && (video == nil || !video.ID.Valid)) {
+			return nil, nil, fmt.Errorf("video not found")
+		}
+		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(map[string]any{"status": "queued", "video_id": a.VideoID, "kind": "speech_tone"})
+		if a.DryRun {
+			if err = requireMLPlugin(false); err != nil {
+				return nil, nil, err
+			}
+			return jsonResult(dryRunBody(wouldEnqueue, map[string]any{
+				"video_id": uuidString(id),
+				"kind":     kind,
+			}))
+		}
+		hash := ""
+		if withHash {
+			if dbc == nil {
+				return nil, nil, fmt.Errorf("database unavailable")
+			}
+			_ = func() error {
+				v, err := sqlcQueries(dbc).OsintRunEnqueueOSINTJobArgs(ctx, id)
+				if err != nil {
+					return err
+				}
+				if err = sqlcAssign(&hash, v); err != nil {
+					return err
+				}
+				return nil
+			}()
+		}
+		if write == nil {
+			write = func(ctx context.Context, id pgtype.UUID, kind, hash string) error {
+				return enqueueOSINTMLJob(ctx, dbc, id, kind, hash)
+			}
+		}
+		if err = write(ctx, id, kind, hash); err != nil {
+			return nil, nil, err
+		}
+		body := map[string]any{"status": "queued", "video_id": a.VideoID, "kind": kind}
+		if withHash {
+			body["transcript_hash"] = hash
+		}
+		return jsonResult(body)
 	}
 }
 
@@ -999,18 +1148,12 @@ ORDER BY camp.last_seen DESC`, commenterID)
 }
 
 func queryStyleNeighbors(ctx context.Context, dbc *db.DatabaseConnection, commenterID pgtype.UUID) ([]map[string]any, error) {
-	rows, err := dbc.Query(ctx, `
-SELECT a_id, b_id, kind, score, evidence, created_at
-FROM commenter_links
-WHERE (a_id = $1 OR b_id = $1) AND kind = 'style'
-ORDER BY score DESC, created_at DESC
-LIMIT 20`, commenterID)
+	rows, err := sqlcQueries(dbc).OsintQueryStyleNeighborsArgs(ctx, commenterID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := make([]map[string]any, 0)
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var (
 			aID, bID  pgtype.UUID
 			kind      string
@@ -1018,7 +1161,30 @@ LIMIT 20`, commenterID)
 			evidence  []byte
 			createdAt time.Time
 		)
-		if err := rows.Scan(&aID, &bID, &kind, &score, &evidence, &createdAt); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&aID, sqlcRow.AID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&bID, sqlcRow.BID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&kind, sqlcRow.Kind); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&score, sqlcRow.Score); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&evidence, sqlcRow.Evidence); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&createdAt, sqlcRow.CreatedAt); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return nil, err
 		}
 		neighbor := bID
@@ -1040,29 +1206,42 @@ LIMIT 20`, commenterID)
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func queryCommenterEvidence(ctx context.Context, dbc *db.DatabaseConnection, commenterID pgtype.UUID, limit int32) ([]map[string]any, error) {
-	rows, err := dbc.Query(ctx, `
-SELECT c.id, c.video_id, c.author, c.text, v.title
-FROM video_comments c
-JOIN videos v ON v.id = c.video_id
-WHERE c.commenter_id = $1
-ORDER BY c.published_at DESC NULLS LAST, c.created_at DESC
-LIMIT $2`, commenterID, limit)
+	rows, err := sqlcQueries(dbc).OsintQueryCommenterEvidenceArgs(ctx, commenterID, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := make([]map[string]any, 0)
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var (
 			cid, vid     pgtype.UUID
 			author, text *string
 			title        string
 		)
-		if err := rows.Scan(&cid, &vid, &author, &text, &title); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&cid, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&vid, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&author, sqlcRow.Author); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&text, sqlcRow.Text); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&title, sqlcRow.Title); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return nil, err
 		}
 		sid := uuidString(vid)
@@ -1074,14 +1253,14 @@ LIMIT $2`, commenterID, limit)
 			"title":      title,
 		}
 		if author != nil {
-			item["author"] = *author
+			item["author"] = commentfmt.NormalizeEmotes(*author)
 		}
 		if text != nil {
-			item["text"] = *text
+			item["text"] = commentfmt.NormalizeEmotes(*text)
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 type campaignScanner interface {
@@ -1103,7 +1282,7 @@ func scanCampaign(row campaignScanner) (map[string]any, error) {
 	item := map[string]any{
 		"id":              uuidString(id),
 		"kind":            kind,
-		"normalized_text": normalized,
+		"normalized_text": commentfmt.NormalizeEmotes(normalized),
 		"first_seen":      firstSeen,
 		"last_seen":       lastSeen,
 		"comment_count":   commentCount,

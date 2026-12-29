@@ -172,7 +172,10 @@ import { createSignalingQueue } from './lib/webrtc-signaling-queue.js';
     gesturePrompted = true;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = '▶ Click to start audio';
+    const icon = document.createElement('i');
+    icon.className = 'fa-sharp fa-solid fa-play';
+    icon.setAttribute('aria-hidden', 'true');
+    btn.append(icon, document.createTextNode(' Click to start audio'));
     btn.className =
       'fixed bottom-3 left-3 z-50 px-3 py-2 text-sm font-mono bg-black/80 text-white border border-white/30';
     btn.addEventListener('click', () => {

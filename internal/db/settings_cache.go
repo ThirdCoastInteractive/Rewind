@@ -17,12 +17,12 @@ type SettingsCache struct {
 }
 
 // NewSettingsCache creates a new settings cache and loads initial values from DB.
-// If no settings row exists yet, it returns a cache with sensible defaults.
+// If no settings row exists yet, registration stays closed.
 func NewSettingsCache(ctx context.Context, dbc *DatabaseConnection) (*SettingsCache, error) {
 	settings, err := dbc.Queries(ctx).GetInstanceSettings(ctx)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			settings = &InstanceSetting{RegistrationEnabled: true}
+			settings = &InstanceSetting{RegistrationEnabled: false}
 		} else {
 			return nil, err
 		}
@@ -46,7 +46,7 @@ func (c *SettingsCache) Reload(ctx context.Context) error {
 	settings, err := c.dbc.Queries(ctx).GetInstanceSettings(ctx)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			settings = &InstanceSetting{RegistrationEnabled: true}
+			settings = &InstanceSetting{RegistrationEnabled: false}
 		} else {
 			return err
 		}

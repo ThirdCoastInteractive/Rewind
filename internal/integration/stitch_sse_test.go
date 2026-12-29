@@ -4,9 +4,7 @@ package integration
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +22,7 @@ import (
 func TestStitchHTTPEventsAuthoritativeProjectSnapshots(t *testing.T) {
 	d, owner, project := openStitchTest(t)
 	_, foreign, _ := openStitchTest(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	store := stitch.NewStore(d)
 	initial, err := store.Enable(ctx, owner, project)
@@ -39,96 +37,75 @@ func TestStitchHTTPEventsAuthoritativeProjectSnapshots(t *testing.T) {
 	server := httptest.NewServer(e)
 	defer server.Close()
 
-	withSession := func(req *http.Request, user string) {
+	path := server.URL + "/api/stitch/projects/" + project.String() + "/events"
+	openStream := func(user string) *http.Response {
 		t.Helper()
-		cookies := httptest.NewRecorder()
-		if err := sm.SaveSession(cookies, req, user, user, auth.AccessUser); err != nil {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		for _, cookie := range cookies.Result().Cookies() {
-			req.AddCookie(cookie)
+		if user != "" {
+			cookies := httptest.NewRecorder()
+			if err := sm.SaveSession(cookies, req, user, user, auth.AccessUser); err != nil {
+				t.Fatal(err)
+			}
+			for _, cookie := range cookies.Result().Cookies() {
+				req.AddCookie(cookie)
+			}
 		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
 	}
-	path := server.URL + "/api/stitch/projects/" + project.String() + "/events"
-	foreignReq, err := http.NewRequest(http.MethodGet, path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withSession(foreignReq, foreign.String())
-	foreignResp, err := http.DefaultClient.Do(foreignReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	foreignResp.Body.Close()
-	// Projects are owner-only, so another user cannot open the event stream.
-	if foreignResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("foreign stream status=%d", foreignResp.StatusCode)
+	anonymous := openStream("")
+	anonymous.Body.Close()
+	if anonymous.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous stream status=%d", anonymous.StatusCode)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withSession(req, owner.String())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("stream response status=%d content-type=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
-	}
-	reader := bufio.NewReader(resp.Body)
-	readEvent := func() (map[string]any, error) {
-		for {
-			line, readErr := reader.ReadString('\n')
-			if readErr != nil {
-				return nil, readErr
-			}
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			var payload map[string]any
-			if err := json.Unmarshal(bytes.TrimSpace([]byte(strings.TrimPrefix(line, "data: "))), &payload); err != nil {
-				return nil, err
-			}
-			return payload, nil
+	var streams []*bufio.Reader
+	for _, user := range []string{owner.String(), foreign.String()} {
+		resp := openStream(user)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("stream response status=%d content-type=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
 		}
+		reader := bufio.NewReader(resp.Body)
+		readStitchEventPatch(t, reader, "#stitch-doc-state", fmt.Sprintf("data-revision>%d</span>", initial.Revision))
+		streams = append(streams, reader)
 	}
-	first, err := readEvent()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := int64(first["revision"].(float64)); got != initial.Revision {
-		t.Fatalf("initial revision=%d want=%d", got, initial.Revision)
-	}
-
 	result, err := store.Commit(ctx, owner, project, initial.Revision, "sse-title", stitch.Actor{Kind: "user", ID: owner.String()}, "SSE title", []stitch.Operation{{Type: "set_title", Title: "SSE authoritative"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	updatedCh := make(chan map[string]any, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		payload, readErr := readEvent()
-		if readErr != nil {
-			errCh <- readErr
-			return
+	for _, reader := range streams {
+		readStitchEventPatch(t, reader, "#stitch-doc-state", fmt.Sprintf("data-revision>%d</span>", result.Revision))
+		readStitchEventPatch(t, reader, "#stitch-workspace-title", "SSE authoritative")
+	}
+}
+
+func readStitchEventPatch(t *testing.T, reader *bufio.Reader, selector, content string) {
+	t.Helper()
+	var eventSelector string
+	var matchedElements bool
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("waiting for Datastar patch for %s containing %q: %v", selector, content, err)
 		}
-		updatedCh <- payload
-	}()
-	select {
-	case updated := <-updatedCh:
-		if got := int64(updated["revision"].(float64)); got != result.Revision {
-			t.Fatalf("updated revision=%d want=%d", got, result.Revision)
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if eventSelector == selector && matchedElements {
+				return
+			}
+			eventSelector = ""
+			matchedElements = false
+		} else if value, ok := strings.CutPrefix(line, "data: selector "); ok {
+			eventSelector = value
+		} else if value, ok := strings.CutPrefix(line, "data: elements "); ok {
+			matchedElements = matchedElements || strings.Contains(value, content)
 		}
-		doc, ok := updated["document"].(map[string]any)
-		if !ok || doc["title"] != "SSE authoritative" {
-			t.Fatalf("updated document=%v", updated["document"])
-		}
-	case readErr := <-errCh:
-		t.Fatal(readErr)
-	case <-time.After(5 * time.Second):
-		t.Fatal(fmt.Errorf("timed out waiting for authoritative project event"))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/wiki"
 	"thirdcoast.systems/rewind/pkg/utils/format"
@@ -63,7 +64,7 @@ templ NetworkInspector(node, title, creatorID string, members, channels []*db.Li
 		<section class="space-y-2">
 			<h4 class="font-bold text-sm">Accounts &amp; names</h4>
 			if len(members) == 0 {
-				<p class="text-xs text-white/60">No archived accounts yet. Vault pages still apply. Group a channel below to attach one.</p>
+				<p class="text-xs text-white/60">No archived accounts are attached yet. Manage channel identities from Creators.</p>
 			}
 			for _, ch := range members {
 				<article class="border border-white/20 p-2 text-xs space-y-2">
@@ -78,48 +79,20 @@ templ NetworkInspector(node, title, creatorID string, members, channels []*db.Li
 							<a class="underline" href={ templ.SafeURL(ch.CanonicalURL) } target="_blank" rel="noopener">Source profile</a>
 							<a class="underline" href={ templ.SafeURL(channelWatchURL(ch.CanonicalURL, ch.Uploader)) }>Follow</a>
 						}
-						if ch.CreatorID.Valid {
-							<button class="underline" data-on:click={ fmt.Sprintf("@post('/api/network/unlink', {payload:{channel_id:'%s',creator_id:'%s'}})", ch.ID.String(), ch.CreatorID.String()) }>Ungroup</button>
-						}
 					</div>
 				</article>
 			}
 		</section>
 		<section class="space-y-2 border-t border-white/20 pt-3">
-			<h4 class="font-bold text-sm">Group accounts / former X handles</h4>
-			<p class="text-xs text-white/60">Attach accounts to the same creator. Original names, URLs, videos, and connection evidence stay intact.</p>
-			<label class="block text-xs">
-				Existing creator
-				<select class="block w-full bg-black border border-white/30 p-2" data-bind="networkCreatorID">
-					<option value="">Create a creator...</option>
-					for _, cr := range creators {
-						<option value={ cr.ID.String() } selected?={ creatorID==cr.ID.String() }>{ cr.Name }</option>
-					}
-				</select>
-			</label>
-			<label class="block text-xs" data-show="$networkCreatorID === ''">New creator name<input class="block w-full bg-black border border-white/30 p-2" data-bind="networkCreatorName" maxlength="200"/></label>
-			<label class="block text-xs">Find accounts<input class="block w-full bg-black border border-white/30 p-2" type="search" data-bind="networkChannelSearch" placeholder="Name or handle"/></label>
-			<div class="max-h-40 overflow-auto border border-white/20 p-2">
-				for _, ch := range channels {
-					<label class="block text-xs py-1" data-show={ fmt.Sprintf("%s.includes($networkChannelSearch.toLowerCase())", networkLowerLabel(ch)) }>
-						<input type="checkbox" data-network-channel-choice value={ ch.ID.String() } checked?={ networkMember(members,ch.ID.String()) }/>
-						{ ch.Uploader } · { ch.Platform }
-						if ch.CreatorName!="" {
-							<span class="text-white/50">({ ch.CreatorName })</span>
-						}
-					</label>
-				}
-			</div>
-			<label class="block text-xs">Add X profiles or former handles<input class="block w-full bg-black border border-white/30 p-2" data-bind="networkHandles" placeholder="@oldhandle, https://x.com/currenthandle"/></label>
-			<p class="text-xs text-white/50">Only add handles you know belong to this creator. This records identity; it does not crawl or download X.</p>
-			<button class="btn-primary btn-sm" data-indicator:network-saving data-attr:disabled="$networkSaving" data-on:click="@post('/api/network/group', {payload:{creator_id:$networkCreatorID,name:$networkCreatorName,handles:$networkHandles,channel_ids:Array.from(document.querySelectorAll('[data-network-channel-choice]:checked')).map(el=>el.value)}})">Save grouping</button>
-			<p id="network-identity-status" class="text-xs" role="status"></p>
+			<h4 class="font-bold text-sm">Channel identity</h4>
+			<p class="text-xs text-white/60">Review channel membership and grouping from the Creators management screen.</p>
+			<a class="ghost-btn-sm inline-block" href="/creators">Manage in Creators</a>
 		</section>
 		if len(members) > 0 {
 			<section class="space-y-2 border-t border-white/20 pt-3">
 				<h4 class="font-bold text-sm">Context &amp; shared topics</h4>
 				<p class="text-xs text-white/60">Shared topics are inferred similarities, separate from explicit network links. Up to 30 recent matches.</p>
-				<input aria-label="Search related context" type="search" class="w-full bg-black border border-white/30 p-2 text-xs" data-bind="networkContextQuery" data-on:input__debounce.300ms={ fmt.Sprintf("@get('/api/network/context?node=%s&q='+encodeURIComponent($networkContextQuery))", node) }/>
+				@components.SearchField("network-context-search", "Search related context", "Search related context", "", templ.Attributes{"class": "w-full", "data-bind": "networkContextQuery", "data-on:input__debounce.300ms": fmt.Sprintf("@get('/api/network/context?node=%s&q='+encodeURIComponent($networkContextQuery))", node)})
 				<div data-on-intersect__once={ fmt.Sprintf("@get('/api/network/context?node=%s')", node) }><div id="network-context-results">Loading context...</div></div>
 			</section>
 		}
@@ -135,7 +108,7 @@ templ NetworkVault(pages []wiki.Page, homeTree, homeSlug string) {
 			}
 		</div>
 		if len(pages) == 0 {
-			<p class="font-mono text-xs text-white/40">No vault pages attached yet. Encyclopedia entries are how pals without their own channels show up here.</p>
+			<p class="font-sans text-xs text-white/40">No vault pages attached yet. Encyclopedia entries are how pals without their own channels show up here.</p>
 		} else {
 			<div class="space-y-2">
 				for _, p := range pages {
@@ -147,7 +120,7 @@ templ NetworkVault(pages []wiki.Page, homeTree, homeSlug string) {
 }
 
 templ NetworkIdentityStatus(message string) {
-	<p id="network-identity-status" class="text-xs" role="status">{ message }</p>
+	@components.ActionFeedback("network-identity-status", message, false, nil)
 }
 
 templ NetworkContexts(rows []*db.ListNetworkContextRow) {
@@ -164,7 +137,7 @@ templ NetworkContexts(rows []*db.ListNetworkContextRow) {
 						Shared topic · inferred
 					}
 				</p>
-				<a class="block text-sm underline" href={ templ.SafeURL(fmt.Sprintf("/videos/%s?t=%.3f", row.VideoID.String(), row.StartTs)) }>{ row.Title }</a>
+				<a class="block text-sm underline" href={ templ.SafeURL(fmt.Sprintf("/videos/%s?t=%.3f", row.VideoID.String(), row.StartTs)) }>{ format.PlainTitle(row.Title) }</a>
 				<p class="text-xs">{ row.Uploader } · { format.Duration(row.StartTs) }–{ format.Duration(row.EndTs) }</p>
 				<p class="text-xs text-white/60">{ row.Summary }</p>
 				if !row.SelectedChannel {

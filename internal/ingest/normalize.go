@@ -7,6 +7,7 @@ import (
 
 type ytdlpInfo struct {
 	ID           string `json:"id"`
+	CaptureID    string `json:"rewind_capture_id"`
 	Title        string `json:"title"`
 	WebpageURL   string `json:"webpage_url"`
 	OriginalURL  string `json:"original_url"`

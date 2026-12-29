@@ -30,22 +30,9 @@ func TestStripControlFiltersDropsBurnCaptions(t *testing.T) {
 	}
 }
 
-func TestMatchLoudnessEnabledDefaultOn(t *testing.T) {
+func TestAppendStitchMixLeavesFinalNormalizationForCompletedMix(t *testing.T) {
 	t.Parallel()
-	if !MatchLoudnessEnabled(nil) {
-		t.Fatal("empty globals should match")
-	}
-	if MatchLoudnessEnabled([]FilterSpec{{Type: "match_loudness", Params: map[string]any{"enabled": false}}}) {
-		t.Fatal("explicit off")
-	}
-	if !MatchLoudnessEnabled([]FilterSpec{{Type: "match_loudness", Params: map[string]any{"enabled": true}}}) {
-		t.Fatal("explicit on")
-	}
-}
-
-func TestAppendStitchMixLoudnormAndGain(t *testing.T) {
-	t.Parallel()
-	v, a := AppendStitchMix(nil, nil, "punch", 3, true, nil)
+	v, a := AppendStitchMix(nil, []string{"loudnorm=I=-12"}, "punch", 3)
 	if len(v) == 0 {
 		t.Fatal("expected look video filters")
 	}
@@ -58,17 +45,7 @@ func TestAppendStitchMixLoudnormAndGain(t *testing.T) {
 			foundGain = true
 		}
 	}
-	if !foundNorm || !foundGain {
+	if foundNorm || !foundGain {
 		t.Fatalf("audio=%v", a)
-	}
-}
-
-func TestAppendStitchMixSkipsWhenNormalizePresent(t *testing.T) {
-	t.Parallel()
-	_, a := AppendStitchMix(nil, nil, "", 0, true, []FilterSpec{{Type: "normalize"}})
-	for _, s := range a {
-		if strings.HasPrefix(s, "loudnorm=") {
-			t.Fatal("should not double-normalize")
-		}
 	}
 }

@@ -54,9 +54,9 @@ func HandleShotListUpdate(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 		}
 
 		return c.JSON(http.StatusOK, map[string]any{
-			"ok":     true,
-			"shots":  shotList,
-			"count":  len(shotList),
+			"ok":    true,
+			"shots": shotList,
+			"count": len(shotList),
 		})
 	}
 }

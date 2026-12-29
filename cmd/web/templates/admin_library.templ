@@ -1,0 +1,265 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/ctxkeys"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+import "thirdcoast.systems/rewind/pkg/utils/format"
+
+func librarySignalsJSON() string {
+	return `{"purgeAmount":"","purgeUnit":"months","purgeBasis":"archived","purgeDisk":false,"purgeActive":false,"purgeDone":0,"purgeTotal":0,"purgeSkipped":0,"purgeStatus":"","purgeEligible":0,"purgeKept":0,"purgePreviewed":false,"storageDays":"90","storageMinGB":"1","storageMode":"","storageSelected":[],"storagePreviewed":false,"storageEligible":0,"storageKept":0,"storageBytesLabel":"","storageStatus":"","storageActive":false,"storageDone":0,"storageTotal":0,"storageSkipped":0}`
+}
+
+// StorageColdRow is one cold file on the library maintenance page.
+type StorageColdRow struct {
+	ID         string
+	Title      string
+	Uploader   string
+	Size       string
+	Bytes      string
+	LastPlayed string
+	Archived   string
+	ClipCount  int64
+}
+
+templ AdminLibrary(username string) {
+	@Layout("Storage", username) {
+		@AdminLibraryContent()
+	}
+}
+
+templ AdminLibraryContent() {
+	{{ section := workspaceSection(ctx, "release", "release", "purge") }}
+	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
+	@Container("wide") {
+		@components.AdminPageHeader("Storage", "/admin")
+		<p class="mb-6 text-sm font-sans text-muted">Release cold files to keep their library metadata. Purge removes video records. Preview the affected items before choosing an operation.</p>
+		<div data-signals={ librarySignalsJSON() } class="storage-workspace" data-section-workspace="storage" data-section-selected={ section }>
+			<nav class="section-tabs" role="tablist" aria-label="Storage operations">
+				@SectionTab("storage", "release", "Release cold files", section)
+				@SectionTab("storage", "purge", "Purge old videos", section)
+			</nav>
+			<section id="settings-purge" data-section-panel="purge" role="tabpanel" aria-labelledby="storage-tab-purge" hidden?={ section != "purge" } class="storage-panel border border-white/15 p-6">
+				<h2 class="text-sm font-sans uppercase tracking-wider text-white mb-2">Purge old videos</h2>
+				<p class="mb-3 text-xs font-sans text-muted">Deletes videos at least this old. Protected videos, and every video on a protected channel, stay. You can still delete a protected video yourself. Preview counts first.</p>
+				<div class="flex flex-wrap items-center gap-3">
+					<label class="flex items-center gap-2 text-xs font-sans text-muted">
+						At least
+						<input
+							type="text"
+							inputmode="numeric"
+							placeholder="6"
+							aria-label="How old"
+							class="w-16 px-2 py-1.5 text-sm font-sans border bg-black text-white border-white/20 focus:border-white/40 outline-none"
+							data-bind="purgeAmount"
+							data-on:input="$purgePreviewed = false; $purgeEligible = 0; $purgeStatus = ''"
+						/>
+					</label>
+					<select
+						class="bg-black border border-white/20 text-sm font-sans px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
+						aria-label="Age unit"
+						data-bind="purgeUnit"
+						data-on:change="$purgePreviewed = false; $purgeEligible = 0; $purgeStatus = ''"
+					>
+						<option value="days">days</option>
+						<option value="months" selected>months</option>
+					</select>
+					<select
+						class="bg-black border border-white/20 text-sm font-sans px-2 py-1.5 focus:border-white/40 outline-none cursor-pointer"
+						aria-label="Which date to measure"
+						data-bind="purgeBasis"
+						data-on:change="$purgePreviewed = false; $purgeEligible = 0; $purgeStatus = ''"
+					>
+						<option value="archived">Archived date (when Rewind saved it)</option>
+						<option value="uploaded">Upload date (when it was published)</option>
+					</select>
+					if !liveProduct {
+						<label class="flex items-center gap-1.5 text-xs font-sans text-muted cursor-pointer select-none">
+							<input
+								type="checkbox"
+								class="w-3.5 h-3.5 accent-white"
+								data-bind="purgeDisk"
+								data-on:change="$purgePreviewed = false; $purgeStatus = ''"
+							/>
+							Also delete files on disk
+						</label>
+					}
+					<button
+						type="button"
+						class="px-3 py-1.5 text-xs font-sans uppercase tracking-wider border border-white/40 text-white hover:bg-white/10"
+						data-attr:disabled="$purgeActive"
+						data-on:click="$purgeStatus = 'Counting…'; @post('/admin/library/purge-preview')"
+					>Preview</button>
+					<button
+						type="button"
+						class="px-3 py-1.5 text-xs font-sans uppercase tracking-wider border border-red-500/60 text-red-400 hover:bg-red-500/20"
+						data-show="$purgePreviewed && $purgeEligible > 0 && !$purgeActive"
+						data-on:click="if (!confirm('Delete ' + $purgeEligible + ' videos at least ' + $purgeAmount + ' ' + $purgeUnit + ' old? Protected videos and channels stay.' + ($purgeDisk ? ' Deletion and file removal will be scheduled after the recovery period.' : ' Files on disk stay.'))) {} else { $purgeActive = true; $purgeDone = 0; $purgeSkipped = 0; $purgeStatus = 'Starting purge…'; @post('/admin/library/purge') }"
+					>Delete these</button>
+				</div>
+				<p class="mt-3 text-xs font-sans text-muted" data-show="$purgeStatus !== ''" data-text="$purgeStatus"></p>
+				<div data-show="$purgeActive" style="display: none" class="mt-3" role="status" aria-live="polite">
+					<div class="flex items-center justify-between gap-3 mb-2">
+						<span class="text-xs font-sans uppercase tracking-wider text-red-400">Purging</span>
+						<span class="text-xs font-sans text-muted tabular-nums" data-text="$purgeDone + '/' + $purgeTotal + ($purgeSkipped ? ' · ' + $purgeSkipped + ' skipped' : '')"></span>
+					</div>
+					<div class="h-1.5 w-full bg-white/10 overflow-hidden">
+						<div class="h-full bg-red-500" data-style:width="($purgeTotal > 0 ? Math.round(($purgeDone / $purgeTotal) * 100) : 0) + '%'"></div>
+					</div>
+				</div>
+			</section>
+			<section id="settings-release" data-section-panel="release" role="tabpanel" aria-labelledby="storage-tab-release" hidden?={ section != "release" } class="storage-panel border border-white/15 p-6">
+				<h2 class="text-sm font-sans uppercase tracking-wider text-white mb-2">Release cold files</h2>
+				<p class="mb-3 text-xs font-sans text-muted">Schedules source files that are at least this large and have not been played within this many days. A video nobody has opened uses the day Rewind saved it. Protected videos, videos on protected channels, and footage used by clips, projects, or active work are kept. Cleanup also removes playback copies and seek images. The library entry returns when cleanup finishes, and you can download the media again from the video page.</p>
+				<div class="flex flex-wrap items-center gap-3">
+					<label class="flex items-center gap-2 text-xs font-sans text-muted">
+						Idle
+						<input
+							type="text"
+							inputmode="numeric"
+							aria-label="Idle days"
+							class="w-20 px-2 py-1.5 text-sm font-sans border bg-black text-white border-white/20 focus:border-white/40 outline-none"
+							data-bind="storageDays"
+							data-on:input="$storagePreviewed = false; $storageEligible = 0; $storageBytesLabel = ''; $storageStatus = ''; $storageSelected = []"
+						/>
+						days
+					</label>
+					<label class="flex items-center gap-2 text-xs font-sans text-muted">
+						At least
+						<input
+							type="text"
+							inputmode="decimal"
+							aria-label="Minimum size in gigabytes"
+							class="w-20 px-2 py-1.5 text-sm font-sans border bg-black text-white border-white/20 focus:border-white/40 outline-none"
+							data-bind="storageMinGB"
+							data-on:input="$storagePreviewed = false; $storageEligible = 0; $storageBytesLabel = ''; $storageStatus = ''; $storageSelected = []"
+						/>
+						GB
+					</label>
+					<button
+						type="button"
+						class="px-3 py-1.5 text-xs font-sans uppercase tracking-wider border border-white/40 text-white hover:bg-white/10"
+						data-attr:disabled="$storageActive"
+						data-on:click="$storageStatus = 'Counting…'; @post('/admin/library/storage-preview')"
+					>Preview</button>
+					<button
+						type="button"
+						class="px-3 py-1.5 text-xs font-sans uppercase tracking-wider border border-white/40 text-white hover:bg-white/10"
+						data-show="$storagePreviewed && !$storageActive"
+						data-on:click="$storageSelected = window.selectColdOnPage()"
+					>Select page</button>
+					<button
+						type="button"
+						class="px-3 py-1.5 text-xs font-sans uppercase tracking-wider border border-amber-500/60 text-amber-300 hover:bg-amber-500/20"
+						data-show="$storagePreviewed && $storageSelected.length > 0 && !$storageActive"
+						data-on:click="if (!confirm('Release ' + $storageSelected.length + ' videos (' + window.coldBytes(window.coldSelectedBytes($storageSelected)) + ' of source files)? The files, playback copies, and seek images are removed. Each library entry stays. Protected videos stay.')) {} else { $storageMode = 'selected'; $storageActive = true; $storageDone = 0; $storageSkipped = 0; $storageStatus = 'Releasing…'; @post('/admin/library/storage-release') }"
+					>Release selected</button>
+					<button
+						type="button"
+						class="px-3 py-1.5 text-xs font-sans uppercase tracking-wider border border-amber-500/60 text-amber-300 hover:bg-amber-500/20"
+						data-show="$storagePreviewed && $storageEligible > 0 && !$storageActive"
+						data-on:click="if (!confirm('Release ' + $storageEligible + ' videos (' + $storageBytesLabel + ' of source files)? The files, playback copies, and seek images are removed. Each library entry stays. Protected videos stay.')) {} else { $storageMode = 'all'; $storageActive = true; $storageDone = 0; $storageSkipped = 0; $storageStatus = 'Releasing…'; @post('/admin/library/storage-release') }"
+					>Release all matching</button>
+				</div>
+				<p class="mt-3 text-xs font-sans text-muted" data-show="$storageStatus !== ''" data-text="$storageStatus"></p>
+				<div data-show="$storageActive" style="display: none" class="mt-3" role="status" aria-live="polite">
+					<div class="flex items-center justify-between gap-3 mb-2">
+						<span class="text-xs font-sans uppercase tracking-wider text-amber-300">Releasing</span>
+						<span class="text-xs font-sans text-muted tabular-nums" data-text="$storageDone + '/' + $storageTotal + ($storageSkipped ? ' · ' + $storageSkipped + ' skipped' : '')"></span>
+					</div>
+					<div class="h-1.5 w-full bg-white/10 overflow-hidden">
+						<div class="h-full bg-amber-400" data-style:width="($storageTotal > 0 ? Math.round(($storageDone / $storageTotal) * 100) : 0) + '%'"></div>
+					</div>
+				</div>
+				<div id="storage-rows" class="mt-4">
+					<p class="text-xs font-sans text-muted">Preview to list files.</p>
+				</div>
+			</section>
+		</div>
+		<script>
+			window.coldBytes = function(n) {
+				n = Number(n) || 0;
+				if (n < 0) n = 0;
+				var units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+				var i = 0;
+				var v = n;
+				while (v >= 1024 && i < units.length - 1) {
+					v /= 1024;
+					i++;
+				}
+				var digits = 0;
+				if (i > 0) digits = v >= 10 ? 1 : 2;
+				return v.toFixed(digits) + " " + units[i];
+			};
+			window.selectColdOnPage = function() {
+				return Array.from(document.querySelectorAll("#storage-rows input[data-cold-id]")).map(function(el) {
+					el.checked = true;
+					return el.value;
+				}).filter(Boolean);
+			};
+			window.toggleCold = function(ids, id) {
+				var cur = Array.isArray(ids) ? ids.slice() : [];
+				var at = cur.indexOf(id);
+				if (at >= 0) cur.splice(at, 1);
+				else cur.push(id);
+				return cur;
+			};
+			window.coldSelectedBytes = function(ids) {
+				var want = {};
+				(Array.isArray(ids) ? ids : []).forEach(function(id) { want[id] = true; });
+				var total = 0;
+				document.querySelectorAll("#storage-rows input[data-cold-id]").forEach(function(el) {
+					if (want[el.value]) total += Number(el.getAttribute("data-bytes")) || 0;
+				});
+				return total;
+			};
+		</script>
+	}
+}
+
+templ StorageColdRows(rows []StorageColdRow) {
+	<div id="storage-rows" class="mt-4">
+		if len(rows) == 0 {
+			<p class="text-xs font-sans text-muted">No files match.</p>
+		} else {
+			<div class="border border-white/10 overflow-x-auto">
+				<table class="w-full text-left text-xs font-sans">
+					<thead>
+						<tr class="text-muted border-b border-white/10">
+							<th class="p-2"></th>
+							<th class="p-2">Title</th>
+							<th class="p-2">Uploader</th>
+							<th class="p-2">Source</th>
+							<th class="p-2">Last played</th>
+							<th class="p-2">Archived</th>
+							<th class="p-2">Clips</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, row := range rows {
+							<tr class="border-t border-white/10">
+								<td class="p-2">
+									<input
+										type="checkbox"
+										data-cold-id
+										value={ row.ID }
+										data-bytes={ row.Bytes }
+										aria-label={ "Select " + row.Title }
+										data-attr:checked={ "$storageSelected.includes('" + row.ID + "')" }
+										data-on:change={ "$storageSelected = window.toggleCold($storageSelected, '" + row.ID + "')" }
+									/>
+								</td>
+								<td class="p-2">
+									<a href={ templ.SafeURL("/videos/" + row.ID) } class="text-white hover:underline">{ row.Title }</a>
+								</td>
+								<td class="p-2 text-muted">{ row.Uploader }</td>
+								<td class="p-2">{ row.Size }</td>
+								<td class="p-2">{ row.LastPlayed }</td>
+								<td class="p-2">{ row.Archived }</td>
+								<td class="p-2">{ format.Itoa64(row.ClipCount) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	</div>
+}

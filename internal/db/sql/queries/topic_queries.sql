@@ -54,10 +54,41 @@ WHERE NOT stale AND kind = 'window' AND topic_resolved_at IS NULL
 ORDER BY context_windows.updated_at DESC, context_windows.id
 LIMIT sqlc.arg(page_limit);
 
+-- name: ListTopicShorts :many
+SELECT s.id, s.video_id, s.start_ts, s.end_ts, s.title, s.hook,
+       v.title AS video_title, v.uploader, v.channel_row_id
+FROM context_window_topics cwt
+JOIN context_windows parent
+  ON parent.id = cwt.window_id AND NOT parent.stale AND parent.kind = 'window'
+JOIN context_windows s
+  ON s.parent_id = parent.id AND s.video_id = parent.video_id AND NOT s.stale AND s.kind = 'short'
+JOIN videos v ON v.id = s.video_id AND v.tenant_id = cwt.tenant_id
+WHERE cwt.tenant_id = sqlc.arg(tenant_id)
+  AND cwt.topic_slug = sqlc.arg(slug)
+  AND (s.end_ts - s.start_ts) BETWEEN 8 AND 50
+  -- The spoken line (or the short title, when there is no hook) has to name
+  -- this subject. A parent chapter can be tagged with the topic and still
+  -- contain a tangent, and those tangents are not a cross-video track.
+  AND EXISTS (
+    SELECT 1 FROM topic_aliases a
+    WHERE a.tenant_id = cwt.tenant_id
+      AND a.topic_slug = cwt.topic_slug
+      AND length(replace(a.alias_norm, '-', '')) >= 3
+      AND (
+        '-' || regexp_replace(lower(
+          CASE WHEN btrim(s.hook) <> '' THEN s.hook ELSE s.title END
+        ), '[^a-z0-9]+', '-', 'g') || '-'
+      ) LIKE '%-' || a.alias_norm || '-%'
+  )
+ORDER BY s.updated_at DESC, s.id
+LIMIT 80;
+
 -- name: ListTopicWindows :many
 SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary,
-       v.title AS video_title, v.uploader, v.channel_row_id,
-       cwt.match_kind, cwt.raw, t.slug AS topic_slug, t.title AS topic_title
+       v.title AS video_title, v.uploader, v.channel_row_id, v.upload_date,
+       cwt.match_kind, cwt.raw, t.slug AS topic_slug, t.title AS topic_title,
+       COALESCE(cwt.match_score, 0)::float8 AS match_score,
+       cwt.match_reason, cwt.suggested_topic, cwt.suggested_label, cwt.kept
 FROM context_window_topics cwt
 JOIN context_windows cw ON cw.id = cwt.window_id
 JOIN videos v ON v.id = cw.video_id AND v.tenant_id = cwt.tenant_id
@@ -94,6 +125,7 @@ JOIN topics t ON t.tenant_id = b.tenant_id AND t.slug = b.topic_slug
 JOIN context_windows cw ON cw.id = a.window_id AND NOT cw.stale AND cw.kind = 'window'
 JOIN videos v ON v.id = cw.video_id AND v.tenant_id = a.tenant_id
 WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.topic_slug = sqlc.arg(slug)
+  AND (a.kept OR COALESCE(a.match_score, 1) >= 0.6)
 GROUP BY t.slug, t.title
 ORDER BY n DESC, t.title
 LIMIT 12;
@@ -108,20 +140,23 @@ WHERE cwt.window_id = ANY(sqlc.arg(window_ids)::uuid[]) AND cwt.tenant_id = v.te
 ORDER BY t.title, cwt.window_id;
 
 -- name: ListTopicNeighborsForVideo :many
+WITH source_topics AS (
+    SELECT DISTINCT mt.tenant_id, mt.topic_slug, mv.channel_row_id
+    FROM context_windows mine
+    JOIN context_window_topics mt ON mt.window_id = mine.id
+    JOIN videos mv ON mv.id = mine.video_id AND mv.tenant_id = mt.tenant_id
+    WHERE mine.video_id = sqlc.arg(video_id) AND NOT mine.stale
+)
 SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title,
        v.title AS video_title, v.uploader, t.slug AS topic_slug, t.title AS topic_title
-FROM context_windows mine
-JOIN context_window_topics mt ON mt.window_id = mine.id
-JOIN context_window_topics ot ON ot.topic_slug = mt.topic_slug AND ot.tenant_id = mt.tenant_id AND ot.window_id <> mine.id
+FROM source_topics mt
+JOIN context_window_topics ot ON ot.topic_slug = mt.topic_slug AND ot.tenant_id = mt.tenant_id
 JOIN context_windows cw ON cw.id = ot.window_id AND NOT cw.stale AND cw.kind = 'window'
 JOIN videos v ON v.id = cw.video_id AND v.tenant_id = ot.tenant_id
-JOIN videos mv ON mv.id = mine.video_id AND mv.tenant_id = mt.tenant_id
 JOIN topics t ON t.tenant_id = ot.tenant_id AND t.slug = ot.topic_slug
-WHERE mine.video_id = sqlc.arg(video_id)
-  AND NOT mine.stale
-  AND v.id <> mine.video_id
-  AND v.channel_row_id IS DISTINCT FROM mv.channel_row_id
-ORDER BY cw.updated_at DESC, cw.id
+WHERE v.id <> sqlc.arg(video_id)
+  AND v.channel_row_id IS DISTINCT FROM mt.channel_row_id
+ORDER BY cw.updated_at DESC, cw.id, t.slug
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListTopicsNeedingStub :many

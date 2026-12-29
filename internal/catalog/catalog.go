@@ -4,6 +4,8 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -15,6 +17,57 @@ type Feed struct{ Kind, URL string }
 
 // DefaultPageSize is the catalog crawl page width when page_size is unset.
 const DefaultPageSize = 100
+
+// CrawlRequest is one catalog tick: which URL to enumerate, the optional
+// yt-dlp playlist window, and the next_page_index to store after a non-empty page.
+type CrawlRequest struct {
+	URL             string
+	PlaylistStart   int // 0 means do not pass --playlist-start/--playlist-end
+	PlaylistEnd     int
+	NextIndex       int
+	ContinuePartial bool // keep going when a page is shorter than page_size
+}
+
+// CrawlRequestFor plans one tick. Rumble tabs are HTML pages of about 25
+// items; playlist-start would re-walk every earlier page, so each tick
+// requests ?page=N and continues until a page yields nothing.
+func CrawlRequestFor(platform, feedURL string, next, pageSize, overlap int) CrawlRequest {
+	if next < 1 {
+		next = 1
+	}
+	if pageSize <= 0 {
+		pageSize = DefaultPageSize
+	}
+	if strings.EqualFold(strings.TrimSpace(platform), "rumble") {
+		return CrawlRequest{
+			URL:             HTMLPageURL(feedURL, next),
+			NextIndex:       next + 1,
+			ContinuePartial: true,
+		}
+	}
+	start, end := PageRange(next, pageSize, overlap)
+	return CrawlRequest{
+		URL:             feedURL,
+		PlaylistStart:   start,
+		PlaylistEnd:     end,
+		NextIndex:       next + pageSize,
+		ContinuePartial: false,
+	}
+}
+
+// HTMLPageURL pins one Rumble results page. Page 1 includes ?page=1 so the
+// extractor does not walk every later page in a single yt-dlp process.
+func HTMLPageURL(feedURL string, page int) string {
+	feedURL = strings.TrimSpace(feedURL)
+	if page < 1 {
+		page = 1
+	}
+	join := "?"
+	if strings.Contains(feedURL, "?") {
+		join = "&"
+	}
+	return feedURL + join + "page=" + strconv.Itoa(page)
+}
 
 // PageRange returns the inclusive [start, end] playlist indices for a crawl page.
 // next is 1-based next_page_index. The first page has no overlap; later pages
@@ -63,7 +116,36 @@ func Feeds(ch *db.Channel) []Feed {
 		}
 		return []Feed{{"videos", base + "/videos"}, {"shorts", base + "/shorts"}, {"streams", base + "/streams"}}
 	}
+	if ch.Platform == "rumble" {
+		base = rumbleChannelBase(base)
+		return []Feed{
+			{"videos", base + "/videos"},
+			{"shorts", base + "/shorts"},
+			{"streams", base + "/livestreams"},
+			{"exclusive", base + "/exclusive"},
+		}
+	}
 	return []Feed{{"videos", base}}
+}
+
+// rumbleChannelBase drops a tab segment so /c/name/videos and /c/name share feeds.
+// A channel whose slug is itself "videos" (only two path segments) is left alone.
+func rumbleChannelBase(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return strings.TrimRight(raw, "/")
+	}
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(segs) >= 3 {
+		switch strings.ToLower(segs[len(segs)-1]) {
+		case "videos", "shorts", "livestreams", "exclusive":
+			segs = segs[:len(segs)-1]
+			u.Path = "/" + strings.Join(segs, "/")
+		}
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
 }
 
 // IndexChannel creates or refreshes all durable feeds for a channel.

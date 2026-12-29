@@ -33,8 +33,13 @@ func alignmentRequestHandler(sm *auth.SessionManager, dbc *db.DatabaseConnection
 		if err = editorJSON(c, &q); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 		}
-		if q.ExpectedRevision == nil || q.OperationKey == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "expected_revision and operation_key are required")
+		opKey, keyErr := serverOperationKey(c.Request(), q.OperationKey)
+		if keyErr != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, keyErr.Error())
+		}
+		q.OperationKey = opKey
+		if q.ExpectedRevision == nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "expected_revision is required")
 		}
 		r, err := stitch.NewStore(dbc).QueueAlignment(c.Request().Context(), owner, project, *q.ExpectedRevision, q.OperationKey, stitch.Actor{Kind: "user", ID: owner.String(), Name: name}, c.Param("captionID"), q.Language, q.ModelVersion)
 		if err != nil {

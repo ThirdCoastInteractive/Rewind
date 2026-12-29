@@ -12,26 +12,107 @@ import (
 )
 
 const attachCommentersForVideo = `-- name: AttachCommentersForVideo :execrows
-UPDATE video_comments vc
-SET commenter_id = c.id,
+WITH attached AS (
+    UPDATE video_comments vc
+    SET commenter_id = c.id,
+        updated_at = NOW()
+    FROM commenters c
+    WHERE vc.video_id = $1
+      AND vc.commenter_id IS NULL
+      AND c.source = vc.source
+      AND c.author_id = comment_author_id(vc.author_id, vc.author_url)
+    RETURNING vc.commenter_id, vc.author, vc.published_at, vc.created_at
+),
+named AS (
+    INSERT INTO commenter_names (commenter_id, display_name, first_seen, last_seen, n)
+    SELECT
+        commenter_id,
+        btrim(author) AS display_name,
+        MIN(COALESCE(published_at, created_at)) AS first_seen,
+        MAX(COALESCE(published_at, created_at)) AS last_seen,
+        COUNT(*)::bigint AS n
+    FROM attached
+    WHERE commenter_id IS NOT NULL
+      AND author IS NOT NULL
+      AND btrim(author) <> ''
+    GROUP BY commenter_id, btrim(author)
+    ON CONFLICT (commenter_id, display_name) DO UPDATE SET
+        first_seen = LEAST(commenter_names.first_seen, EXCLUDED.first_seen),
+        last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen),
+        n = commenter_names.n + EXCLUDED.n
+    RETURNING commenter_id
+)
+UPDATE commenters c
+SET comment_count = c.comment_count + s.n,
+    first_seen = LEAST(c.first_seen, s.first_seen),
+    last_seen = GREATEST(c.last_seen, s.last_seen),
     updated_at = NOW()
-FROM commenters c
-WHERE vc.video_id = $1
-  AND vc.commenter_id IS NULL
-  AND c.source = vc.source
-  AND c.author_id = comment_author_id(vc.author_id, vc.author_url)
+FROM (
+    SELECT
+        commenter_id,
+        COUNT(*)::bigint AS n,
+        MIN(COALESCE(published_at, created_at)) AS first_seen,
+        MAX(COALESCE(published_at, created_at)) AS last_seen
+    FROM attached
+    WHERE commenter_id IS NOT NULL
+    GROUP BY commenter_id
+) s
+WHERE c.id = s.commenter_id
+  AND (SELECT COUNT(*) FROM named) >= 0
 `
 
 // AttachCommentersForVideo sets video_comments.commenter_id from matching commenters.
+// Counts and name tallies move with the rows just attached. A later pass attaches
+// nothing and adds nothing, so the identity backfill does not rescan every comment
+// those people have ever left.
 //
-//	UPDATE video_comments vc
-//	SET commenter_id = c.id,
+//	WITH attached AS (
+//	    UPDATE video_comments vc
+//	    SET commenter_id = c.id,
+//	        updated_at = NOW()
+//	    FROM commenters c
+//	    WHERE vc.video_id = $1
+//	      AND vc.commenter_id IS NULL
+//	      AND c.source = vc.source
+//	      AND c.author_id = comment_author_id(vc.author_id, vc.author_url)
+//	    RETURNING vc.commenter_id, vc.author, vc.published_at, vc.created_at
+//	),
+//	named AS (
+//	    INSERT INTO commenter_names (commenter_id, display_name, first_seen, last_seen, n)
+//	    SELECT
+//	        commenter_id,
+//	        btrim(author) AS display_name,
+//	        MIN(COALESCE(published_at, created_at)) AS first_seen,
+//	        MAX(COALESCE(published_at, created_at)) AS last_seen,
+//	        COUNT(*)::bigint AS n
+//	    FROM attached
+//	    WHERE commenter_id IS NOT NULL
+//	      AND author IS NOT NULL
+//	      AND btrim(author) <> ''
+//	    GROUP BY commenter_id, btrim(author)
+//	    ON CONFLICT (commenter_id, display_name) DO UPDATE SET
+//	        first_seen = LEAST(commenter_names.first_seen, EXCLUDED.first_seen),
+//	        last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen),
+//	        n = commenter_names.n + EXCLUDED.n
+//	    RETURNING commenter_id
+//	)
+//	UPDATE commenters c
+//	SET comment_count = c.comment_count + s.n,
+//	    first_seen = LEAST(c.first_seen, s.first_seen),
+//	    last_seen = GREATEST(c.last_seen, s.last_seen),
 //	    updated_at = NOW()
-//	FROM commenters c
-//	WHERE vc.video_id = $1
-//	  AND vc.commenter_id IS NULL
-//	  AND c.source = vc.source
-//	  AND c.author_id = comment_author_id(vc.author_id, vc.author_url)
+//	FROM (
+//	    SELECT
+//	        commenter_id,
+//	        COUNT(*)::bigint AS n,
+//	        MIN(COALESCE(published_at, created_at)) AS first_seen,
+//	        MAX(COALESCE(published_at, created_at)) AS last_seen
+//	    FROM attached
+//	    WHERE commenter_id IS NOT NULL
+//	    GROUP BY commenter_id
+//	) s
+//	WHERE c.id = s.commenter_id
+//	  AND (SELECT COUNT(*) FROM named) >= 0
 func (q *Queries) AttachCommentersForVideo(ctx context.Context, videoID pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, attachCommentersForVideo, videoID)
 	if err != nil {
@@ -41,14 +122,24 @@ func (q *Queries) AttachCommentersForVideo(ctx context.Context, videoID pgtype.U
 }
 
 const commentClassifyInputHash = `-- name: CommentClassifyInputHash :one
-SELECT (COALESCE(MAX(c.updated_at), 'epoch'::timestamptz)::text || COUNT(*)::text)::text AS input_hash
+SELECT (
+    COALESCE(MAX(c.published_at), 'epoch'::timestamptz)::text
+    || '|' || COUNT(*)::text
+    || '|' || COALESCE(MAX(c.comment_id), '')
+)::text AS input_hash
 FROM video_comments c
 WHERE c.video_id = $1
 `
 
-// CommentClassifyInputHash fingerprints unscored-input churn for a video.
+// CommentClassifyInputHash fingerprints the comment set, not our own row touches.
+// Linking a commenter sets updated_at, and using that minted a new classify job
+// on every identity-backfill pass.
 //
-//	SELECT (COALESCE(MAX(c.updated_at), 'epoch'::timestamptz)::text || COUNT(*)::text)::text AS input_hash
+//	SELECT (
+//	    COALESCE(MAX(c.published_at), 'epoch'::timestamptz)::text
+//	    || '|' || COUNT(*)::text
+//	    || '|' || COALESCE(MAX(c.comment_id), '')
+//	)::text AS input_hash
 //	FROM video_comments c
 //	WHERE c.video_id = $1
 func (q *Queries) CommentClassifyInputHash(ctx context.Context, videoID pgtype.UUID) (string, error) {
@@ -807,51 +898,99 @@ func (q *Queries) ListWatchlist(ctx context.Context, userID pgtype.UUID) ([]*Lis
 	return items, nil
 }
 
+const lookupCommenters = `-- name: LookupCommenters :many
+SELECT id, display_name, author_id, author_url, comment_count
+FROM commenters
+WHERE ($1::text <> '' AND display_name ILIKE '%' || $1 || '%' ESCAPE '\')
+   OR ($2::text <> '' AND (author_id = $2 OR author_id LIKE $2 || '%' ESCAPE '\'))
+   OR ($3::text <> '' AND author_url = $3)
+ORDER BY comment_count DESC, display_name
+LIMIT 40
+`
+
+type LookupCommentersParams struct {
+	NameLike string `db:"name_like" json:"NameLike"`
+	IDPrefix string `db:"id_prefix" json:"IDPrefix"`
+	URLExact string `db:"url_exact" json:"UrlExact"`
+}
+
+type LookupCommentersRow struct {
+	ID           pgtype.UUID `db:"id" json:"ID"`
+	DisplayName  string      `db:"display_name" json:"DisplayName"`
+	AuthorID     string      `db:"author_id" json:"AuthorID"`
+	AuthorURL    string      `db:"author_url" json:"AuthorUrl"`
+	CommentCount int64       `db:"comment_count" json:"CommentCount"`
+}
+
+// LookupCommenters is the investigate box. Display name uses the trigram
+// index. Author id is equality or a prefix. A pasted profile URL matches
+// author_url exactly. Empty arguments skip that arm.
+//
+//	SELECT id, display_name, author_id, author_url, comment_count
+//	FROM commenters
+//	WHERE ($1::text <> '' AND display_name ILIKE '%' || $1 || '%' ESCAPE '\')
+//	   OR ($2::text <> '' AND (author_id = $2 OR author_id LIKE $2 || '%' ESCAPE '\'))
+//	   OR ($3::text <> '' AND author_url = $3)
+//	ORDER BY comment_count DESC, display_name
+//	LIMIT 40
+func (q *Queries) LookupCommenters(ctx context.Context, arg *LookupCommentersParams) ([]*LookupCommentersRow, error) {
+	rows, err := q.db.Query(ctx, lookupCommenters, arg.NameLike, arg.IDPrefix, arg.URLExact)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*LookupCommentersRow
+	for rows.Next() {
+		var i LookupCommentersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DisplayName,
+			&i.AuthorID,
+			&i.AuthorURL,
+			&i.CommentCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const refreshCommenterStatsForVideo = `-- name: RefreshCommenterStatsForVideo :exec
 UPDATE commenters c
-SET comment_count = s.comment_count,
-    first_seen = s.first_seen,
-    last_seen = s.last_seen,
-    updated_at = NOW()
+SET first_seen = LEAST(c.first_seen, s.first_seen),
+    last_seen = GREATEST(c.last_seen, s.last_seen)
 FROM (
     SELECT
         vc.commenter_id,
-        COUNT(*)::bigint AS comment_count,
         MIN(COALESCE(vc.published_at, vc.created_at)) AS first_seen,
         MAX(COALESCE(vc.published_at, vc.created_at)) AS last_seen
     FROM video_comments vc
-    WHERE vc.commenter_id IN (
-        SELECT DISTINCT vc2.commenter_id
-        FROM video_comments vc2
-        WHERE vc2.video_id = $1
-          AND vc2.commenter_id IS NOT NULL
-    )
+    WHERE vc.video_id = $1
+      AND vc.commenter_id IS NOT NULL
     GROUP BY vc.commenter_id
 ) s
 WHERE c.id = s.commenter_id
 `
 
-// RefreshCommenterStatsForVideo recounts comment_count/first_seen/last_seen for
-// commenters that appear on this video (across all their comments).
+// RefreshCommenterStatsForVideo stretches first/last seen from this video only.
+// comment_count is incremented in AttachCommentersForVideo. Recounting every
+// comment by every commenter on the video was a full-archive scan.
 //
 //	UPDATE commenters c
-//	SET comment_count = s.comment_count,
-//	    first_seen = s.first_seen,
-//	    last_seen = s.last_seen,
-//	    updated_at = NOW()
+//	SET first_seen = LEAST(c.first_seen, s.first_seen),
+//	    last_seen = GREATEST(c.last_seen, s.last_seen)
 //	FROM (
 //	    SELECT
 //	        vc.commenter_id,
-//	        COUNT(*)::bigint AS comment_count,
 //	        MIN(COALESCE(vc.published_at, vc.created_at)) AS first_seen,
 //	        MAX(COALESCE(vc.published_at, vc.created_at)) AS last_seen
 //	    FROM video_comments vc
-//	    WHERE vc.commenter_id IN (
-//	        SELECT DISTINCT vc2.commenter_id
-//	        FROM video_comments vc2
-//	        WHERE vc2.video_id = $1
-//	          AND vc2.commenter_id IS NOT NULL
-//	    )
+//	    WHERE vc.video_id = $1
+//	      AND vc.commenter_id IS NOT NULL
 //	    GROUP BY vc.commenter_id
 //	) s
 //	WHERE c.id = s.commenter_id
@@ -1303,24 +1442,21 @@ SELECT
     MAX(COALESCE(vc.published_at, vc.created_at)) AS last_seen,
     COUNT(*)::bigint AS n
 FROM video_comments vc
-WHERE vc.commenter_id IN (
-    SELECT DISTINCT vc2.commenter_id
-    FROM video_comments vc2
-    WHERE vc2.video_id = $1
-      AND vc2.commenter_id IS NOT NULL
-)
+WHERE vc.video_id = $1
+  AND vc.commenter_id IS NOT NULL
   AND vc.author IS NOT NULL
   AND btrim(vc.author) <> ''
 GROUP BY vc.commenter_id, btrim(vc.author)
 ON CONFLICT (commenter_id, display_name)
 DO UPDATE SET
     first_seen = LEAST(commenter_names.first_seen, EXCLUDED.first_seen),
-    last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen),
-    n = EXCLUDED.n
+    last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen)
 `
 
-// UpsertCommenterNamesForVideo upserts name history for commenters on this video.
-// n is the full grouped count across all of each commenter's comments.
+// UpsertCommenterNamesForVideo records names seen on this video.
+// n is added only for a name this video has not recorded yet. Attach already
+// added n for the rows it just linked, and a conflict here must not replace
+// the running total with this video's count.
 //
 //	INSERT INTO commenter_names (commenter_id, display_name, first_seen, last_seen, n)
 //	SELECT
@@ -1330,20 +1466,15 @@ DO UPDATE SET
 //	    MAX(COALESCE(vc.published_at, vc.created_at)) AS last_seen,
 //	    COUNT(*)::bigint AS n
 //	FROM video_comments vc
-//	WHERE vc.commenter_id IN (
-//	    SELECT DISTINCT vc2.commenter_id
-//	    FROM video_comments vc2
-//	    WHERE vc2.video_id = $1
-//	      AND vc2.commenter_id IS NOT NULL
-//	)
+//	WHERE vc.video_id = $1
+//	  AND vc.commenter_id IS NOT NULL
 //	  AND vc.author IS NOT NULL
 //	  AND btrim(vc.author) <> ''
 //	GROUP BY vc.commenter_id, btrim(vc.author)
 //	ON CONFLICT (commenter_id, display_name)
 //	DO UPDATE SET
 //	    first_seen = LEAST(commenter_names.first_seen, EXCLUDED.first_seen),
-//	    last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen),
-//	    n = EXCLUDED.n
+//	    last_seen = GREATEST(commenter_names.last_seen, EXCLUDED.last_seen)
 func (q *Queries) UpsertCommenterNamesForVideo(ctx context.Context, videoID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, upsertCommenterNamesForVideo, videoID)
 	return err

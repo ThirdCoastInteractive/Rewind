@@ -13,13 +13,24 @@ import (
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
-func requireStitchJobAccess(c echo.Context, sm *auth.SessionManager, job *db.GetStitchJobRow, user pgtype.UUID) error {
-	if job == nil || !job.CreatedBy.Valid || job.CreatedBy.Bytes != user.Bytes {
-		if sm.GetAccessLevel(c.Request()) != auth.AccessAdmin {
-			return echo.NewHTTPError(http.StatusNotFound, "stitch job not found")
+func requireStitchJobAccess(c echo.Context, sm *auth.SessionManager, q *db.Queries, job *db.GetStitchJobRow, user pgtype.UUID) error {
+	if job != nil && job.CreatedBy.Valid && job.CreatedBy.Bytes == user.Bytes {
+		return nil
+	}
+	if c != nil && sm != nil && c.Request() != nil && sm.GetAccessLevel(c.Request()) == auth.AccessAdmin {
+		return nil
+	}
+	if q != nil && c != nil && c.Request() != nil && job != nil && job.ID.Valid && user.Valid {
+		ctx := c.Request().Context()
+		projectID, err := q.StitchJobProjectID(ctx, job.ID)
+		if err == nil && projectID.Valid {
+			granted, grantErr := q.HasStitchEditorGrant(ctx, &db.HasStitchEditorGrantParams{ProjectID: projectID, UserID: user})
+			if grantErr == nil && granted {
+				return nil
+			}
 		}
 	}
-	return nil
+	return echo.NewHTTPError(http.StatusNotFound, "stitch job not found")
 }
 
 func requireStitchJobSources(c echo.Context, q *db.Queries, job *db.GetStitchJobRow) error {
@@ -61,17 +72,30 @@ func requireStitchDocumentSources(c echo.Context, dbc *db.DatabaseConnection, do
 		return echo.NewHTTPError(http.StatusNotFound, "stitch source unavailable")
 	}
 	q := dbc.Queries(c.Request().Context())
+	// Only successful checks are reused within this one request. Timing and
+	// frozen metadata remain validated separately for every segment by Store.
+	requireVideo := func(id pgtype.UUID) error {
+		key := "authorized-video:" + id.String()
+		if seen[key] {
+			return nil
+		}
+		if _, err := common.RequireVideo(c, q, id, plugin.ActionVideoRead); err != nil {
+			return err
+		}
+		seen[key] = true
+		return nil
+	}
 	for _, segment := range document.Segments {
 		if segment.VideoID != "" {
 			var id pgtype.UUID
 			if id.Scan(segment.VideoID) != nil {
 				return echo.NewHTTPError(http.StatusNotFound, "stitch source unavailable")
 			}
-			if _, err := common.RequireVideo(c, q, id, plugin.ActionVideoRead); err != nil {
+			if err := requireVideo(id); err != nil {
 				return err
 			}
 		}
-		if segment.ClipID != "" {
+		if segment.ClipID != "" && !seen["authorized-clip:"+segment.ClipID] {
 			var id pgtype.UUID
 			if id.Scan(segment.ClipID) != nil {
 				return echo.NewHTTPError(http.StatusNotFound, "stitch source unavailable")
@@ -80,9 +104,10 @@ func requireStitchDocumentSources(c echo.Context, dbc *db.DatabaseConnection, do
 			if err != nil {
 				return echo.NewHTTPError(http.StatusNotFound, "stitch source unavailable")
 			}
-			if _, err := common.RequireVideo(c, q, clip.VideoID, plugin.ActionVideoRead); err != nil {
+			if err := requireVideo(clip.VideoID); err != nil {
 				return err
 			}
+			seen["authorized-clip:"+segment.ClipID] = true
 		}
 		if segment.ExportJobID != "" {
 			var id pgtype.UUID

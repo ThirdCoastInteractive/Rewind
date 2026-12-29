@@ -1,0 +1,169 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"time"
+)
+
+type ActivitySession struct {
+	ID, Client, State string
+	Profile           ActivityProfile
+	ProfileUpdated    string
+	LastSeen          time.Time
+	CurrentTool       string
+	ElapsedMS         int64
+}
+type ActivityEvent struct {
+	ID                    int64
+	Session, Tool, Status string
+	Duration              int64
+	Created               time.Time
+	Links                 map[string]string
+	Profile               ActivityProfile
+}
+
+// ActivityProfile is a session's public, self-reported identity and task.
+type ActivityProfile struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	CurrentTask string `json:"current_task"`
+	State       string `json:"state"`
+}
+
+func activityName(p ActivityProfile, clientLabel string) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return clientLabel
+}
+
+type ActivityView struct {
+	Sessions        []ActivitySession
+	Events          []ActivityEvent
+	Session, Status string
+	Before          int64
+	After           int64
+}
+
+templ AgentsPage(username string, view ActivityView) {
+	@Layout("Agents", username) {
+		@Container("") {
+			<div class="space-y-5 py-6">
+				<h1 class="text-3xl font-semibold">Agents</h1>
+				<p class="text-sm opacity-70">Live tool activity and background work. Names and tasks are agent-reported; call activity is observed by Rewind. Idle means no observed call; disconnected clients may have unknown status.</p>
+				<form method="get" action="/agents" class="flex flex-wrap gap-3 items-end">
+					<label>
+						Session
+						<select name="session" class="block bg-black border border-white/30 rounded p-2">
+							<option value="">All sessions</option>
+							for _, s := range view.Sessions {
+								<option value={ s.ID } selected?={ s.ID == view.Session }>{ activityName(s.Profile, s.Client) + " · " + s.ID }</option>
+							}
+						</select>
+					</label>
+					<label>
+						Outcome
+						<select name="status" class="block bg-black border border-white/30 rounded p-2">
+							for _, status := range []string{"", "started", "completed", "failed", "interrupted"} {
+								<option value={ status } selected?={ status == view.Status }>{ activityFilterLabel(status) }</option>
+							}
+						</select>
+					</label>
+					<button class="border rounded p-2" type="submit">Filter</button>
+					<a href="/agents" class="underline">Latest activity</a>
+					if view.Before == 0 {
+						<span class="text-sm">Following live</span>
+					}
+				</form>
+				if view.Before == 0 {
+					<div data-init={ fmt.Sprintf("@get('%s')", activityStreamURL(view)) }></div>
+				}
+				@AgentsActivity(view)
+			</div>
+		}
+	}
+}
+
+func activityFilterLabel(s string) string {
+	if s == "" {
+		return "All outcomes"
+	}
+	return s
+}
+func activityStreamURL(v ActivityView) string {
+	return "/agents/stream?session=" + url.QueryEscape(v.Session) + "&status=" + url.QueryEscape(v.Status)
+}
+func activityOlderURL(v ActivityView) string {
+	if len(v.Events) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("/agents?session=%s&status=%s&before=%d", url.QueryEscape(v.Session), url.QueryEscape(v.Status), v.Events[len(v.Events)-1].ID)
+}
+
+templ AgentsActivity(view ActivityView) {
+	<section id="agents-activity" class="space-y-6" aria-live="polite">
+		<div class="grid gap-3 md:grid-cols-3">
+			for _, s := range view.Sessions {
+				<a class="border border-white/20 rounded p-3 block" href={ templ.SafeURL("/agents?session=" + url.QueryEscape(s.ID)) }>
+					<strong>{ activityName(s.Profile, s.Client) }</strong><span class="float-right text-sm">Observed: { s.State }</span>
+					if s.Profile.Name != "" {
+						<p class="text-xs opacity-70">{ s.Client }</p>
+					}
+					if s.Profile.Description != "" {
+						<p class="text-sm break-words">{ s.Profile.Description }</p>
+					}
+					if s.Profile.CurrentTask != "" {
+						<p class="text-sm break-words">Task: { s.Profile.CurrentTask }</p>
+					}
+					if s.Profile.State != "" {
+						<p class="text-xs opacity-70">Agent-reported: { s.Profile.State }</p>
+					}
+					if s.ProfileUpdated != "" {
+						<p class="text-xs opacity-60">Status updated { s.ProfileUpdated }</p>
+					}
+					<p class="text-xs opacity-60 break-all">{ s.ID }</p>
+					<p class="text-xs opacity-70">Last observed { s.LastSeen.UTC().Format(time.RFC3339) }</p>
+					if s.CurrentTool != "" {
+						<p class="text-sm">{ s.CurrentTool } · { fmt.Sprintf("%.1fs elapsed", float64(s.ElapsedMS)/1000) }</p>
+					}
+				</a>
+			}
+		</div>
+		<div class="overflow-x-auto border border-white/20 rounded">
+			<table class="w-full text-sm text-left">
+				<thead><tr><th class="p-3">Time (UTC)</th><th>Agent / task</th><th>Action</th><th>Outcome</th><th>Duration</th><th>Resources</th></tr></thead>
+				<tbody>
+					for _, e := range view.Events {
+						<tr class="border-t border-white/10">
+							<td class="p-3 whitespace-nowrap">{ e.Created.UTC().Format("15:04:05") }</td>
+							<td class="max-w-sm break-words" title={ e.Session }>
+								<a class="underline" href={ templ.SafeURL("/agents?session=" + url.QueryEscape(e.Session)) }>{ activityName(e.Profile, e.Session) }</a>
+								if e.Profile.CurrentTask != "" {
+									<p class="text-xs opacity-70">{ e.Profile.CurrentTask }</p>
+								}
+							</td>
+							<td>{ e.Tool }</td>
+							<td>{ e.Status }</td>
+							<td>{ fmt.Sprintf("%.1fs",float64(e.Duration)/1000) }</td>
+							<td>
+								for label, path := range e.Links {
+									<a class="underline mr-3" href={ templ.SafeURL(path) }>{ label }</a>
+								}
+							</td>
+						</tr>
+					}
+					if len(view.Events)==0 {
+						<tr><td colspan="6" class="p-6 opacity-70">No recorded actions match these filters. External activity is recorded from deployment onward.</td></tr>
+					}
+				</tbody>
+			</table>
+		</div>
+		if view.Before==0 && len(view.Events)>0 {
+			<a class="underline mr-4" href={ templ.SafeURL(fmt.Sprintf("/agents?session=%s&status=%s&before=%d", url.QueryEscape(view.Session), url.QueryEscape(view.Status), view.Events[0].ID+1)) }>Pause live</a>
+		}
+		if len(view.Events)==50 {
+			<a class="underline" href={ templ.SafeURL(activityOlderURL(view)) }>Older actions</a>
+		}
+	</section>
+}

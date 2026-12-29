@@ -4,10 +4,16 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
+
+// speechlessAudioBitrate is the highest audio bitrate treated as digital
+// silence. Empty AAC and Opus tracks sit near 1–3 kb/s. Speech in this
+// archive is above 12 kb/s.
+const speechlessAudioBitrate int64 = 8000
 
 // ============================================================================
 // PROBE INFO - Parsed ffprobe output
@@ -121,6 +127,26 @@ func (p *ProbeInfo) VideoStreams() []ProbeStream {
 		}
 	}
 	return out
+}
+
+// Speechless reports that the probe has no audio a person could speak on.
+// No audio streams is silence. An audio stream counts only when its bitrate
+// is present and below the silence floor. A missing or zero bitrate keeps the word-timing path.
+func (p *ProbeInfo) Speechless() bool {
+	if p == nil {
+		return false
+	}
+	streams := p.AudioStreams()
+	if len(streams) == 0 {
+		return true
+	}
+	for _, stream := range streams {
+		rate, err := strconv.ParseInt(strings.TrimSpace(stream.BitRate), 10, 64)
+		if err != nil || rate <= 0 || rate >= speechlessAudioBitrate {
+			return false
+		}
+	}
+	return true
 }
 
 // AudioStreams returns all audio-type streams.

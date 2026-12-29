@@ -20,35 +20,44 @@ type Pagination struct {
 	HasNext     bool
 }
 
-// PaginationControls renders prev/next navigation with page info
+func videoPageNumbers(p Pagination) []int {
+	start := max(1, min(p.CurrentPage-2, p.TotalPages-4))
+	pages := make([]int, 0, 5)
+	for page := start; page <= min(p.TotalPages, start+4); page++ {
+		pages = append(pages, page)
+	}
+	return pages
+}
+
+templ videoPageButton(page int, label string, title string, disabled bool) {
+	<button type="button" disabled?={ disabled } data-library-page={ strconv.Itoa(page) } title={ title } aria-label={ title }>{ label }</button>
+}
+
 templ PaginationControls(p Pagination) {
-	<nav id="videos-pagination" class="flex items-center justify-between border-t-2 border-white/10 pt-4 mt-6" aria-label="Pagination">
-		<div class="text-sm font-mono text-white/60">
-			Page { strconv.Itoa(p.CurrentPage) } of { strconv.Itoa(p.TotalPages) }
-			<span class="text-white/40">({ strconv.Itoa(p.TotalItems) } videos)</span>
-		</div>
-		<div class="flex gap-2">
-			if p.HasPrev {
-				<button
-					type="button"
-					class="px-3 py-1.5 border-2 border-white/20 hover:border-white/40 text-sm font-mono uppercase active:scale-95 transition-all"
-					data-on:click={ fmt.Sprintf("document.getElementById('videos-page')?.scrollIntoView({behavior:'smooth'}); $page = %d; window.updateVideoListUrl && window.updateVideoListUrl($q, $sort, $duration, $uploader, $tagsText, $dateType, $dateFrom, $dateTo, $hasClips, $hasMarkers, $page, $pageSize); @get('/api/videos/index')", p.CurrentPage-1) }
-				>
-					@Icon("arrow-left", "mr-1")
-					Prev
-				</button>
-			}
-			if p.HasNext {
-				<button
-					type="button"
-					class="px-3 py-1.5 border-2 border-white/20 hover:border-white/40 text-sm font-mono uppercase active:scale-95 transition-all"
-					data-on:click={ fmt.Sprintf("document.getElementById('videos-page')?.scrollIntoView({behavior:'smooth'}); $page = %d; window.updateVideoListUrl && window.updateVideoListUrl($q, $sort, $duration, $uploader, $tagsText, $dateType, $dateFrom, $dateTo, $hasClips, $hasMarkers, $page, $pageSize); @get('/api/videos/index')", p.CurrentPage+1) }
-				>
-					Next
-					@Icon("arrow-right", "ml-1")
-				</button>
-			}
-		</div>
+	<nav id="videos-pagination" class="library-pagination" aria-label="Video pages" data-current-page={ strconv.Itoa(p.CurrentPage) } data-total-pages={ strconv.Itoa(p.TotalPages) }>
+		<span class="library-page-count" aria-live="polite">
+			{ fmt.Sprintf("Page %d of %d (%d videos)",p.CurrentPage,p.TotalPages,p.TotalItems) }
+		</span>
+		if p.TotalPages>1 {
+			<div class="library-page-buttons">
+				@videoPageButton(1, "«", "First page", !p.HasPrev)
+				@videoPageButton(p.CurrentPage-1, "Prev", "Previous page", !p.HasPrev)
+				for _,page:=range videoPageNumbers(p) {
+					if page==p.CurrentPage {
+						<button type="button" aria-current="page" aria-label={ fmt.Sprintf("Page %d", page) }>{ strconv.Itoa(page) }</button>
+					} else {
+						@videoPageButton(page, strconv.Itoa(page), fmt.Sprintf("Page %d", page), false)
+					}
+				}
+				@videoPageButton(p.CurrentPage+1, "Next", "Next page", !p.HasNext)
+				@videoPageButton(p.TotalPages, "»", "Last page", !p.HasNext)
+			</div>
+			<form class="library-page-jump">
+				<label for="library-jump">Jump to</label>
+				<input id="library-jump" type="number" inputmode="numeric" min="1" max={ strconv.Itoa(p.TotalPages) } required/>
+				<button type="submit">Go</button>
+			</form>
+		}
 	</nav>
 }
 
@@ -62,7 +71,7 @@ templ PageSizeSelector(current int) {
 				type="button"
 				class="hover:text-white transition-colors"
 				data-class={ fmt.Sprintf("{'text-white': $pageSize == %d}", size) }
-				data-on:click={ fmt.Sprintf("window.scrollToVideosTop && window.scrollToVideosTop(); $pageSize = %d; $page = 1; window.saveVideoListPrefs && window.saveVideoListPrefs($q, $sort, $duration, $uploader, $tagsText, $dateType, $dateFrom, $dateTo, $hasClips, $hasMarkers, $page, $pageSize); @get('/api/videos/index')", size) }
+				data-on:click={ fmt.Sprintf("window.scrollToVideosTop && window.scrollToVideosTop(); $pageSize = %d; $page = 1; window.saveVideoListPrefs && window.saveVideoListPrefs($q, $sort, $duration, $uploader, $tagsText, $dateType, $dateFrom, $dateTo, $hasClips, $hasMarkers, $page, $pageSize); window.refreshVideoIndex()", size) }
 			>
 				{ strconv.Itoa(size) }
 			</button>

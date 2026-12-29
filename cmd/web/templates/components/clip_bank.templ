@@ -46,9 +46,10 @@ templ ClipExportStatus(clipID string, text string, state string, downloadURL str
 // variant: "watch" | "cut"
 // Pure SSR + DataStar - no custom JavaScript
 templ ClipRow(clip *db.Clip, variant string) {
+	{{ discardInfo, isDiscarded := discardedClip(ctx, clip.ID.String()) }}
 	if variant == "cut" {
 		<div
-			class="flex flex-nowrap items-center gap-2 text-sm border-b border-white/10 py-1 transition-all cursor-pointer"
+			class={ templ.Classes("flex flex-nowrap items-center gap-2 text-sm border-b border-white/10 py-1 transition-all cursor-pointer", templ.KV("opacity-40 grayscale", isDiscarded)) }
 			data-clip-row
 			data-clip-id={ clip.ID.String() }
 			data-range-start={ fmt.Sprintf("%.3f", clip.StartTs) }
@@ -57,16 +58,22 @@ templ ClipRow(clip *db.Clip, variant string) {
 			data-class={ fmt.Sprintf("{'bg-white/10 border-white/30': $_selectedClipId === '%s', 'hover:bg-white/5': $_selectedClipId !== '%s'}", clip.ID.String(), clip.ID.String()) }
 		>
 			@ClipRowContent(clip, variant)
+			if isDiscarded {
+				<span class="text-xs text-white/40" title={ discardInfo.Reason }>Discarded: { discardInfo.Reason } · { discardInfo.Author } · { discardInfo.Created.Format("2006-01-02 15:04") }</span>
+			}
 		</div>
 	} else {
 		<div
-			class="flex flex-nowrap items-center gap-2 text-sm border-b border-white/10 py-1 hover:bg-white/5 transition-all"
+			class={ templ.Classes("flex flex-nowrap items-center gap-2 text-sm border-b border-white/10 py-1 hover:bg-white/5 transition-all", templ.KV("opacity-40 grayscale", isDiscarded)) }
 			data-clip-row
 			data-clip-id={ clip.ID.String() }
 			data-range-start={ fmt.Sprintf("%.3f", clip.StartTs) }
 			data-range-end={ fmt.Sprintf("%.3f", clip.EndTs) }
 		>
 			@ClipRowContent(clip, variant)
+			if isDiscarded {
+				<span class="text-xs text-white/40" title={ discardInfo.Reason }>Discarded: { discardInfo.Reason } · { discardInfo.Author } · { discardInfo.Created.Format("2006-01-02 15:04") }</span>
+			}
 		</div>
 	}
 }
@@ -158,15 +165,31 @@ templ ClipRowContent(clip *db.Clip, variant string) {
 			</button>
 		}
 		@ClipExportStatus(clip.ID.String(), "", "", "")
-		<button
-			type="button"
-			class="px-1 py-0.5 text-xs font-mono uppercase transition-all border-2 bg-transparent text-white/60 border-white/10 hover:border-red-500/40 hover:text-red-500 active:scale-95"
-			data-on:click={ fmt.Sprintf("confirm('Delete this clip?') && @delete('/api/clips/%s')", clip.ID.String()) }
-			data-indicator:deleting
-			data-attr:disabled="$deleting"
-		>
-			<i class="fa-sharp fa-solid fa-trash" aria-hidden="true"></i>
-		</button>
+		if canManageClip(ctx,clip) {
+			if variant == "cut" {
+				<details>
+					<summary class="px-1 text-xs text-white/50 cursor-pointer">Discard</summary>
+					<form id={ "discard-clip-" + clip.ID.String() } method="post" action="/api/discards" class="absolute z-20 bg-black border border-white/20 p-2 space-y-1" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+						<input type="hidden" name="item_type" value="clip"/><input type="hidden" name="item_identity" value={ clip.ID.String() }/>
+						<label class="sr-only" for={ "discard-clip-reason-" + clip.ID.String() }>Discard reason</label><input id={ "discard-clip-reason-" + clip.ID.String() } class="form-input" name="reason" required placeholder="Why discard this clip?"/>
+						<button type="submit" class="ghost-btn-sm">Record discard</button>
+					</form>
+				</details>
+			}
+			<button
+				type="button"
+				class="px-1 py-0.5 text-xs font-mono uppercase transition-all border-2 bg-transparent text-white/60 border-white/10 hover:border-red-500/40 hover:text-red-500 active:scale-95"
+				data-on:click={ fmt.Sprintf("confirm('Delete this clip?') && @delete('/api/clips/%s')", clip.ID.String()) }
+				data-indicator:deleting
+				data-attr:disabled="$deleting"
+			>
+				<i class="fa-sharp fa-solid fa-trash" aria-hidden="true"></i>
+			</button>
+		} else {
+			<form id={ "copy-bank-" + clip.ID.String() } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Studio-Action':'true'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/clips/" + clip.ID.String() + "/copy") }>
+				<button type="submit" class="text-xs underline" aria-label="Copy clip to Mine">Copy</button>@ActionError()
+			</form>
+		}
 	</div>
 }
 

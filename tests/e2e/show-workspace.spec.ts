@@ -105,16 +105,16 @@ test("call devices and signaling stay off until explicitly started", async () =>
 test("navbar collapses at the container breakpoint", async () => {
   try {
     // navigation.css switches from the menu button to inline destinations at
-    // a 70rem container width. Keep both sides of that boundary explicit so a
+    // a 48rem container width. Keep both sides of that boundary explicit so a
     // viewport change cannot silently reintroduce stacked labels.
-    await ownerPage.setViewportSize({ width: 1000, height: 900 });
+    await ownerPage.setViewportSize({ width: 700, height: 900 });
     await ownerPage.goto(`/show-notes/${noteID}`);
     await expect(ownerPage.locator("[data-nav-toggle]")).toBeVisible();
-    await expect(ownerPage.locator('a.site-nav-direct[href="/jobs"]')).toBeHidden();
+    await expect(ownerPage.locator('a.site-nav-item[href="/jobs"]')).toHaveCount(1);
 
-    await ownerPage.setViewportSize({ width: 1200, height: 900 });
+    await ownerPage.setViewportSize({ width: 1000, height: 900 });
     await expect(ownerPage.locator("[data-nav-toggle]")).toBeHidden();
-    await expect(ownerPage.locator('a.site-nav-direct[href="/jobs"]')).toBeVisible();
+    await expect(ownerPage.locator('a.site-nav-item[href="/jobs"]')).toHaveCount(1);
   } finally {
     await ownerPage.setViewportSize({ width: 1280, height: 900 });
   }

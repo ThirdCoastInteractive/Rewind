@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -198,8 +199,6 @@ func TestEnsureVisionSkipsMatchingStamp(t *testing.T) {
 	if err := os.WriteFile(lock, []byte("fastapi==0.115.12\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("VISION_LOCK", lock)
-	t.Setenv("VISION_DEVICE", "cpu")
 	venv := filepath.Join(dir, "vision", "bin")
 	if err := os.MkdirAll(venv, 0o755); err != nil {
 		t.Fatal(err)
@@ -215,7 +214,57 @@ func TestEnsureVisionSkipsMatchingStamp(t *testing.T) {
 	if err := writeStamp(dir, "vision", stamp); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureVision(context.Background(), dir); err != nil {
+	var checks int
+	run := func(_ context.Context, name string, args ...string) error {
+		if name == filepath.Join(dir, "vision", "bin", "python") && len(args) == 2 && args[0] == "-c" {
+			checks++
+			if args[1] != visionImportCheck {
+				t.Fatalf("unexpected vision import validation: %q", args[1])
+			}
+		}
+		return nil
+	}
+	if err := ensureVisionWith(context.Background(), dir, lock, stamp, onnxruntimeCPU, "unused-python", run); err != nil {
 		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("expected exactly one import validation, got %d", checks)
+	}
+}
+
+func TestEnsureVisionRepairsStampWhenImportsFail(t *testing.T) {
+	dir := t.TempDir()
+	lock := filepath.Join(dir, "requirements.lock")
+	if err := os.WriteFile(lock, []byte("insightface==0.7.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := "vision=test " + onnxruntimeCPU
+	if err := writeStamp(dir, "vision", stamp); err != nil {
+		t.Fatal(err)
+	}
+	var installed, validated bool
+	run := func(_ context.Context, name string, args ...string) error {
+		if name == "python" && len(args) == 2 && args[0] == "-m" && args[1] == "venv" {
+			installed = true
+			return os.MkdirAll(filepath.Join(dir, "vision", "bin"), 0o755)
+		}
+		if strings.HasSuffix(name, filepath.Join("vision", "bin", "pip")) {
+			installed = true
+			joined := fmt.Sprint(args)
+			if !strings.Contains(joined, lock) || strings.Contains(joined, filepath.Join(dir, "requirements.txt")) {
+				t.Fatalf("runtime install must use the complete single lock file: %v", args)
+			}
+		}
+		if strings.HasSuffix(name, filepath.Join("vision", "bin", "python")) && len(args) == 2 && args[0] == "-c" {
+			validated = true
+			return nil
+		}
+		return nil
+	}
+	if err := ensureVisionWith(context.Background(), dir, lock, stamp, onnxruntimeCPU, "python", run); err != nil {
+		t.Fatal(err)
+	}
+	if !installed || !validated {
+		t.Fatalf("expected repair install and import validation (installed=%t validated=%t)", installed, validated)
 	}
 }

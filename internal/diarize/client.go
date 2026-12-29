@@ -17,8 +17,11 @@ import (
 const (
 	ModelNemotron3 = "nemotron-3"
 	PromptVersion  = "nemotron3-offline-v1"
-	Priority       = 450
-	MaxSpeakers    = 8
+	// Priority is parked archive work. Claim stops below 200 unless catchup is on.
+	Priority = 450
+	// RunnablePriority is explicit speaker work a worker will claim.
+	RunnablePriority = 100
+	MaxSpeakers      = 20
 )
 
 // Client never downloads weights. Missing weights surface as waiting_model.
@@ -49,6 +52,9 @@ type Turn struct {
 	Start   float64 `json:"start"`
 	End     float64 `json:"end"`
 	Speaker string  `json:"speaker"`
+	// Pooled labels cover multiple unlinked voices at the speaker limit.
+	// Use their timing to exclude crosstalk, never as identity evidence.
+	Pooled bool `json:"pooled,omitempty"`
 }
 
 // FromEnv creates the configured client. An empty URL disables diarization calls.
@@ -115,17 +121,38 @@ func (c *Client) Install(ctx context.Context, model string) error {
 }
 
 // Diarize runs the offline profile on a 16 kHz mono WAV the caller just wrote.
-func (c *Client) Diarize(ctx context.Context, audioPath, model, device string) ([]Turn, string, error) {
+// maxSpeakers of 0 means MaxSpeakers. Any other value is clamped to 1..MaxSpeakers.
+func (c *Client) Diarize(ctx context.Context, audioPath, model, device string, maxSpeakers int) ([]Turn, string, error) {
+	return c.DiarizeRegions(ctx, audioPath, model, device, maxSpeakers, nil)
+}
+
+// Region is an absolute source interval omitted from speaker inference.
+type Region struct {
+	Start float64 `json:"start_ts"`
+	End   float64 `json:"end_ts"`
+}
+
+// DiarizeRegions skips verified music-only regions without shifting the source clock.
+func (c *Client) DiarizeRegions(ctx context.Context, audioPath, model, device string, maxSpeakers int, excluded []Region) ([]Turn, string, error) {
 	if model == "" {
 		model = ModelNemotron3
 	}
 	if device != "cuda" {
 		device = "cpu"
 	}
-	raw, err := json.Marshal(map[string]string{
-		"audio_path": audioPath,
-		"model":      model,
-		"device":     device,
+	maxSpeakers = clampMaxSpeakers(maxSpeakers)
+	raw, err := json.Marshal(struct {
+		AudioPath   string   `json:"audio_path"`
+		Model       string   `json:"model"`
+		Device      string   `json:"device"`
+		MaxSpeakers int      `json:"max_speakers"`
+		Excluded    []Region `json:"excluded_regions,omitempty"`
+	}{
+		AudioPath:   audioPath,
+		Model:       model,
+		Device:      device,
+		MaxSpeakers: maxSpeakers,
+		Excluded:    excluded,
 	})
 	if err != nil {
 		return nil, "", err
@@ -147,7 +174,48 @@ func (c *Client) Diarize(ctx context.Context, audioPath, model, device string) (
 	return out.Turns, out.Fingerprint, nil
 }
 
-// ValidateTurns rejects a ninth speaker and inverted times.
+// ClampTurns keeps turns inside an integer video duration.
+// A turn that starts before the duration and ends after it is cut to the duration.
+// A turn that starts at or after the duration is removed.
+// A nil or non-positive duration returns a copy of the turns.
+func ClampTurns(turns []Turn, durationSeconds *int32) []Turn {
+	if durationSeconds == nil || *durationSeconds <= 0 {
+		out := make([]Turn, len(turns))
+		copy(out, turns)
+		return out
+	}
+	limit := float64(*durationSeconds)
+	out := make([]Turn, 0, len(turns))
+	for _, turn := range turns {
+		if turn.Start >= limit {
+			continue
+		}
+		if turn.End > limit {
+			turn.End = limit
+		}
+		if turn.End <= turn.Start {
+			continue
+		}
+		out = append(out, turn)
+	}
+	return out
+}
+
+// clampMaxSpeakers maps 0 to the default cap and keeps every other value in 1..MaxSpeakers.
+func clampMaxSpeakers(n int) int {
+	if n == 0 {
+		return MaxSpeakers
+	}
+	if n < 1 {
+		return 1
+	}
+	if n > MaxSpeakers {
+		return MaxSpeakers
+	}
+	return n
+}
+
+// ValidateTurns rejects a speaker outside speaker_0..speaker_19 and inverted times.
 func ValidateTurns(turns []Turn) error {
 	for _, turn := range turns {
 		if turn.End <= turn.Start {
@@ -155,7 +223,7 @@ func ValidateTurns(turns []Turn) error {
 		}
 		index, ok := speakerIndex(turn.Speaker)
 		if !ok || index < 0 || index >= MaxSpeakers {
-			return fmt.Errorf("diarize speaker %q is outside speaker_0..speaker_7", turn.Speaker)
+			return fmt.Errorf("diarize speaker %q is outside speaker_0..speaker_19", turn.Speaker)
 		}
 	}
 	return nil

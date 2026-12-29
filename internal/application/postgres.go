@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -57,6 +58,10 @@ func OpenDBPoolWithRetry(ctx context.Context, conf config.Config) (*pgxpool.Pool
 
 		if err = pool.Ping(pingCtx); err == nil {
 			cancel()
+			if statsErr := otelpgx.RecordStats(pool); statsErr != nil {
+				pool.Close()
+				return nil, fmt.Errorf("record PostgreSQL pool telemetry: %w", statsErr)
+			}
 			fmt.Printf("Pinged to database at %s\n", cfg.ConnConfig.Host)
 			return pool, nil
 		}
@@ -74,7 +79,10 @@ func OpenDBPoolWithRetry(ctx context.Context, conf config.Config) (*pgxpool.Pool
 }
 
 func configurePool(cfg *pgxpool.Config) {
-	cfg.ConnConfig.Tracer = &SlowQueryTracer{Threshold: slowQueryThreshold}
+	cfg.ConnConfig.Tracer = &slowAndOTelQueryTracer{
+		Tracer: otelpgx.NewTracer(),
+		slow:   &SlowQueryTracer{Threshold: slowQueryThreshold},
+	}
 
 	// pgx v5.9 dropped the default tsvector codec. Register a text codec for
 	// OID 3614 on every new connection so SELECTs that pull tsvector columns

@@ -1,62 +1,37 @@
-"""Start the Rewind stack, rebuilding only services whose sources are newer than the image.
+"""Build and start the source-build stack in docker-compose.dev.yml.
 
-`make up` is the normal path. Pass --rebuild to force every service, --force
-SERVICE to force one, or --no-build to start whatever is already built.
+`make up` is the local workflow. Docker's layer cache decides which image
+steps rerun. People installing Rewind run `docker compose up -d` and pull
+published images instead.
+
+Pass --service rewind to build and start only the web image, or --no-build to
+start what is already built.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-
-# What actually lands in each image. cmd/ml changes do not rebuild rewind.
-SOURCES = {
-    "postgres": [
-        "docker/postgres-vector.Dockerfile",
-    ],
-    "rewind": [
-        "rewind.Dockerfile",
-        "go.mod",
-        "go.sum",
-        "cmd/web",
-        "cmd/show-note-workspace",
-        "cmd/downloader",
-        "cmd/ingest",
-        "cmd/encoder",
-        "cmd/sfu",
-        "cmd/pg-migrator",
-        "pkg",
-        "internal",
-        "static/dist",
-    ],
-    "rewind-ml": [
-        "ml.Dockerfile",
-        "go.mod",
-        "go.sum",
-        "cmd/ml",
-        "internal",
-        "pkg",
-        "services/vision",
-        "services/textcls",
-        "services/alignment",
-        "services/diarize",
-    ],
-}
-
-SKIP_DIRS = {".git", "__pycache__", "node_modules", "testdata", ".venv"}
+SERVICES = ("postgres", "rewind", "rewind-ml")
 
 HOST_DIRS = [
     "bin/runtime",
     "bin/models/whisper",
     "bin/models/ollama",
+    "bin/models/gguf",
+    "bin/model-catalog",
+    "bin/model-secrets",
     "bin/models/vision",
     "bin/models/diarize",
+    "bin/models/audio_events",
+    "bin/dev/clickstack/data",
+    "bin/dev/clickstack/logs",
     "bin/spool",
     "bin/exports",
 ]
@@ -90,10 +65,25 @@ def wants_gpu(env: dict[str, str]) -> bool:
 def compose_env() -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("BUILDX_BUILDER", "rewind")
+    merged = merged_env()
+    # The GPU overlay no longer selects a Dockerfile target. The dev compose
+    # file interpolates ML_RUNTIME, so a CUDA device still builds runtime-cuda.
+    if wants_gpu(merged):
+        runtime = merged.get("ML_RUNTIME", "").lower()
+        if "rocm" not in runtime and runtime != "runtime-cuda":
+            env["ML_RUNTIME"] = "runtime-cuda"
     if env.get("COMPOSE_FILE"):
         return env
-    files = ["docker-compose.yml"]
-    if wants_gpu(merged_env()):
+    dev = ROOT / "docker-compose.dev.yml"
+    if not dev.is_file():
+        print("docker-compose.dev.yml is missing.", file=sys.stderr)
+        print("make up builds from source. Install published images with: docker compose up -d", file=sys.stderr)
+        raise SystemExit(1)
+    files = ["docker-compose.dev.yml"]
+    observability = ROOT / "docker-compose.observability.yml"
+    if observability.is_file():
+        files.append(observability.name)
+    if wants_gpu(merged):
         files.append("docker-compose.gpu.yml")
     override = ROOT / "docker-compose.override.yml"
     if override.is_file() and override.name not in files:
@@ -108,122 +98,84 @@ def compose(args: list[str], env: dict[str, str], check: bool = True) -> subproc
     return subprocess.run(cmd, cwd=ROOT, env=env, check=check)
 
 
-def parse_created(raw: str) -> float | None:
-    text = raw.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    if "." in text:
-        head, rest = text.split(".", 1)
-        digits = ""
-        tz = ""
-        for i, ch in enumerate(rest):
-            if ch.isdigit():
-                digits += ch
-            else:
-                tz = rest[i:]
-                break
-        text = head + "." + (digits + "000000")[:6] + tz
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
-
-
-def newest_mtime(rel_paths: list[str]) -> float:
-    newest = 0.0
-    for rel in rel_paths:
-        path = ROOT / rel
-        if path.is_file():
-            newest = max(newest, path.stat().st_mtime)
-            continue
-        if not path.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(path):
-            dirnames[:] = [name for name in dirnames if name not in SKIP_DIRS]
-            for name in filenames:
-                newest = max(newest, (Path(dirpath) / name).stat().st_mtime)
-    return newest
-
-
-def image_created(service: str, env: dict[str, str]) -> float | None:
-    proc = subprocess.run(
-        ["docker", "compose", "images", "-q", service],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    ids = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    if not ids:
-        return None
-    inspect = subprocess.run(
-        ["docker", "inspect", "-f", "{{.Created}}", ids[-1]],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if inspect.returncode != 0:
-        return None
-    return parse_created(inspect.stdout)
-
-
-def stale_services(env: dict[str, str], force: set[str], rebuild_all: bool) -> list[str]:
-    stale: list[str] = []
-    for service, paths in SOURCES.items():
-        if rebuild_all or service in force:
-            stale.append(service)
-            continue
-        created = image_created(service, env)
-        src = newest_mtime(paths)
-        if created is None:
-            print(f"{service}: no image, will build", flush=True)
-            stale.append(service)
-        elif src > created:
-            print(f"{service}: sources newer than image, will rebuild", flush=True)
-            stale.append(service)
-        else:
-            print(f"{service}: up to date", flush=True)
-    return stale
-
-
 def ensure_host_dirs() -> None:
     for rel in HOST_DIRS:
         (ROOT / rel).mkdir(parents=True, exist_ok=True)
 
 
+def ensure_clickstack_secrets() -> None:
+    """Persist local ClickStack ingestion and session secrets in the ignored .env file."""
+    env_path = ROOT / ".env"
+    merged = merged_env()
+    missing = {
+        name: secrets.token_hex(32)
+        for name in ("CLICKSTACK_API_KEY", "CLICKSTACK_SESSION_SECRET")
+        if not merged.get(name, "").strip()
+    }
+    if not missing:
+        return
+
+    with env_path.open("a", encoding="utf-8", newline="\n") as env_file:
+        if env_path.stat().st_size:
+            env_file.write("\n")
+        env_file.write("# Local ClickStack secrets (created by make up).\n")
+        for name, value in missing.items():
+            env_file.write(f"{name}={value}\n")
+    print("Created missing local ClickStack secrets in .env.", flush=True)
+
+
+def build_targets(args: argparse.Namespace) -> list[str]:
+    if args.no_build:
+        return []
+    if args.service:
+        return [args.service]
+    if args.force and not args.rebuild:
+        return list(dict.fromkeys(args.force))
+    return list(SERVICES)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rebuild", action="store_true", help="rebuild every service")
-    parser.add_argument("--force", action="append", default=[], metavar="SERVICE",
-                        help="force rebuild of one service (repeatable)")
-    parser.add_argument("--no-build", action="store_true", help="never rebuild, just start")
-    parser.add_argument("--dry-run", action="store_true", help="print rebuild decisions and exit")
+    parser.add_argument("--rebuild", action="store_true", help="build every service; Docker cache still applies")
+    parser.add_argument("--force", action="append", default=[], metavar="SERVICE", choices=SERVICES,
+                        help="build and start only this service (repeatable)")
+    parser.add_argument("--no-build", action="store_true", help="never build, just start")
+    parser.add_argument("--dry-run", action="store_true", help="print the build decision and exit")
+    parser.add_argument("--build-only", action="store_true", help="build images without restarting services")
+    parser.add_argument("--service", choices=SERVICES, help="build and start only this service, without dependencies")
     args = parser.parse_args()
 
     os.chdir(ROOT)
+    if (ROOT / "docker-compose.observability.yml").is_file():
+        ensure_clickstack_secrets()
     env = compose_env()
     ensure_host_dirs()
-    files = env.get("COMPOSE_FILE", "docker-compose.yml")
-    print(f"compose files: {files}", flush=True)
+    print(f"compose files: {env.get('COMPOSE_FILE', 'docker-compose.yml')}", flush=True)
 
-    if args.no_build:
-        stale = []
-    else:
-        stale = stale_services(env, set(args.force), args.rebuild)
-
+    targets = build_targets(args)
     if args.dry_run:
-        print("rebuild:", ", ".join(stale) or "(none)", flush=True)
+        print("build:", ", ".join(targets) or "(none)", flush=True)
+        return 0
+    if targets:
+        compose(["build", *targets], env)
+    if args.build_only:
         return 0
 
-    if stale:
-        compose(["build", *stale], env)
-    compose(["up", "-d", "--remove-orphans"], env)
+    if args.service:
+        services = [args.service]
+        if args.service == "rewind":
+            services.append("clickstack")
+        command = ["up", "-d", "--no-deps", *services]
+    elif len(args.force) == 1 and not args.rebuild:
+        services = [args.force[0]]
+        if args.force[0] == "rewind":
+            services.append("clickstack")
+        command = ["up", "-d", "--no-deps", *services]
+    else:
+        command = ["up", "-d", "--remove-orphans"]
+    if "--no-deps" in command and "rewind-ml" in command:
+        compose(["run", "--rm", "--no-deps", "vision-model-storage"], env)
+    compose(command, env)
     return 0
 
 

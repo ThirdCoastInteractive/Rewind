@@ -23,6 +23,7 @@ type Device struct {
 
 // Hardware is a point-in-time inventory from the inference container.
 type Hardware struct {
+	HardwareProfile
 	RemoteOllama bool      `json:"remote_ollama"`
 	CPUs         int       `json:"cpus"`
 	RAM          uint64    `json:"ram"`
@@ -125,5 +126,6 @@ func detectHardware(ctx context.Context) Hardware {
 		}
 		h.GPUs = append(h.GPUs, Device{Name: name + " " + filepath.Base(filepath.Dir(dir)), Vendor: name, Total: total, Free: free})
 	}
+	enrichHardware(ctx, &h)
 	return h
 }

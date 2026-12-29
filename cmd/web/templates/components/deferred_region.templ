@@ -1,0 +1,143 @@
+package components
+
+import "strings"
+
+// DeferredRegionProps configures one server-rendered fragment shell.
+// ID is both the patch target and the loading element. Action is the DataStar
+// expression, including its signal filter and retry policy. Trigger is
+// "intersect", "toggle", or "click".
+type DeferredRegionProps struct {
+	ID      string
+	Trigger string
+	Action  string
+	Summary string
+	Class   string
+	Open    bool
+	Gate    string
+	Status  string
+}
+
+// DeferredRegion renders a loading shell for one fragment.
+// Intersect and toggle click one owner button, so a failed one-shot request
+// still has a retry control. The success and error fragments replace ID.
+templ DeferredRegion(props DeferredRegionProps) {
+	if props.Trigger == "toggle" && props.Open {
+		<details class={ props.Class } open data-signals={ deferredRegionSignals(props.Gate) } data-on:toggle={ deferredRegionToggle(props) } data-init={ deferredRegionOpenInit(true) }>
+			@deferredRegionFrame(props) {
+				{ children... }
+			}
+		</details>
+	} else if props.Trigger == "toggle" {
+		<details class={ props.Class } data-signals={ deferredRegionSignals(props.Gate) } data-on:toggle={ deferredRegionToggle(props) }>
+			@deferredRegionFrame(props) {
+				{ children... }
+			}
+		</details>
+	} else if props.Trigger == "intersect" {
+		<div id={ deferredRegionID(props.ID) } class={ props.Class } role="status" aria-busy="true" data-on-intersect__once={ deferredRegionIntersect(props.ID) }>
+			if props.Status != "" {
+				<p>{ props.Status }</p>
+			}
+			{ children... }
+			<button id={ deferredRegionLoadID(props.ID) } type="button" class="btn-ghost btn-sm" data-on:click={ props.Action }>Retry</button>
+		</div>
+	} else {
+		<div id={ deferredRegionID(props.ID) } class={ props.Class } role="status" aria-busy="true">
+			@deferredRegionContents(props) {
+				{ children... }
+			}
+		</div>
+	}
+}
+
+templ deferredRegionFrame(props DeferredRegionProps) {
+	<summary>{ props.Summary }</summary>
+	<div id={ deferredRegionID(props.ID) } role="status" aria-busy="true">
+		@deferredRegionContents(props) {
+			{ children... }
+		}
+	</div>
+}
+
+templ deferredRegionContents(props DeferredRegionProps) {
+	if props.Status != "" {
+		<p>{ props.Status }</p>
+	}
+	{ children... }
+	<button id={ deferredRegionLoadID(props.ID) } type="button" class="btn-ghost btn-sm" data-on:click={ props.Action }>{ deferredRegionButtonLabel(props.Trigger, props.Summary) }</button>
+}
+
+// DeferredRegionError replaces a region after its endpoint fails.
+templ DeferredRegionError(id, message, action string) {
+	<div id={ deferredRegionID(id) } role="alert">
+		<p>{ message }</p>
+		<button type="button" class="btn-ghost btn-sm" data-on:click={ action }>Try again</button>
+	</div>
+}
+
+// DeferredRegionEmpty replaces a region that loaded and had nothing to show.
+templ DeferredRegionEmpty(id, message string) {
+	<div id={ deferredRegionID(id) }>
+		<p>{ message }</p>
+	</div>
+}
+
+func deferredRegionID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.ContainsAny(id, "\"'<> \t\r\n") {
+		return "deferred-region"
+	}
+	return id
+}
+
+func deferredRegionLoadID(id string) string {
+	return deferredRegionID(id) + "-load"
+}
+
+func deferredRegionIntersect(id string) string {
+	return "document.getElementById('" + deferredRegionLoadID(id) + "')?.click()"
+}
+
+func deferredRegionSignals(gate string) string {
+	gate = deferredRegionGate(gate)
+	if gate == "" {
+		return "{}"
+	}
+	return "{" + gate + ":false}"
+}
+
+func deferredRegionGate(gate string) string {
+	if gate == "" {
+		return ""
+	}
+	for i, r := range gate {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return ""
+	}
+	return gate
+}
+
+func deferredRegionToggle(props DeferredRegionProps) string {
+	gate := deferredRegionGate(props.Gate)
+	click := "document.getElementById('" + deferredRegionLoadID(props.ID) + "')?.click()"
+	if gate == "" {
+		return "if (el.open) { " + click + " }"
+	}
+	return "if (el.open && !$" + gate + ") { $" + gate + " = true; " + click + " }"
+}
+
+func deferredRegionOpenInit(open bool) string {
+	if !open {
+		return ""
+	}
+	return "if (el.open && el.isConnected) requestAnimationFrame(() => { if (el.isConnected) el.dispatchEvent(new Event('toggle')) })"
+}
+
+func deferredRegionButtonLabel(trigger, summary string) string {
+	if trigger != "click" || strings.TrimSpace(summary) == "" {
+		return "Retry"
+	}
+	return summary
+}

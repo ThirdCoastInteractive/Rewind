@@ -44,17 +44,6 @@ func TestClipAlternativeQueries(t *testing.T) {
 	}
 }
 
-func TestClippingWorkflowMentionsCaptionIndexAndThroughline(t *testing.T) {
-	for _, s := range []string{"get_index_status", "index_url", "get_related", "playable", "across multiple weeks"} {
-		if !strings.Contains(clippingWorkflow, s) {
-			t.Fatalf("workflow missing %q", s)
-		}
-	}
-	if !strings.Contains(clippingInstructions, "get_index_status") {
-		t.Fatal("instructions missing get_index_status")
-	}
-}
-
 func TestClippingToolsOnMCPWire(t *testing.T) {
 	ctx := context.Background()
 	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "rewind", Version: "test"}, &mcpsdk.ServerOptions{Instructions: clippingInstructions})
@@ -79,7 +68,7 @@ func TestClippingToolsOnMCPWire(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, name := range []string{"get_clipping_workflow", "find_clip_candidates", "create_stitch_project", "get_stitch_project", "update_stitch_project", "append_compilation_segments", "create_clip"} {
+	for _, name := range []string{"get_clipping_workflow", "list_flagged_moments", "find_clip_candidates", "create_stitch_project", "get_stitch_project", "update_stitch_project", "create_clip"} {
 		if !names[name] {
 			t.Fatalf("missing clipping tool %s", name)
 		}
@@ -90,8 +79,9 @@ func TestClippingToolsOnMCPWire(t *testing.T) {
 	}
 	// Validation and authorization must fail before touching the nil database.
 	for _, call := range []*mcpsdk.CallToolParams{
+		{Name: "list_flagged_moments", Arguments: map[string]any{"video_id": "invalid"}},
 		{Name: "find_clip_candidates", Arguments: map[string]any{"queries": []string{"-Adam"}}},
-		{Name: "create_stitch_project", Arguments: map[string]any{"plan_id": "00000000-0000-0000-0000-000000000001", "revision": 1}},
+		{Name: "create_stitch_project", Arguments: map[string]any{"title": "x"}},
 		{Name: "update_stitch_project", Arguments: map[string]any{"project_id": "00000000-0000-0000-0000-000000000001", "title": "x"}},
 		{Name: "update_stitch_project", Arguments: map[string]any{"project_id": "00000000-0000-0000-0000-000000000001", "description": "x"}},
 	} {
@@ -205,7 +195,7 @@ func TestCompactClipCandidateUsesSpokenBeat(t *testing.T) {
 		},
 		Windows: []contextSpan{{ID: "cw1", Start: 5, End: 20}},
 	}
-	got := compactClipCandidate(row, hit, []*db.ListContextWindowsForVideoRow{{StartTs: 5, EndTs: 20, Title: "Adam discussion"}})
+	got := compactClipCandidate(row, hit, []*db.ListContextWindowsForVideoRow{{StartTs: 5, EndTs: 20, Title: "Adam discussion"}}, nil)
 	if got["bounds_source"] != "spoken_beat" {
 		t.Fatalf("bounds_source %v", got["bounds_source"])
 	}

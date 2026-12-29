@@ -75,7 +75,7 @@ func TestSnapshotFontBytesAreConsumedImmutably(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	got, err := os.ReadFile(filepath.Join(dir, "Fixture_Font.ttf"))
+	got, err := os.ReadFile(filepath.Join(dir, "Fixture_Font-0.ttf"))
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("font=%q err=%v", got, err)
 	}
@@ -129,4 +129,18 @@ func fixtureTool(t *testing.T, name string) string {
 		t.Fatalf("%s unavailable: %v", name, err)
 	}
 	return p
+}
+
+func TestSnapshotFontWeightsDoNotOverwriteEachOther(t *testing.T) {
+	dir, err := writeSnapshotFonts([]stitch.FontReference{{Family: "Tomorrow", Data: []byte("regular")}, {Family: "Tomorrow", Data: []byte("bold")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	for i, want := range []string{"regular", "bold"} {
+		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("Tomorrow-%d.ttf", i)))
+		if err != nil || string(data) != want {
+			t.Fatalf("weight overwritten: %q %v", data, err)
+		}
+	}
 }

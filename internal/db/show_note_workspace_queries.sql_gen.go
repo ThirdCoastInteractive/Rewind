@@ -153,7 +153,7 @@ INSERT INTO clips (
 ON CONFLICT (source, source_ref)
 WHERE source <> 'user' AND source_ref <> ''
 DO UPDATE SET source_ref = EXCLUDED.source_ref
-RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref
+RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent
 `
 
 type CreateShowNoteClipParams struct {
@@ -178,7 +178,7 @@ type CreateShowNoteClipParams struct {
 //	ON CONFLICT (source, source_ref)
 //	WHERE source <> 'user' AND source_ref <> ''
 //	DO UPDATE SET source_ref = EXCLUDED.source_ref
-//	RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref
+//	RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent
 func (q *Queries) CreateShowNoteClip(ctx context.Context, arg *CreateShowNoteClipParams) (*Clip, error) {
 	row := q.db.QueryRow(ctx, createShowNoteClip,
 		arg.VideoID,
@@ -208,6 +208,8 @@ func (q *Queries) CreateShowNoteClip(ctx context.Context, arg *CreateShowNoteCli
 		&i.ShotList,
 		&i.Source,
 		&i.SourceRef,
+		&i.ArchivedAt,
+		&i.CreatedByAgent,
 	)
 	return &i, err
 }
@@ -646,7 +648,7 @@ func (q *Queries) DeleteStaleShowNoteReferences(ctx context.Context, arg *Delete
 }
 
 const findVideoForShowNoteSource = `-- name: FindVideoForShowNoteSource :one
-SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id FROM videos
+SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at FROM videos
 WHERE src = $1
   AND media <> 'metadata'
   AND video_path IS NOT NULL
@@ -657,7 +659,7 @@ LIMIT 1
 
 // FindVideoForShowNoteSource
 //
-//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id FROM videos
+//	SELECT id, created_at, updated_at, src, archived_by, title, info, comments, video_path, thumbnail_path, description, tags, uploader, uploader_id, channel_id, upload_date, duration_seconds, view_count, like_count, thumb_gradient_start, thumb_gradient_end, thumb_gradient_angle, file_hash, file_size, assets_status, search, probe_data, comments_checked_at, channel_url, uploader_url, channel_row_id, format, metadata_refreshed_at, links_harvested_at, media, subtitle_state, subtitle_checked_at, subtitle_last_error, transcript_version, comment_count, tenant_id, availability, availability_at, transcript_coverage, protected, show_creator_id, deleted_at, purge_after, automation_hold, playable_through, ingest_open, episode_ready_eligible_at, comment_lexemes, storage_purge_claimed_at FROM videos
 //	WHERE src = $1
 //	  AND media <> 'metadata'
 //	  AND video_path IS NOT NULL
@@ -709,6 +711,19 @@ func (q *Queries) FindVideoForShowNoteSource(ctx context.Context, sourceUri stri
 		&i.TranscriptVersion,
 		&i.CommentCount,
 		&i.TenantID,
+		&i.Availability,
+		&i.AvailabilityAt,
+		&i.TranscriptCoverage,
+		&i.Protected,
+		&i.ShowCreatorID,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.AutomationHold,
+		&i.PlayableThrough,
+		&i.IngestOpen,
+		&i.EpisodeReadyEligibleAt,
+		&i.CommentLexemes,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
@@ -856,7 +871,7 @@ func (q *Queries) GetShowNoteReferenceByOccurrence(ctx context.Context, arg *Get
 }
 
 const getShowNoteReferenceDownloadJob = `-- name: GetShowNoteReferenceDownloadJob :one
-SELECT dj.id, dj.created_at, dj.updated_at, dj.url, dj.archived_by, dj.status, dj.attempts, dj.last_error, dj.started_at, dj.finished_at, dj.spool_dir, dj.info_json_path, dj.video_id, dj.refresh, dj.process_pid, dj.archived, dj.extra_args, dj.kind, dj.parent_job_id, dj.batch_label, dj.batch_total, dj.watch_id, dj.dedupe_key FROM show_note_references r
+SELECT dj.id, dj.created_at, dj.updated_at, dj.url, dj.archived_by, dj.status, dj.attempts, dj.last_error, dj.started_at, dj.finished_at, dj.spool_dir, dj.info_json_path, dj.video_id, dj.refresh, dj.process_pid, dj.archived, dj.extra_args, dj.kind, dj.parent_job_id, dj.batch_label, dj.batch_total, dj.watch_id, dj.dedupe_key, dj.finish_partial, dj.cancelled_cleanup_at, dj.cancelled_worker_active FROM show_note_references r
 JOIN download_jobs dj ON dj.id = r.download_job_id
 WHERE r.id = $1 AND r.show_note_id = $2
 `
@@ -868,7 +883,7 @@ type GetShowNoteReferenceDownloadJobParams struct {
 
 // GetShowNoteReferenceDownloadJob
 //
-//	SELECT dj.id, dj.created_at, dj.updated_at, dj.url, dj.archived_by, dj.status, dj.attempts, dj.last_error, dj.started_at, dj.finished_at, dj.spool_dir, dj.info_json_path, dj.video_id, dj.refresh, dj.process_pid, dj.archived, dj.extra_args, dj.kind, dj.parent_job_id, dj.batch_label, dj.batch_total, dj.watch_id, dj.dedupe_key FROM show_note_references r
+//	SELECT dj.id, dj.created_at, dj.updated_at, dj.url, dj.archived_by, dj.status, dj.attempts, dj.last_error, dj.started_at, dj.finished_at, dj.spool_dir, dj.info_json_path, dj.video_id, dj.refresh, dj.process_pid, dj.archived, dj.extra_args, dj.kind, dj.parent_job_id, dj.batch_label, dj.batch_total, dj.watch_id, dj.dedupe_key, dj.finish_partial, dj.cancelled_cleanup_at, dj.cancelled_worker_active FROM show_note_references r
 //	JOIN download_jobs dj ON dj.id = r.download_job_id
 //	WHERE r.id = $1 AND r.show_note_id = $2
 func (q *Queries) GetShowNoteReferenceDownloadJob(ctx context.Context, arg *GetShowNoteReferenceDownloadJobParams) (*DownloadJob, error) {
@@ -898,6 +913,9 @@ func (q *Queries) GetShowNoteReferenceDownloadJob(ctx context.Context, arg *GetS
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
@@ -1896,7 +1914,7 @@ UPDATE show_note_review_threads
 SET status = $1,
     detached = $2,
     closed_at = CASE WHEN $1::text = 'open' THEN NULL ELSE NOW() END,
-    closed_by_user_id = CASE WHEN $1::text = 'open' THEN NULL ELSE $3 END,
+    closed_by_user_id = CASE WHEN $1::text = 'open' THEN NULL::uuid ELSE $3::uuid END,
     updated_at = NOW()
 WHERE id = $4
 RETURNING id, show_note_id, kind, status, actor_kind, actor_user_id, actor_token_id, actor_name, body, summary, base_revision, base_markdown, expected_text, patch, anchor_start, anchor_end, start_line, start_column, end_line, end_column, detached, created_at, updated_at, closed_at, closed_by_user_id
@@ -1915,7 +1933,7 @@ type UpdateShowNoteReviewStatusParams struct {
 //	SET status = $1,
 //	    detached = $2,
 //	    closed_at = CASE WHEN $1::text = 'open' THEN NULL ELSE NOW() END,
-//	    closed_by_user_id = CASE WHEN $1::text = 'open' THEN NULL ELSE $3 END,
+//	    closed_by_user_id = CASE WHEN $1::text = 'open' THEN NULL::uuid ELSE $3::uuid END,
 //	    updated_at = NOW()
 //	WHERE id = $4
 //	RETURNING id, show_note_id, kind, status, actor_kind, actor_user_id, actor_token_id, actor_name, body, summary, base_revision, base_markdown, expected_text, patch, anchor_start, anchor_end, start_line, start_column, end_line, end_column, detached, created_at, updated_at, closed_at, closed_by_user_id

@@ -31,7 +31,7 @@ func TestReadableLinesJoinsWhisperWords(t *testing.T) {
 	}
 	cues := make([]Cue, len(words))
 	for i, w := range words {
-		cues[i] = Cue{Start: w.start, End: w.end, Text: w.text}
+		cues[i] = Cue{Start: w.start, End: w.end, Text: w.text, Words: []Word{{Text: w.text, Start: w.start, End: w.end, Probability: 0.9}}}
 	}
 	got := ReadableLines(cues)
 	want := []string{
@@ -49,6 +49,13 @@ func TestReadableLinesJoinsWhisperWords(t *testing.T) {
 	}
 	if got[0].Start != 0 || got[0].End != 1.2 {
 		t.Fatalf("first span %v-%v", got[0].Start, got[0].End)
+	}
+	wordCount := 0
+	for _, cue := range got {
+		wordCount += len(cue.Words)
+	}
+	if wordCount != len(words) {
+		t.Fatalf("word data lost while grouping: %d/%d", wordCount, len(words))
 	}
 }
 

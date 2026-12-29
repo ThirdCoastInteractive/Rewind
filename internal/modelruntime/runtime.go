@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,13 +18,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/modeldownloads"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/internal/vision"
+	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
 // Message carries native Ollama text, image and tool-call content.
@@ -45,6 +50,7 @@ type ToolCall struct {
 
 // ChatRequest preserves model options and the caller's selected tools.
 type ChatRequest struct {
+	Format         any            `json:"format,omitempty"`
 	ExpectedDigest string         `json:"expected_digest,omitempty"`
 	Model          string         `json:"model"`
 	Messages       []Message      `json:"messages"`
@@ -57,9 +63,12 @@ type ChatRequest struct {
 
 // Chunk is one streamed inference response.
 type Chunk struct {
-	Message Message `json:"message"`
-	Done    bool    `json:"done"`
-	Error   string  `json:"error,omitempty"`
+	EvalCount    int     `json:"eval_count,omitempty"`
+	EvalDuration int64   `json:"eval_duration,omitempty"`
+	LoadDuration int64   `json:"load_duration,omitempty"`
+	Message      Message `json:"message"`
+	Done         bool    `json:"done"`
+	Error        string  `json:"error,omitempty"`
 }
 
 var leases = struct {
@@ -87,6 +96,10 @@ func AcquireOllama(ctx context.Context, model string) (func(), error) {
 	probe, done := context.WithTimeout(ctx, 10*time.Second)
 	defer done()
 	data, err := ollamaJSON(probe, "/api/ps", nil)
+	if IsGGUF(model) && err != nil && ctx.Err() == nil {
+		data = json.RawMessage(`{"models":[]}`)
+		err = nil
+	}
 	if err != nil {
 		release()
 		return nil, err
@@ -111,6 +124,15 @@ func AcquireOllama(ctx context.Context, model string) (func(), error) {
 	}
 	for name := range reservations {
 		resident[name] = true
+	}
+	if p := nativeResident.Load(); p != nil && !p.exited() {
+		resident[p.id] = true
+		if p.id != model && (IsGGUF(model) || len(resident) >= runtimecfg.Int(context.TODO(), "ml.resident")) {
+			UnloadIdleNative()
+			if nativeResident.Load() != p {
+				delete(resident, p.id)
+			}
+		}
 	}
 	remaining := len(resident)
 	for _, loaded := range running.Models {
@@ -327,12 +349,22 @@ func ollamaJSON(ctx context.Context, path string, payload any) (json.RawMessage,
 	return b, e
 }
 
-// Serve starts the internal authenticated inference API and durable model-operation worker.
-func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
-	if Token() == "" {
-		return fmt.Errorf("ML_CONTROL_TOKEN or ENCRYPTION_KEY is required")
-	}
+// HealthHandler serves GET /healthz on the ml control server before the bearer check.
+// The ml process publishes runtime up/down there. Nil leaves the path authenticated.
+var HealthHandler http.Handler
+
+func controlHandler(ctx context.Context) http.Handler {
 	mux := http.NewServeMux()
+	if plugin.LiveIngest() == nil {
+		modeldownloads.Register(ctx, mux)
+	}
+	mux.HandleFunc("/v1/hardware", func(w http.ResponseWriter, r *http.Request) {
+		h := detectHardware(r.Context())
+		if r.Method == "POST" {
+			h.ReadBPS = measureRead(r.Context())
+		}
+		writeJSON(w, h)
+	})
 	mux.HandleFunc("/v1/model", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Model string `json:"model"`
@@ -366,6 +398,8 @@ func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
 			item := map[string]any{"name": name, "installed": e == nil}
 			if e == nil {
 				item["size"] = st.Size()
+				item["revision"] = whisperIdentity(r.Context(), st)
+				item["device"] = runtimecfg.Env(r.Context(), "WHISPER_DEVICE")
 			}
 			whisper = append(whisper, item)
 		}
@@ -388,6 +422,21 @@ func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
 				Name string `json:"name"`
 			}
 		}
+		if endpoint := strings.TrimRight(os.Getenv("AUDIO_EVENTS_URL"), "/"); endpoint != "" {
+			probe, done := context.WithTimeout(r.Context(), 3*time.Second)
+			req, err := http.NewRequestWithContext(probe, "GET", endpoint+"/v1/models", nil)
+			if err == nil {
+				req.Header.Set("Authorization", "Bearer "+os.Getenv("AUDIO_EVENTS_TOKEN"))
+				if response, err := http.DefaultClient.Do(req); err == nil {
+					body, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+					response.Body.Close()
+					if err == nil && response.StatusCode == http.StatusOK && json.Valid(body) {
+						out["audio_events"] = json.RawMessage(body)
+					}
+				}
+			}
+			done()
+		}
 		_ = json.Unmarshal(tags, &list)
 		details := map[string]json.RawMessage{}
 		for _, m := range list.Models {
@@ -398,7 +447,23 @@ func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
 				details[m.Name] = clean
 			}
 		}
+		if ext := externalModel(); ext != nil {
+			out["external_model"] = ext
+		}
+		if plugin.LiveIngest() == nil {
+			nativeInventory(out, details, health)
+			out["diarize"] = speakerInventory(r.Context(), health)
+		}
 		out["details"] = details
+		// Keep native runtime payloads for existing clients; include resolved controls for inventory clients.
+		raw, err := json.Marshal(out)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		rows := InventoryRows(raw)
+		annotateModelActions(rows, runtimecfg.Current(), Active())
+		out["rows"] = rows
 		writeJSON(w, out)
 	})
 	mux.HandleFunc("/v1/chat", func(w http.ResponseWriter, r *http.Request) {
@@ -409,6 +474,10 @@ func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
 		var in ChatRequest
 		if e := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&in); e != nil {
 			http.Error(w, "invalid chat", 400)
+			return
+		}
+		if strings.HasPrefix(in.Model, "external:") {
+			serveExternal(w, r, in)
 			return
 		}
 		release, e := AcquireOllama(r.Context(), in.Model)
@@ -424,6 +493,10 @@ func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
 		}
 		if in.ExpectedDigest != "" && in.ExpectedDigest != info.Digest {
 			http.Error(w, "assigned model digest changed; start a new run", http.StatusConflict)
+			return
+		}
+		if IsGGUF(in.Model) {
+			streamNative(w, r.Context(), in)
 			return
 		}
 		in.ExpectedDigest = ""
@@ -451,14 +524,29 @@ func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
 			}
 		}
 	})
-	server := &http.Server{Addr: ":8090", ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" && HealthHandler != nil {
+			HealthHandler.ServeHTTP(w, r)
+			return
+		}
 		want := "Bearer " + Token()
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})}
+	})
+}
+
+// Serve starts the internal authenticated inference API and durable model-operation worker.
+func Serve(ctx context.Context, dbc *db.DatabaseConnection) error {
+	if Token() == "" {
+		return fmt.Errorf("ML_CONTROL_TOKEN or ENCRYPTION_KEY is required")
+	}
+	if plugin.LiveIngest() == nil {
+		registerNative(ctx, dbc)
+	}
+	server := &http.Server{Addr: ":8090", ReadHeaderTimeout: 10 * time.Second, Handler: controlHandler(ctx)}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -476,6 +564,16 @@ type ModelInfo struct {
 }
 
 func inspectModel(ctx context.Context, model string) (*ModelInfo, error) {
+	if IsGGUF(model) {
+		return NativeModel(model)
+	}
+	if strings.HasPrefix(model, "external:") {
+		ext := externalModel()
+		if ext == nil || ext.Name != model {
+			return nil, fmt.Errorf("external model unavailable")
+		}
+		return &ext.ModelInfo, nil
+	}
 	data, err := ollamaJSON(ctx, "/api/tags", nil)
 	if err != nil {
 		return nil, err
@@ -518,7 +616,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 // WhisperModels lists explicitly installable whisper.cpp models.
-var WhisperModels = []string{"tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"}
+var WhisperModels = runtimecfg.WhisperPresets
 
 func whisperRoot() string {
 	if s := os.Getenv("WHISPER_MODEL_DIR"); s != "" {
@@ -534,40 +632,31 @@ func Enqueue(ctx context.Context, dbc *db.DatabaseConnection, user pgtype.UUID, 
 	if err := runtimecfg.RequireAdmin(ctx, dbc, user); err != nil {
 		return nil, err
 	}
+	return Queue(ctx, dbc.Queries(ctx), user, runtime, model, action, options)
+}
+
+// Queue joins an authenticated workspace request's transaction.
+func Queue(ctx context.Context, q *db.Queries, user pgtype.UUID, runtime, model, action string, options map[string]any) (*db.ModelOperation, error) {
 	if !modelName.MatchString(model) || strings.Contains(model, "..") || strings.Contains(model, "://") {
 		return nil, fmt.Errorf("invalid model name")
 	}
-	switch runtime {
-	case "ollama":
-	case "whisper":
-		if action == "load" || action == "unload" {
-			return nil, fmt.Errorf("whisper uses a process per job and unloads on completion; use test to load and verify weights")
-		}
-		ok := false
-		for _, m := range WhisperModels {
-			ok = ok || model == m
-		}
-		if !ok {
-			return nil, fmt.Errorf("unsupported Whisper preset")
-		}
-	case "vision":
-		if model != "ViT-B-32__openai" {
-			return nil, fmt.Errorf("unsupported vision preset")
-		}
-	default:
-		return nil, fmt.Errorf("unknown runtime")
+	actions, err := supportedActions(runtime, model)
+	if err != nil {
+		return nil, err
 	}
-	switch action {
-	case "install", "load", "unload", "test", "remove":
-	default:
-		return nil, fmt.Errorf("unknown model action")
+	i := slices.IndexFunc(actions, func(a ModelAction) bool { return a.Name == action })
+	if i < 0 {
+		return nil, fmt.Errorf("%s does not support %s for %s", runtime, action, model)
+	}
+	if actions[i].RequiresLicense && options["accept_license"] != true {
+		return nil, fmt.Errorf("accept the license for %s before installing its weights", model)
 	}
 
 	raw, _ := json.Marshal(options)
 	if string(raw) == "null" {
 		raw = []byte("{}")
 	}
-	return dbc.Queries(ctx).CreateModelOperation(ctx, &db.CreateModelOperationParams{UserID: user, Runtime: runtime, Model: model, Action: action, Options: raw})
+	return q.CreateModelOperation(ctx, &db.CreateModelOperationParams{UserID: user, Runtime: runtime, Model: model, Action: action, Options: raw})
 }
 func operations(ctx context.Context, dbc *db.DatabaseConnection) {
 	q := dbc.Queries(ctx)
@@ -590,9 +679,24 @@ func operations(ctx context.Context, dbc *db.DatabaseConnection) {
 				}
 			}
 			b, _ := json.Marshal(v)
-			_ = q.UpdateModelOperation(ctx, &db.UpdateModelOperationParams{ID: op.ID, Status: "running", Progress: b})
+			_ = q.FinishRunningModelOperation(ctx, &db.FinishRunningModelOperationParams{ID: op.ID, Status: "running", Progress: b})
 		}
 		work, cancel := context.WithTimeout(ctx, 2*time.Hour)
+		go func(id pgtype.UUID) {
+			tick := time.NewTicker(time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-work.Done():
+					return
+				case <-tick.C:
+					if status, err := q.ModelOperationStatus(work, id); err == nil && status != "running" {
+						cancel()
+						return
+					}
+				}
+			}
+		}(op.ID)
 		user, e := q.SelectUserByID(work, op.UserID)
 		if e == nil && (!user.Enabled || user.Role != "admin") {
 			e = fmt.Errorf("admin access required")
@@ -609,7 +713,7 @@ func operations(ctx context.Context, dbc *db.DatabaseConnection) {
 			data = map[string]any{"error": e.Error()}
 		}
 		b, _ := json.Marshal(data)
-		_ = q.UpdateModelOperation(ctx, &db.UpdateModelOperationParams{ID: op.ID, Status: state, Progress: b})
+		_ = q.FinishRunningModelOperation(ctx, &db.FinishRunningModelOperationParams{ID: op.ID, Status: state, Progress: b})
 	}
 }
 func operate(ctx context.Context, dbc *db.DatabaseConnection, op *db.ModelOperation, progress func(any)) error {
@@ -623,7 +727,7 @@ func operate(ctx context.Context, dbc *db.DatabaseConnection, op *db.ModelOperat
 		}
 	}
 	key := leaseKey(op.Model)
-	if op.Runtime == "ollama" && (op.Action == "load" || op.Action == "test") {
+	if (op.Runtime == "ollama" || op.Runtime == "llama_cpp") && (op.Action == "load" || op.Action == "test") {
 		release, err := AcquireOllama(ctx, op.Model)
 		if err != nil {
 			return err
@@ -644,21 +748,21 @@ func operate(ctx context.Context, dbc *db.DatabaseConnection, op *db.ModelOperat
 		if e != nil {
 			return e
 		}
-		for k, v := range s {
-			if strings.HasSuffix(k, "model") && leaseKey(fmt.Sprint(v)) == key {
-				return fmt.Errorf("model is assigned to %s", k)
-			}
-			if k == "ml.challengers" {
-				for _, name := range strings.Split(fmt.Sprint(v), ",") {
-					if leaseKey(strings.TrimSpace(name)) == key {
-						return fmt.Errorf("model is assigned as a context fallback")
-					}
-				}
-			}
+		if reason := modelRemovalBlocker(s, op.Model); reason != "" {
+			return errors.New(reason)
 		}
 	}
+	if op.Runtime == "llama_cpp" {
+		return nativeOperation(ctx, dbc, op, progress)
+	}
+	if op.Runtime == "diarize" {
+		return speakerOperation(ctx, op, progress)
+	}
 	if op.Runtime == "vision" {
-		return visionOperation(ctx, op)
+		return sidecarModelOperation(ctx, op, "VISION_URL", "VISION_TOKEN", progress)
+	}
+	if op.Runtime == "audio_events" {
+		return sidecarModelOperation(ctx, op, "AUDIO_EVENTS_URL", "AUDIO_EVENTS_TOKEN", progress)
 	}
 	if op.Runtime == "whisper" {
 		return whisperOperation(ctx, op, progress)
@@ -706,7 +810,11 @@ func operate(ctx context.Context, dbc *db.DatabaseConnection, op *db.ModelOperat
 	if op.Action == "test" {
 		messages = []Message{{Role: "user", Content: "Reply with the word ready."}}
 	}
-	data, e := ollamaJSON(ctx, "/api/chat", ChatRequest{Model: op.Model, Messages: messages, Stream: false, KeepAlive: keep, Options: map[string]any{"num_predict": 32, "num_ctx": 4096}})
+	options := map[string]any{"num_predict": 32, "num_ctx": 4096}
+	if os.Getenv("REWIND_MODEL_MMAP") == "false" {
+		options["use_mmap"] = false
+	}
+	data, e := ollamaJSON(ctx, "/api/chat", ChatRequest{Model: op.Model, Messages: messages, Stream: false, KeepAlive: keep, Options: options})
 	if e != nil {
 		return e
 	}
@@ -717,9 +825,42 @@ func operate(ctx context.Context, dbc *db.DatabaseConnection, op *db.ModelOperat
 	if !result.Done || result.Error != "" {
 		return fmt.Errorf("model operation did not finish: %s", result.Error)
 	}
-	progress(map[string]any{"reply": result.Message.Content, "status": "verified"})
+	evidence := map[string]any{"reply": result.Message.Content, "status": "verified"}
+	if op.Action == "test" {
+		if strings.TrimSpace(result.Message.Content) == "" {
+			return errors.New("model test returned no text")
+		}
+		info, err := inspectModel(ctx, op.Model)
+		if err != nil {
+			return err
+		}
+		evidence["tested_revision"] = info.Digest
+	}
+	progress(evidence)
 	return nil
 }
+
+// Replacement files and changes of inference device invalidate old test results.
+// Avoid hashing several gigabytes of weights each time Setup is opened.
+func whisperIdentity(ctx context.Context, file os.FileInfo) string {
+	return fmt.Sprintf("%s:%d:%d", runtimecfg.Env(ctx, "WHISPER_DEVICE"), file.Size(), file.ModTime().UnixNano())
+}
+
+func whisperTestBackend(requested string, output []byte) (string, error) {
+	// A zero exit status can mean the CLI skipped the input or silently fell
+	// back to CPU. Require an encoder pass and a confirmed selected backend.
+	if !regexp.MustCompile(`whisper_print_timings:\s+encode time\s*=[^\r\n]*/\s*[1-9][0-9]* runs`).Match(output) {
+		return "", fmt.Errorf("Whisper did not report an inference pass. Check the model and runtime")
+	}
+	if regexp.MustCompile(`whisper_backend_init_gpu: using CUDA[0-9]+ backend`).Match(output) {
+		return "cuda", nil
+	}
+	if requested == "cuda" {
+		return "", fmt.Errorf("Whisper could not use CUDA. Choose CPU or enable the CUDA image and GPU access")
+	}
+	return "cpu", nil
+}
+
 func whisperOperation(ctx context.Context, op *db.ModelOperation, progress func(any)) error {
 	root := whisperRoot()
 	path := filepath.Join(root, "ggml-"+op.Model+".bin")
@@ -773,9 +914,15 @@ func whisperOperation(ctx context.Context, op *db.ModelOperation, progress func(
 			args = append(args, "-ng")
 		}
 		cmd := exec.CommandContext(ctx, command, args...)
-		if output, err := cmd.CombinedOutput(); err != nil {
+		output, err := cmd.CombinedOutput()
+		if err != nil {
 			return fmt.Errorf("whisper test: %w: %.500s", err, output)
 		}
+		device, err := whisperTestBackend(runtimecfg.Env(ctx, "WHISPER_DEVICE"), output)
+		if err != nil {
+			return err
+		}
+		progress(map[string]any{"tested_revision": whisperIdentity(ctx, st), "tested_device": device})
 		return nil
 	}
 	if e := os.MkdirAll(root, 0755); e != nil {
@@ -831,16 +978,32 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	}
 	return n, e
 }
-func visionOperation(ctx context.Context, op *db.ModelOperation) error {
+
+// ManagedVisionModel reports which vision weights can be changed in Settings.
+func ManagedVisionModel(name string) bool {
+	return name == vision.CLIPModel || name == vision.SubjectModel
+}
+
+func sidecarModelOperation(ctx context.Context, op *db.ModelOperation, urlEnv, tokenEnv string, progress func(any)) error {
 	var options map[string]any
 	_ = json.Unmarshal(op.Options, &options)
-	raw, _ := json.Marshal(map[string]any{"model": op.Model, "action": op.Action, "accept_license": options["accept_license"]})
-	url := strings.TrimRight(os.Getenv("VISION_URL"), "/")
-	if url == "" {
-		return fmt.Errorf("vision runtime unavailable")
+	body := map[string]any{"model": op.Model, "action": op.Action, "accept_license": options["accept_license"]}
+	if op.Runtime == "diarize" {
+		body["device"] = speakerDevice(ctx)
 	}
-	req, _ := http.NewRequestWithContext(ctx, "POST", url+"/v1/models/manage", bytes.NewReader(raw))
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("VISION_TOKEN"))
+	if op.Runtime == "vision" && op.Model == vision.SubjectModel && op.Action == "install" {
+		body["accept_subject_license"] = options["accept_license"] == true
+	}
+	raw, _ := json.Marshal(body)
+	url := strings.TrimRight(os.Getenv(urlEnv), "/")
+	if url == "" {
+		return fmt.Errorf("%s runtime unavailable", op.Runtime)
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", url+"/v1/models/manage", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+os.Getenv(tokenEnv))
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := http.DefaultClient.Do(req)
 	if e != nil {
@@ -849,7 +1012,17 @@ func visionOperation(ctx context.Context, op *db.ModelOperation) error {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("vision: %.500s", b)
+		return fmt.Errorf("%s: %.500s", op.Runtime, b)
+	}
+	if op.Action == "test" {
+		var tested struct {
+			Inference           bool
+			Fingerprint, Device string
+		}
+		if json.Unmarshal(b, &tested) != nil || !tested.Inference || tested.Fingerprint == "" {
+			return fmt.Errorf("%s returned no verified inference result", op.Runtime)
+		}
+		progress(map[string]any{"tested_revision": tested.Fingerprint, "device": tested.Device})
 	}
 	return nil
 }

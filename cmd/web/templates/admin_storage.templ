@@ -1,0 +1,277 @@
+package templates
+
+import "encoding/json"
+import "fmt"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+// AdminStorageChannel is one channel in the storage filter.
+type AdminStorageChannel struct {
+	ID   string
+	Name string
+}
+
+// AdminStorageVideo is one row on the storage page.
+type AdminStorageVideo struct {
+	ID         string
+	Title      string
+	Channel    string
+	Source     string
+	Generated  string
+	LastPlayed string
+	Clips      int64
+	Note       string
+	Protected  bool
+}
+
+// AdminStorageList is one page of videos that are using disk.
+type AdminStorageList struct {
+	Loading  bool
+	Rows     []AdminStorageVideo
+	Channels []AdminStorageChannel
+	Page     int
+	HasNext  bool
+}
+
+// AdminStorageVolume is the display-ready capacity summary for one media root.
+type AdminStorageVolume struct {
+	Name           string
+	Path           string
+	HostPath       string
+	Total          string
+	Used           string
+	Free           string
+	UsedPercent    string
+	Minimum        string
+	MinimumPercent string
+	RequiredFree   string
+	Error          string
+}
+
+// AdminStoragePage renders disk use and the videos that account for it.
+templ AdminStoragePage(username string, list AdminStorageList, volumes []AdminStorageVolume) {
+	@Layout("Storage", username) {
+		@Container("wide") {
+			<div id="storage-page" data-signals={ adminStorageSignals(list.Page) }>
+				@components.AdminPageHeader("Storage", "/admin")
+				<p class="mb-6 text-sm font-sans text-muted">Check available space and see which recordings use it.</p>
+				@AdminStorageVolumes(volumes)
+				<section class="mb-6 border-t border-white/15 pt-4">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h2 class="sub-heading mb-0">Unregistered media</h2>
+						<button type="button" class="btn-secondary btn-sm" data-indicator:orphan-scan data-attr:disabled="$orphanScan" data-on:click="@get('/admin/storage/orphan-media', {filterSignals:{include:/^$/}, retry:'never'})">Scan archive</button>
+					</div>
+					<div id="orphan-media-results" class="mt-3 text-sm text-muted">Scan the archive to review media without a video record.</div>
+					<p id="orphan-media-error" role="alert" class="mt-2 text-sm"></p>
+					<p class="mt-2 text-sm text-muted" data-show="$orphanScan">Scanning the archive…</p>
+					<p class="mt-2 text-sm text-muted" data-show="$orphanAction">Copying to spool and queueing the import; large files can take a while…</p>
+					<p class="mt-2 text-sm text-muted">Files in folders belonging to existing videos are excluded. Import copies the original to spool; removal permanently deletes the selected file.</p>
+				</section>
+				<details class="research-disclosure mb-6">
+					<summary>Add archive storage</summary>
+					<div class="research-disclosure-body space-y-2 text-sm">
+						<p>Mount your new disk or array on the machine running Docker. Rewind uses one archive directory shared by the web app and the processing worker.</p>
+						<ol class="list-decimal pl-5 space-y-1">
+							<li>Stop Rewind and copy the current archive into a directory on the new volume. Keep the original until you have verified the move.</li>
+							<li>Set <code>REWIND_ARCHIVE_HOST_PATH</code> in the Compose environment to that directory. Set <code>REWIND_ARCHIVE_CREATE_HOST_PATH=false</code> so Docker reports a missing directory.</li>
+							<li>Start both Rewind services. Check the archive capacity here, then open an existing video and verify playback.</li>
+						</ol>
+					</div>
+				</details>
+				if list.Loading {
+					<div data-init="@get('/admin/storage?inventory=1', {retry:'never', openWhenHidden:true})"></div>
+					@AdminStorageInventoryPending("Loading recordings…")
+				} else {
+					@AdminStorageInventory(list)
+				}
+				@DeleteVideoDialogClosed()
+			</div>
+			<script>
+				window.toggleStorageVideo = function(ids, id) {
+					const cur = Array.isArray(ids) ? ids : [];
+					return cur.includes(id) ? cur.filter((x) => x !== id) : cur.concat([id]);
+				};
+				window.storagePageVideoIds = function() {
+					return Array.from(document.querySelectorAll('#storage-table [data-storage-id]'))
+						.map((el) => el.getAttribute('data-storage-id'))
+						.filter(Boolean);
+				};
+			</script>
+		}
+	}
+}
+
+templ AdminStorageInventoryPending(message string) {
+	<section id="storage-inventory" class="border-t border-white/15 pt-4">
+		<p role="status" class="mb-2 text-sm text-muted">{ message }</p>
+		if message != "Loading recordings…" {
+			<button type="button" class="btn-secondary btn-sm" data-indicator:storage-loading data-attr:disabled="$storageLoading" data-on:click="@get('/admin/storage?inventory=1', {retry:'never', openWhenHidden:true})">Retry recordings</button>
+		}
+	</section>
+}
+
+templ AdminStorageTableError(message string) {
+	<p id="storage-table" role="alert" class="text-sm">{ message }</p>
+}
+
+templ AdminStorageInventory(list AdminStorageList) {
+	<section id="storage-inventory">
+		<form class="mb-4 flex flex-wrap items-end gap-3 text-xs font-sans" data-on:submit__prevent="$storagePage = 1; @get('/admin/storage')">
+			<label class="flex flex-col gap-1 text-muted">
+				Channel
+				<select class="bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageChannel" aria-label="Channel">
+					<option value="">All channels</option>
+					for _, channel := range list.Channels {
+						<option value={ channel.ID }>{ channel.Name }</option>
+					}
+				</select>
+			</label>
+			<label class="flex flex-col gap-1 text-muted">
+				Idle days
+				<input type="number" min="0" class="w-24 bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageIdleDays" aria-label="Idle days"/>
+			</label>
+			<label class="flex flex-col gap-1 text-muted">
+				Source min GB
+				<input type="number" min="0" step="0.1" class="w-28 bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageSourceGb" aria-label="Source minimum gigabytes"/>
+			</label>
+			<label class="flex flex-col gap-1 text-muted">
+				Generated min MB
+				<input type="number" min="0" step="1" class="w-28 bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageGeneratedMb" aria-label="Generated minimum megabytes"/>
+			</label>
+			<label class="flex flex-col gap-1 text-muted">
+				Older than
+				<span class="flex gap-2">
+					<input type="number" min="0" class="w-20 bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageAgeN" aria-label="Age amount"/>
+					<select class="bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageAgeUnit" aria-label="Age unit">
+						<option value="days">days</option>
+						<option value="months">months</option>
+					</select>
+					<select class="bg-black px-2 py-1.5 text-sm text-white border border-white/20" data-bind="storageAgeBasis" aria-label="Age date">
+						<option value="created_at">saved</option>
+						<option value="upload_date">uploaded</option>
+					</select>
+				</span>
+			</label>
+			<button type="submit" class="btn-secondary btn-sm">Apply</button>
+		</form>
+		@AdminStorageTable(list)
+	</section>
+}
+
+templ AdminStorageVolumes(volumes []AdminStorageVolume) {
+	<section id="storage-volumes" class="mb-6" aria-label="Storage capacity">
+		<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+			<h2 class="sub-heading mb-0">Capacity</h2>
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", PendingSignal: "storageCapacity", PendingLabel: "Checking…"}, templ.Attributes{"data-on:click": "@get('/admin/storage?capacity=1', {filterSignals:{include:/^$/}, retry:'never'})"}) {
+				Refresh capacity
+			}
+		</div>
+		<div class="grid gap-3 md:grid-cols-2">
+			if len(volumes) == 0 {
+				<div class="border border-white/15 p-4 text-sm font-sans text-muted">Storage volume details are unavailable.</div>
+			}
+			for _, volume := range volumes {
+				<div class="border border-white/15 p-4">
+					<div class="flex items-start justify-between gap-4">
+						<div>
+							<h2 class="text-sm font-sans uppercase tracking-wider text-white">{ volume.Name }</h2>
+							<p class="mt-1 text-xs font-sans text-muted break-all">{ volume.Path }</p>
+							if volume.HostPath != "" {
+								<p class="mt-1 text-xs text-muted break-all">Host archive directory { volume.HostPath }</p>
+							}
+						</div>
+						if volume.Total != "" {
+							<div class="text-right text-xs">
+								<strong>{ volume.Free } free</strong>
+								<p class="text-muted">of { volume.Total }</p>
+							</div>
+						}
+					</div>
+					if volume.Total != "" {
+						<div class="mt-4 h-2 w-full overflow-hidden bg-white/10" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={ volume.UsedPercent }>
+							<div class="h-full bg-primary" style={ "width: " + volume.UsedPercent + "%" }></div>
+						</div>
+						<p class="mt-2 text-xs font-sans text-muted">{ volume.Used } used · minimum free { volume.Minimum } or { volume.MinimumPercent }% ({ volume.RequiredFree } effective)</p>
+					} else {
+						<p class="mt-2 text-xs font-sans text-muted">Minimum free { volume.Minimum } or { volume.MinimumPercent }%.</p>
+					}
+					if volume.Error != "" {
+						<p role="status" class="mt-2 text-xs font-sans text-amber-200">{ volume.Error }</p>
+					}
+				</div>
+			}
+		</div>
+	</section>
+}
+
+templ AdminStorageTable(list AdminStorageList) {
+	<div id="storage-table" class="border border-white/15">
+		<div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 px-4 py-3">
+			<h2 class="text-sm font-sans uppercase tracking-wider text-white">Videos on disk</h2>
+			<div class="flex flex-wrap gap-2">
+				<button type="button" class="btn-secondary btn-sm" data-on:click="$deleteVideoIds = window.storagePageVideoIds()">Select page</button>
+				<button type="button" class="btn-secondary btn-sm" data-attr:disabled="!$deleteVideoIds || $deleteVideoIds.length === 0" data-on:click="$deleteAllMatching = false; $deleteDialogClose = false; $confirmDisk = false; @post('/api/videos/delete-preview')">Delete videos</button>
+				<button type="button" class="btn-secondary btn-sm" data-on:click="$deleteAllMatching = true; $deleteDialogClose = false; $confirmDisk = false; @post('/api/videos/delete-preview')">All matching</button>
+			</div>
+		</div>
+		<div class="overflow-x-auto">
+			<table class="w-full min-w-max text-left text-sm font-sans">
+				<thead class="text-xs uppercase tracking-wider text-muted">
+					<tr class="border-b border-white/10">
+						<th class="px-4 py-3">Select</th>
+						<th class="px-4 py-3">Title</th>
+						<th class="px-4 py-3">Channel</th>
+						<th class="px-4 py-3 text-right">Source</th>
+						<th class="px-4 py-3 text-right">Generated</th>
+						<th class="px-4 py-3">Last played</th>
+						<th class="px-4 py-3 text-right">Clips</th>
+						<th class="px-4 py-3">Note</th>
+					</tr>
+				</thead>
+				<tbody>
+					if len(list.Rows) == 0 {
+						<tr><td colspan="8" class="px-4 py-8 text-center text-muted">No videos are using disk.</td></tr>
+					}
+					for _, row := range list.Rows {
+						<tr class="border-b border-white/10 align-top" data-storage-id={ row.ID }>
+							<td class="px-4 py-3">
+								<input type="checkbox" class="h-4 w-4 accent-white" aria-label={ "Select " + row.Title } data-attr:checked={ fmt.Sprintf("($deleteVideoIds || []).includes('%s') ? 'checked' : null", row.ID) } data-on:change={ fmt.Sprintf("$deleteVideoIds = window.toggleStorageVideo($deleteVideoIds, '%s')", row.ID) }/>
+							</td>
+							<td class="px-4 py-3 text-white">{ row.Title }</td>
+							<td class="px-4 py-3 text-muted">{ row.Channel }</td>
+							<td class="px-4 py-3 text-right tabular-nums text-white">{ row.Source }</td>
+							<td class="px-4 py-3 text-right tabular-nums text-white">{ row.Generated }</td>
+							<td class="px-4 py-3 whitespace-nowrap text-muted">{ row.LastPlayed }</td>
+							<td class="px-4 py-3 text-right tabular-nums text-muted">{ fmt.Sprint(row.Clips) }</td>
+							<td class="px-4 py-3 text-xs text-white/70">{ row.Note }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+		<div class="flex justify-end gap-3 border-t border-white/15 px-4 py-3">
+			<span class="mr-auto text-xs font-sans text-muted">Page { fmt.Sprint(list.Page) }</span>
+			if list.Page > 1 {
+				<button type="button" class="btn-secondary btn-sm" data-on:click="$storagePage = $storagePage - 1; @get('/admin/storage')">Previous</button>
+			}
+			if list.HasNext {
+				<button type="button" class="btn-secondary btn-sm" data-on:click="$storagePage = $storagePage + 1; @get('/admin/storage')">Next</button>
+			}
+		</div>
+	</div>
+}
+
+func adminStorageSignals(page int) string {
+	if page < 1 {
+		page = 1
+	}
+	signals := map[string]any{
+		"storageChannel": "", "storageIdleDays": 0, "storageSourceGb": 0, "storageGeneratedMb": 0,
+		"storageAgeN": 0, "storageAgeUnit": "days", "storageAgeBasis": "created_at", "storagePage": page,
+		"deleteVideoIds": []string{}, "deleteGenerated": false, "deleteMetadata": false, "archiveProjects": false,
+		"confirmDisk": false, "deleteAllMatching": false, "deleteDialogClose": false, "deleteStatus": "",
+		"deleteDone": 0, "deleteTotal": 0, "deleteHasSource": false, "deleteHasGenerated": false,
+		"deleteSourceLabel": "", "deleteGeneratedLabel": "",
+	}
+	b, _ := json.Marshal(signals)
+	return string(b)
+}

@@ -3,19 +3,28 @@ package video_api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
 	"github.com/starfederation/datastar-go/datastar"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/contextwindow"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/events"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 	"thirdcoast.systems/rewind/internal/topics"
+	"thirdcoast.systems/rewind/pkg/archive"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
@@ -41,20 +50,24 @@ func HandleContextWindowsList(sm *auth.SessionManager, dbc *db.DatabaseConnectio
 		if err != nil {
 			return err
 		}
-		if _, err := common.RequireVideo(c, dbc.Queries(c.Request().Context()), videoID, plugin.ActionVideoRead); err != nil {
+		video, err := common.RequireVideo(c, dbc.Queries(c.Request().Context()), videoID, plugin.ActionVideoRead)
+		if err != nil {
 			return err
 		}
-		rows, err := dbc.Queries(c.Request().Context()).ListContextWindowsForVideo(c.Request().Context(), &db.ListContextWindowsForVideoParams{VideoID: videoID, StartTs: optionalFloat(c.QueryParam("start")), EndTs: optionalFloat(c.QueryParam("end"))})
+		ctx := c.Request().Context()
+		if c.QueryParam("render") == "1" {
+			view, err := buildContextWindowView(ctx, dbc, video, videoID, c.QueryParam("start"), c.QueryParam("end"), c.QueryParam("q"))
+			if err != nil {
+				return err
+			}
+			return patchContextWindows(datastar.NewSSE(c.Response(), c.Request()), videoID.String(), view.Rows, view.TopicChips, view.Neighbors, view.SpeakerAttribution)
+		}
+		rows, err := dbc.Queries(ctx).ListContextWindowsForVideo(ctx, &db.ListContextWindowsForVideoParams{VideoID: videoID, StartTs: optionalFloat(c.QueryParam("start")), EndTs: optionalFloat(c.QueryParam("end"))})
 		if err != nil {
 			return err
 		}
 		if rows == nil {
 			rows = []*db.ListContextWindowsForVideoRow{}
-		}
-		if c.QueryParam("render") == "1" {
-			rows = filterWatchContextWindows(rows, c.QueryParam("q"))
-			chips, neighbors := watchTopicExtras(c.Request().Context(), dbc, videoID, rows)
-			return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(templates.WatchContextWindows(videoID.String(), rows, chips, neighbors))
 		}
 		return c.JSON(200, rows)
 	}
@@ -79,7 +92,7 @@ func HandleContextWindowCreate(sm *auth.SessionManager, dbc *db.DatabaseConnecti
 		if err != nil {
 			return err
 		}
-		if err := contextwindow.Validate(in.Start, in.End, in.Title, video.DurationSeconds); err != nil {
+		if err := contextwindow.ValidateForVideo(in.Start, in.End, in.Title, video); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		quality := normalizeBoundaryQuality(in.BoundaryQuality)
@@ -202,13 +215,32 @@ func HandleGenerateContextWindows(sm *auth.SessionManager, dbc *db.DatabaseConne
 	}
 }
 
+// A per-video control must have write access to the video owning the selected job.
+func mlActionJobID(c echo.Context, dbc *db.DatabaseConnection) (pgtype.UUID, error) {
+	id, err := common.RequireUUIDParam(c, "id")
+	if err != nil || c.QueryParam("render") != "video" {
+		return id, err
+	}
+	ctx := c.Request().Context()
+	q := dbc.Queries(ctx)
+	job, err := q.GetMLJob(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, echo.NewHTTPError(http.StatusNotFound, "job not found")
+	}
+	if err != nil {
+		return id, err
+	}
+	_, err = common.RequireVideo(c, q, job.VideoID, plugin.ActionVideoWrite)
+	return id, err
+}
+
 // HandleRetryMLJob requeues one ML job for operator retry.
 func HandleRetryMLJob(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
 			return echo.NewHTTPError(http.StatusUnauthorized)
 		}
-		id, err := common.RequireUUIDParam(c, "id")
+		id, err := mlActionJobID(c, dbc)
 		if err != nil {
 			return err
 		}
@@ -218,6 +250,22 @@ func HandleRetryMLJob(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.
 		}
 		if n == 0 {
 			return echo.NewHTTPError(http.StatusConflict, "job is not retryable")
+		}
+		events.Default.Notify("jobs_ui")
+		if c.QueryParam("render") == "video" {
+			return c.NoContent(http.StatusNoContent)
+		}
+		if c.QueryParam("render") == "ml" {
+			ctx := c.Request().Context()
+			jobs, err := dbc.Queries(ctx).ListMLJobsForPage(ctx)
+			if err != nil {
+				return err
+			}
+			health, err := dbc.Queries(ctx).ListMLRuntimeHealth(ctx)
+			if err != nil {
+				return err
+			}
+			return patchMLJobs(c, dbc, jobs, health, nil, "Job queued for retry.")
 		}
 		if c.QueryParam("render") == "jobs" {
 			return datastar.NewSSE(c.Response(), c.Request()).PatchSignals([]byte(`{"jobsNotice":"Processing job queued for retry."}`))
@@ -232,7 +280,7 @@ func HandleRetryMLJob(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.
 	}
 }
 
-// HandleMLRuntimeHealth returns per-kind inference cooldown and last error.
+// HandleMLRuntimeHealth returns every runtime as up or down, plus the last error.
 func HandleMLRuntimeHealth(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
@@ -242,7 +290,7 @@ func HandleMLRuntimeHealth(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		if err != nil {
 			return err
 		}
-		return c.JSON(http.StatusOK, rows)
+		return c.JSON(http.StatusOK, archive.RuntimeHealthViewFrom(rows, time.Now()))
 	}
 }
 
@@ -253,7 +301,7 @@ func HandleMLJobs(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			return echo.NewHTTPError(http.StatusUnauthorized)
 		}
 		ctx := c.Request().Context()
-		jobs, err := dbc.Queries(ctx).ListRecentMLJobs(ctx)
+		jobs, err := dbc.Queries(ctx).ListMLJobsForPage(ctx)
 		if err != nil {
 			return err
 		}
@@ -261,12 +309,8 @@ func HandleMLJobs(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		if err != nil {
 			return err
 		}
-		counts, err := dbc.Queries(ctx).CountMLJobs(ctx)
-		if err != nil {
-			return err
-		}
 		if datastarRender(c) {
-			return patchMLJobs(c, jobs, health, counts, "")
+			return patchMLJobs(c, dbc, jobs, health, nil, "")
 		}
 		return c.JSON(http.StatusOK, jobs)
 	}
@@ -275,8 +319,12 @@ func HandleMLJobs(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 // HandleClearMLQueue cancels queued, waiting, and in-flight ML jobs.
 func HandleClearMLQueue(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+		userID, _, err := common.RequireSessionUser(c, sm)
+		if err != nil {
 			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		if err := runtimecfg.RequireAdmin(c.Request().Context(), dbc, userID); err != nil {
+			return echo.NewHTTPError(http.StatusForbidden, err.Error())
 		}
 		kind := strings.TrimSpace(c.QueryParam("kind"))
 		n, err := dbc.Queries(c.Request().Context()).CancelClaimableMLJobs(c.Request().Context(), &db.CancelClaimableMLJobsParams{Kind: kind, MinPriority: 0})
@@ -284,11 +332,12 @@ func HandleClearMLQueue(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 			return err
 		}
 		notice := fmt.Sprintf("Cancelled %d jobs. Agents can enqueue what they need.", n)
+		events.Default.Notify("jobs_ui")
 		if !datastarRender(c) {
 			return c.JSON(http.StatusOK, map[string]any{"status": "cancelled", "cancelled": n, "notice": notice})
 		}
 		ctx := c.Request().Context()
-		jobs, err := dbc.Queries(ctx).ListRecentMLJobs(ctx)
+		jobs, err := dbc.Queries(ctx).ListMLJobsForPage(ctx)
 		if err != nil {
 			return err
 		}
@@ -300,20 +349,219 @@ func HandleClearMLQueue(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 		if err != nil {
 			return err
 		}
-		return patchMLJobs(c, jobs, health, counts, notice)
+		return patchMLJobs(c, dbc, jobs, health, counts, notice)
 	}
+}
+
+// HandleSetMLPause persists the operator's global ML queue pause setting.
+func HandleSetMLPause(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		userID, _, err := common.RequireSessionUser(c, sm)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		paused, err := parseMLPauseInput(c.Request(), datastarRender(c))
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid pause setting")
+		}
+		ctx := c.Request().Context()
+		if err := runtimecfg.Save(ctx, dbc, userID, runtimecfg.Snapshot{"ml.paused": paused}); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		if paused {
+			if _, err := dbc.Queries(ctx).PauseMLJobs(ctx); err != nil {
+				return err
+			}
+		}
+		message := "Processing resumed. Jobs paused earlier remain paused until you retry them."
+		if paused {
+			message = "Processing paused. Running work is stopping; queued jobs will resume when processing resumes. Previously paused jobs remain paused."
+		}
+		events.Default.Notify("jobs_ui")
+		if !datastarRender(c) {
+			return c.JSON(http.StatusOK, map[string]any{"paused": paused, "notice": message})
+		}
+		jobs, err := dbc.Queries(ctx).ListMLJobsForPage(ctx)
+		if err != nil {
+			return err
+		}
+		health, err := dbc.Queries(ctx).ListMLRuntimeHealth(ctx)
+		if err != nil {
+			return err
+		}
+		parkedCounts, err := dbc.Queries(ctx).ListParkedMLJobCounts(ctx)
+		if err != nil {
+			return err
+		}
+		renderCtx := mlListRenderContext(c, dbc)
+		sweepOn := runtimecfg.Bool(renderCtx, "ml.catchup")
+		if err := datastar.NewSSE(c.Response(), c.Request(), datastar.WithContext(renderCtx)).PatchElementTempl(templates.MLJobsList(jobs, health, "", sweepOn, parkedCounts), datastar.WithSelectorID("ml-jobs-list")); err != nil {
+			return err
+		}
+		b, _ := json.Marshal(map[string]any{"mlPaused": paused, "jobsNotice": message, "jobsBusy": false})
+		return datastar.NewSSE(c.Response(), c.Request()).PatchSignals(b)
+	}
+}
+
+// HandlePauseMLJob pauses one claimable ML job and re-renders the list.
+func HandlePauseMLJob(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		id, err := mlActionJobID(c, dbc)
+		if err != nil {
+			return err
+		}
+		ctx := c.Request().Context()
+		changed, err := dbc.Queries(ctx).PauseMLJob(ctx, id)
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return echo.NewHTTPError(http.StatusConflict, "job action is no longer available")
+		}
+		events.Default.Notify("jobs_ui")
+		if c.QueryParam("render") == "video" {
+			return c.NoContent(http.StatusNoContent)
+		}
+		return renderMLJobs(c, dbc)
+	}
+}
+
+// HandleResumeMLJob queues one paused ML job and re-renders the list.
+func HandleResumeMLJob(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		id, err := mlActionJobID(c, dbc)
+		if err != nil {
+			return err
+		}
+		ctx := c.Request().Context()
+		changed, err := dbc.Queries(ctx).ResumeMLJob(ctx, id)
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return echo.NewHTTPError(http.StatusConflict, "job action is no longer available")
+		}
+		events.Default.Notify("jobs_ui")
+		if c.QueryParam("render") == "video" {
+			return c.NoContent(http.StatusNoContent)
+		}
+		return renderMLJobs(c, dbc)
+	}
+}
+
+// HandleCancelMLJob cancels one ML job and re-renders the list.
+func HandleCancelMLJob(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		id, err := mlActionJobID(c, dbc)
+		if err != nil {
+			return err
+		}
+		ctx := c.Request().Context()
+		changed, err := dbc.Queries(ctx).CancelMLJob(ctx, id)
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return echo.NewHTTPError(http.StatusConflict, "job action is no longer available")
+		}
+		events.Default.Notify("jobs_ui")
+		if c.QueryParam("render") == "video" {
+			return c.NoContent(http.StatusNoContent)
+		}
+		return renderMLJobs(c, dbc)
+	}
+}
+
+// HandleSetMLSweep toggles archive catchup and re-renders the list.
+func HandleSetMLSweep(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		userID, _, err := common.RequireSessionUser(c, sm)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		ctx := c.Request().Context()
+		next := !runtimecfg.Bool(ctx, "ml.catchup")
+		if err := runtimecfg.Save(ctx, dbc, userID, runtimecfg.Snapshot{"ml.catchup": next}); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		snap := runtimecfg.Current()
+		snap["ml.catchup"] = next
+		c.SetRequest(c.Request().WithContext(runtimecfg.WithSnapshot(ctx, snap)))
+		events.Default.Notify("jobs_ui")
+		return renderMLJobs(c, dbc)
+	}
+}
+
+func renderMLJobs(c echo.Context, dbc *db.DatabaseConnection) error {
+	ctx := c.Request().Context()
+	jobs, err := dbc.Queries(ctx).ListMLJobsForPage(ctx)
+	if err != nil {
+		return err
+	}
+	health, err := dbc.Queries(ctx).ListMLRuntimeHealth(ctx)
+	if err != nil {
+		return err
+	}
+	if !datastarRender(c) {
+		return c.JSON(http.StatusOK, map[string]any{"ok": true})
+	}
+	return patchMLJobs(c, dbc, jobs, health, nil, "")
 }
 
 func datastarRender(c echo.Context) bool {
 	return c.QueryParam("render") == "1" || strings.Contains(c.Request().Header.Get("Accept"), "text/event-stream")
 }
 
-func patchMLJobs(c echo.Context, jobs []*db.ListRecentMLJobsRow, health []*db.MlRuntimeHealth, counts []*db.CountMLJobsRow, notice string) error {
-	sse := datastar.NewSSE(c.Response(), c.Request())
-	if err := sse.PatchElementTempl(templates.MLJobsList(jobs, health, counts, notice), datastar.WithSelectorID("ml-jobs-list")); err != nil {
+func patchMLJobs(c echo.Context, dbc *db.DatabaseConnection, jobs []*db.ListRecentMLJobsRow, health []*db.MlRuntimeHealth, _ []*db.CountMLJobsRow, notice string) error {
+	renderCtx := mlListRenderContext(c, dbc)
+	sweepOn := runtimecfg.Bool(renderCtx, "ml.catchup")
+	parkedCounts, err := dbc.Queries(renderCtx).ListParkedMLJobCounts(renderCtx)
+	if err != nil {
+		return err
+	}
+	sse := datastar.NewSSE(c.Response(), c.Request(), datastar.WithContext(renderCtx))
+	if err := sse.PatchElementTempl(templates.MLJobsList(jobs, health, notice, sweepOn, parkedCounts), datastar.WithSelectorID("ml-jobs-list")); err != nil {
 		return err
 	}
 	return sse.PatchSignals([]byte(`{"clearingMl":false}`))
+}
+
+func mlListRenderContext(c echo.Context, dbc *db.DatabaseConnection) context.Context {
+	ctx := c.Request().Context()
+	if mb, ok := gpuMemoryUsedMB(ctx); !ok && dbc != nil {
+		mb, ok = dbc.Queries(ctx).GPUUsedMB(ctx)
+		if ok {
+			ctx = templates.WithMLGPUUsedMB(ctx, mb)
+		}
+	} else if ok {
+		ctx = templates.WithMLGPUUsedMB(ctx, mb)
+	}
+	return ctx
+}
+
+func gpuMemoryUsedMB(ctx context.Context) (int, bool) {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probe, "nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return 0, false
+	}
+	for _, field := range strings.Fields(string(out)) {
+		n, convErr := strconv.Atoi(strings.Trim(field, ","))
+		if convErr == nil {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 // HandleSetMLJobPriority reorders one claimable ML job.
@@ -322,7 +570,7 @@ func HandleSetMLJobPriority(sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
 			return echo.NewHTTPError(http.StatusUnauthorized)
 		}
-		id, err := common.RequireUUIDParam(c, "id")
+		id, err := mlActionJobID(c, dbc)
 		if err != nil {
 			return err
 		}
@@ -339,6 +587,10 @@ func HandleSetMLJobPriority(sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		if n == 0 {
 			return echo.NewHTTPError(http.StatusConflict, "job is not reorderable")
 		}
+		events.Default.Notify("jobs_ui")
+		if c.QueryParam("render") == "video" {
+			return c.NoContent(http.StatusNoContent)
+		}
 		return c.JSON(http.StatusOK, map[string]any{"status": "queued", "priority": in.Priority})
 	}
 }
@@ -352,8 +604,38 @@ func normalizeBoundaryQuality(value string) string {
 	}
 }
 
+type contextWindowView struct {
+	Rows               []*db.ListContextWindowsForVideoRow
+	TopicChips         map[string][]templates.TopicChip
+	Neighbors          []templates.TopicNeighbor
+	SpeakerAttribution components.SpeakerAttribution
+	SpeakerNames       map[string][]string
+}
+
+func buildContextWindowView(ctx context.Context, dbc *db.DatabaseConnection, video *db.Video, videoID pgtype.UUID, startRaw, endRaw, query string) (contextWindowView, error) {
+	rows, err := dbc.Queries(ctx).ListContextWindowsForVideo(ctx, &db.ListContextWindowsForVideoParams{VideoID: videoID, StartTs: optionalFloat(startRaw), EndTs: optionalFloat(endRaw)})
+	if err != nil {
+		return contextWindowView{}, err
+	}
+	if rows == nil {
+		rows = []*db.ListContextWindowsForVideoRow{}
+	}
+	state, verified, status, _ := verifiedTranscriptIdentity(ctx, dbc, video, "")
+	names := map[string][]string{}
+	if verified {
+		names = contextSpeakerNames(rows, state)
+	}
+	rows = filterWatchContextWindows(rows, query, names)
+	topicChips, neighbors := watchTopicExtras(ctx, dbc, videoID, rows)
+	attribution := components.SpeakerAttribution{Status: status, ByWindow: map[string][]components.SpeakerBadge{}}
+	if verified {
+		attribution.ByWindow = contextSpeakerBadges(rows, state, speakerStateColors(ctx, dbc, state))
+	}
+	return contextWindowView{Rows: rows, TopicChips: topicChips, Neighbors: neighbors, SpeakerAttribution: attribution, SpeakerNames: names}, nil
+}
+
 // filterWatchContextWindows matches every search word within the current video's metadata.
-func filterWatchContextWindows(rows []*db.ListContextWindowsForVideoRow, query string) []*db.ListContextWindowsForVideoRow {
+func filterWatchContextWindows(rows []*db.ListContextWindowsForVideoRow, query string, linkedSpeakerNames ...map[string][]string) []*db.ListContextWindowsForVideoRow {
 	terms := strings.Fields(strings.ToLower(query))
 	if len(terms) == 0 {
 		return rows
@@ -362,7 +644,11 @@ func filterWatchContextWindows(rows []*db.ListContextWindowsForVideoRow, query s
 		if row == nil {
 			return false
 		}
-		text := strings.ToLower(strings.Join([]string{row.Title, row.Summary, row.Hook, strings.Join(row.Topics, " "), strings.Join(row.Entities, " ")}, " "))
+		textParts := []string{row.Title, row.Summary, row.Hook, strings.Join(row.Topics, " "), strings.Join(row.Entities, " ")}
+		if len(linkedSpeakerNames) > 0 && row.ID.Valid {
+			textParts = append(textParts, strings.Join(linkedSpeakerNames[0][row.ID.String()], " "))
+		}
+		text := strings.ToLower(strings.Join(textParts, " "))
 		for _, term := range terms {
 			if !strings.Contains(text, term) {
 				return false

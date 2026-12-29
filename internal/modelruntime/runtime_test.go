@@ -2,14 +2,69 @@ package modelruntime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/internal/vision"
 )
+
+func TestSubjectModelInstallForwardsExplicitLicense(t *testing.T) {
+	if !ManagedVisionModel(vision.SubjectModel) || ManagedVisionModel(vision.FaceModel) {
+		t.Fatal("incorrect mutable vision presets")
+	}
+	var received map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-vision-token" || r.URL.Path != "/v1/models/manage" {
+			t.Error("incorrect vision operation request")
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("VISION_URL", server.URL)
+	t.Setenv("VISION_TOKEN", "fixture-vision-token")
+	for _, accepted := range []bool{true, false} {
+		options, _ := json.Marshal(map[string]bool{"accept_license": accepted})
+		op := &db.ModelOperation{Runtime: "vision", Model: vision.SubjectModel, Action: "install", Options: options}
+		if err := sidecarModelOperation(context.Background(), op, "VISION_URL", "VISION_TOKEN", nil); err != nil {
+			t.Fatal(err)
+		}
+		if received["accept_subject_license"] != accepted || received["model"] != vision.SubjectModel {
+			t.Fatalf("unexpected vision installation request: %+v", received)
+		}
+	}
+}
+
+func TestAudioEventModelOperationUsesAuthenticatedSidecar(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.URL.Path != "/v1/models/manage" || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture-audio-token" {
+			t.Errorf("incorrect sidecar request: %s %s", r.Method, r.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload["model"] != "yamnet" || payload["action"] != "install" {
+			t.Errorf("incorrect model operation: %v, %v", payload, err)
+		}
+		fmt.Fprint(w, `{"status":"completed"}`)
+	}))
+	defer server.Close()
+	t.Setenv("AUDIO_EVENTS_URL", server.URL)
+	t.Setenv("AUDIO_EVENTS_TOKEN", "fixture-audio-token")
+	if err := sidecarModelOperation(context.Background(), &db.ModelOperation{Runtime: "audio_events", Model: "yamnet", Action: "install"}, "AUDIO_EVENTS_URL", "AUDIO_EVENTS_TOKEN", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("explicit operation did not reach audio-event sidecar")
+	}
+}
 
 func TestConcurrentLeasesAndReleaseOnce(t *testing.T) {
 	ctx := runtimecfg.WithSnapshot(context.Background(), runtimecfg.Snapshot{"ml.concurrent": 2})

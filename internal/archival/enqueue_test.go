@@ -4,28 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"thirdcoast.systems/rewind/internal/db"
 )
-
-func TestLiveChannelJobReusable(t *testing.T) {
-	cases := []struct {
-		name string
-		job  *db.DownloadJob
-		want bool
-	}{
-		{"nil", nil, false},
-		{"queued", &db.DownloadJob{Status: "queued"}, true},
-		{"processing", &db.DownloadJob{Status: "processing"}, true},
-		{"succeeded", &db.DownloadJob{Status: "succeeded"}, false},
-		{"failed", &db.DownloadJob{Status: "failed"}, false},
-		{"cancelled", &db.DownloadJob{Status: "cancelled"}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, liveChannelJobReusable(tc.job))
-		})
-	}
-}
 
 func TestLiveExtraArgs(t *testing.T) {
 	cases := []struct {

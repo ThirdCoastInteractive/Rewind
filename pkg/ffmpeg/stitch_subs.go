@@ -51,7 +51,7 @@ func BurnCaptionsFont(specs []FilterSpec) string {
 
 // BurnCaptionsFilter writes a styled ASS sidecar for the clip range and
 // returns an ass= filter. Empty string means no captions (missing or empty).
-func BurnCaptionsFilter(videoDir, videoID string, start, dur float64, family string) (string, error) {
+func BurnCaptionsFilter(videoDir, videoID string, start, dur float64, family string, mask func(string) string) (string, error) {
 	vtt := findCaptionVTT(videoDir, videoID)
 	if vtt == "" {
 		return "", nil
@@ -63,6 +63,11 @@ func BurnCaptionsFilter(videoDir, videoID string, start, dur float64, family str
 	cues := sliceCuesForBurn(doc.Cues, start, start+dur)
 	if len(cues) == 0 {
 		return "", nil
+	}
+	if mask != nil {
+		for i := range cues {
+			cues[i].Text = mask(cues[i].Text)
+		}
 	}
 	fontName, fontDir, err := captionFont(family)
 	if err != nil {

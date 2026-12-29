@@ -6,29 +6,93 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/cmd/ml/internal/mlcore"
+	"thirdcoast.systems/rewind/internal/analysistimeline"
 	"thirdcoast.systems/rewind/internal/contextwindow"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/deadzone"
 	"thirdcoast.systems/rewind/internal/modelruntime"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 	"thirdcoast.systems/rewind/internal/topics"
-	"thirdcoast.systems/rewind/internal/vision"
+	"thirdcoast.systems/rewind/internal/transcription"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
 func enqueueDemandContext(ctx context.Context, dbc *db.DatabaseConnection) error {
+	if runtimecfg.Bool(ctx, "ml.paused") {
+		return nil
+	}
 	// Paused rows are left paused: an operator clear or agent pause must stick.
 	return dbc.Queries(ctx).EnqueueDemandContextJobs(ctx, &db.EnqueueDemandContextJobsParams{
-		ModelDigest:   "",
-		PromptVersion: mlcore.PromptVersion,
+		ModelDigest:        "",
+		PromptVersion:      mlcore.PromptVersion,
+		IncludeRecentFiles: runtimecfg.Bool(ctx, "ml.catchup"),
 	})
+}
+
+func deferArchiveScoring(video *db.Video, history []*db.ListLiveContextJobsRow) bool {
+	// Long archive jobs yield the GPU often. Keep every completed chapter
+	// available without scoring the same shorts at each restart.
+	if video.DurationSeconds != nil && *video.DurationSeconds > transcription.LongFileSeconds {
+		return true
+	}
+	for _, job := range history {
+		if job.Status == "succeeded" {
+			return true
+		}
+	}
+	return false
+}
+
+func canReplaceContext(job *db.MlJob) bool {
+	return job.Kind == plugin.KindContext && job.TranscriptHash != "" && job.RetryInstructions == "" &&
+		job.PromptVersion == mlcore.PromptVersion && !strings.HasPrefix(job.InputHash, "live-context:")
+}
+
+// Only a change to the selected transcript warrants a new archive job.
+// A speaker/asset refresh or a finished set can also supersede the old job.
+func replacementContext(job *db.MlJob, hash string) *db.EnqueueMLJobParams {
+	if !canReplaceContext(job) || hash == "" || job.TranscriptHash == hash {
+		return nil
+	}
+	return &db.EnqueueMLJobParams{
+		VideoID: job.VideoID, Kind: plugin.KindContext, Priority: job.Priority,
+		TranscriptHash: hash, PromptVersion: mlcore.PromptVersion,
+	}
+}
+
+// Run inside the fenced completion transaction. Explicit retries and live
+// intervals retain their own scheduling and prompt identities.
+func queueReplacementContext(ctx context.Context, q *db.Queries, job *db.MlJob) error {
+	video, err := q.GetVideoByID(ctx, job.VideoID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && video.IngestOpen) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state, err := q.TranscriptRangeState(ctx, job.VideoID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if next := replacementContext(job, state.Fingerprint); next != nil {
+		return q.EnqueueMLJob(ctx, next)
+	}
+	return nil
 }
 
 func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *db.MlJob, ollama *mlcore.Ollama, primary string, challengers []string) error {
 	q := dbc.Queries(ctx)
+	window, live := contextwindow.LiveJob(job)
 	promptVersion := contextwindow.GenerationVersion(job.PromptVersion)
 	videoID := job.VideoID
 	video, err := q.GetVideoByID(ctx, videoID)
@@ -44,25 +108,69 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 			return fmt.Errorf("wiki tenant is required for Live context generation")
 		}
 	}
-	hash, err := q.GetTranscriptFingerprint(ctx, videoID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("waiting_assets: transcript fingerprint missing")
-		}
-		return fmt.Errorf("transcript fingerprint: %w", err)
-	}
-	if job.TranscriptHash != "" && job.TranscriptHash != hash {
+	if video.IngestOpen != live {
 		return mlcore.ErrSuperseded
 	}
-	capCues, _, err := loadTranscriptCues(ctx, q, videoID)
-	if err != nil {
-		return fmt.Errorf("transcript: %w", err)
+	hash := job.TranscriptHash
+	if !live {
+		if err := maybeEnqueueAudioEvents(ctx, dbc, job.VideoID); err != nil {
+			slog.Warn("enqueue audio events for context", "video_id", uuidString(job.VideoID), "error", err)
+		}
+		hash, err = q.GetTranscriptFingerprint(ctx, videoID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("waiting_assets: transcript fingerprint missing")
+			}
+			return fmt.Errorf("transcript fingerprint: %w", err)
+		}
+		if job.TranscriptHash != "" && job.TranscriptHash != hash {
+			return mlcore.ErrSuperseded
+		}
 	}
-	cues := mlcore.CuesFromCaptions(capCues)
+	trRow, terr := q.GetVideoTranscript(ctx, videoID)
+	if terr != nil {
+		if errors.Is(terr, pgx.ErrNoRows) {
+			return fmt.Errorf("waiting_assets: transcript missing")
+		}
+		return fmt.Errorf("transcript: %w", terr)
+	}
+	var timeline *analysistimeline.Timeline
+	if live {
+		timeline, err = liveContextTimeline(ctx, q, window, job, video, trRow)
+	} else {
+		var spokenDuration float64
+		if video != nil && video.DurationSeconds != nil {
+			spokenDuration = float64(*video.DurationSeconds)
+		}
+		if err := contextTranscriptFinished(trRow, spokenDuration); err != nil {
+			return err
+		}
+		timeline, err = loadAnalysisTimeline(ctx, q, videoID)
+	}
+	if err != nil {
+		return fmt.Errorf("analysis timeline: %w", err)
+	}
+	if job.InputHash != "" && job.InputHash != timeline.Fingerprint {
+		return mlcore.ErrSuperseded
+	}
+	// Match the prompt directly to the validated timeline. Positional joins
+	// with unfiltered captions shift every speaker after an invalid cue.
+	cues := make([]mlcore.Cue, 0, len(timeline.Cues))
+	for _, c := range timeline.Cues {
+		cues = append(cues, mlcore.Cue{ID: c.ID, Start: c.Start, End: c.End, Text: c.Text, Speaker: c.Speaker, Speakers: c.Speakers, Spans: c.Spans})
+	}
+	skipZones, err := deadzone.Spans(ctx, q, videoID)
+	if err != nil {
+		return err
+	}
+	cues = cuesOutsideZones(cues, skipZones)
 	if len(cues) == 0 {
 		return fmt.Errorf("transcript has no cues")
 	}
 
+	if !modelruntime.WorkspacePreferences(ctx, dbc).AllowAlternate {
+		challengers = nil
+	}
 	modelName, digest, release, err := acquireRunnableContextModel(ctx, ollama, primary, challengers)
 	if err != nil {
 		return err
@@ -71,7 +179,7 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 	job.ModelDigest = digest
 	job.PromptVersion = promptVersion
 	if existing, gerr := q.GetContextWindowSetByKey(ctx, &db.GetContextWindowSetByKeyParams{
-		VideoID: videoID, TranscriptHash: hash, ModelDigest: digest, PromptVersion: promptVersion,
+		VideoID: videoID, TranscriptHash: hash, ModelDigest: digest, PromptVersion: promptVersion, InputHash: timeline.Fingerprint,
 	}); gerr == nil && existing != nil && existing.Status == "succeeded" {
 		return mlcore.ErrSuperseded
 	} else if gerr != nil && !errors.Is(gerr, pgx.ErrNoRows) {
@@ -82,6 +190,7 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 		TranscriptHash: hash,
 		ModelDigest:    digest,
 		PromptVersion:  promptVersion,
+		InputHash:      timeline.Fingerprint,
 		Status:         "processing",
 		Metrics:        []byte(`{}`),
 	})
@@ -93,11 +202,14 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 	}
 
 	topicStore := topics.New(dbc)
-	if err := topicStore.SeedWiki(ctx); err != nil {
-		slog.Warn("topic wiki seed", "error", err)
+	if !live {
+		if err := topicStore.SeedWiki(ctx); err != nil {
+			slog.Warn("topic wiki seed", "error", err)
+		}
 	}
 	catalog := topics.CatalogPrompt(ctx, q)
-	extra := 256
+	dateLine := contextDateLine(video, time.Now())
+	extra := 256 + mlcore.EstimateTokens(dateLine)
 	if catalog != "" {
 		extra += mlcore.EstimateTokens(catalog) + 64
 	}
@@ -106,18 +218,87 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 	}
 	target := mlcore.CueChunkTarget(mlcore.SystemPrompt(), extra)
 	overlap := target / 10
+	if live {
+		overlap = 0
+	}
 	if overlap > mlcore.DefaultOverlapTokens {
 		overlap = mlcore.DefaultOverlapTokens
 	}
-	chunks := mlcore.ChunkCues(cues, target, overlap)
+	var audioEvidence []mlcore.AudioEvidence
+	for _, e := range timeline.Events {
+		if deadzone.PointInside((e.Start+e.End)/2, skipZones) {
+			continue
+		}
+		audioEvidence = append(audioEvidence, mlcore.AudioEvidence{ID: len(audioEvidence) + 1, Start: e.Start, End: e.End, Kind: e.Kind, ScorePeak: e.ScorePeak, ScoreMean: e.ScoreMean})
+	}
+	var pictures []mlcore.PictureEvidence
+	for _, p := range timeline.Pictures {
+		if deadzone.PointInside(p.At, skipZones) {
+			continue
+		}
+		pictures = append(pictures, mlcore.PictureEvidence{ID: len(pictures) + 1, At: p.At, Kind: p.Kind, Score: p.Score})
+	}
+	chunks := mlcore.ChunkTimeline(cues, audioEvidence, pictures, target, overlap)
+	for i, ch := range chunks {
+		if ch.BudgetExceeded {
+			_ = q.UpdateContextWindowSet(ctx, &db.UpdateContextWindowSetParams{ID: set.ID, Status: "failed", Metrics: mustJSON(map[string]any{"error": "analysis evidence exceeds prompt budget", "chunk": i + 1, "tokens": ch.TokenCount, "target": target})})
+			return fmt.Errorf("analysis evidence exceeds prompt budget in chunk %d (%d > %d tokens)", i+1, ch.TokenCount, target)
+		}
+	}
 	slog.Info("context windows starting", "video_id", uuidString(videoID), "job_id", uuidString(job.ID), "chunks", len(chunks), "cues", len(cues), "model", modelName)
 	reportContextProgress(ctx, q, job, 0, len(chunks), 0, fmt.Sprintf("Starting %d chunks · %d cues", len(chunks), len(cues)))
+	sourceQuery := "ml:" + modelName + ":" + promptVersion
+	var peaks []int16
+	var deferScoring bool
+	published := make(map[int32]bool)
+	if !live {
+		deferScoring = deferArchiveScoring(video, nil)
+		rows, err := q.ListContextWindowsByVideo(ctx, videoID)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.SetID == set.ID {
+				published[row.Ordinal] = true
+			}
+			if strings.Contains(row.SourceQuery, ":"+contextwindow.PrefixPromptVersion+":chunk:") {
+				deferScoring = true
+			}
+		}
+		// Clearing provisional windows leaves the live jobs intact. Still
+		// defer clip scoring to the reconciled archive in that case.
+		if !deferScoring {
+			history, err := q.ListLiveContextJobs(ctx, videoID)
+			if err != nil {
+				return err
+			}
+			deferScoring = deferArchiveScoring(video, history)
+		}
+		if !deferScoring {
+			peaks = contextWaveformPeaks(ctx, video)
+		}
+	}
 	var generated []mlcore.Window
 	for i, ch := range chunks {
 		var saved []mlcore.Window
 		checkpoint, cerr := q.GetContextChunk(ctx, &db.GetContextChunkParams{SetID: set.ID, Ordinal: int32(i)})
 		if cerr == nil {
 			if err := json.Unmarshal(checkpoint, &saved); err != nil {
+				return err
+			}
+			// Each chunk inserts all its rows atomically. The checkpoint is
+			// saved separately, so replay it only if publication was missed.
+			if deferScoring && published[contextBatchOrdinal(i, 0, false)] {
+				generated = append(generated, saved...)
+				reportContextProgress(ctx, q, job, i+1, len(chunks), len(generated), fmt.Sprintf("Resumed · %d/%d chunks published", i+1, len(chunks)))
+				continue
+			}
+			if err := publishContextChunk(ctx, contextChunkBatch{
+				dbc: dbc, job: job, ollama: ollama, deferScoring: deferScoring,
+				modelName: modelName, modelDigest: digest, sourceQuery: sourceQuery,
+				transcriptHash: hash, video: video, timeline: timeline, peaks: peaks,
+				setID: set.ID, chunkIndex: i, windows: saved,
+			}); err != nil {
 				return err
 			}
 			generated = append(generated, saved...)
@@ -129,39 +310,117 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 		}
 		msg := fmt.Sprintf("Generating chunk %d/%d (cues c%04d–c%04d)", i+1, len(chunks), ch.StartID, ch.EndID)
 		slog.Info("context windows chunk", "job_id", uuidString(job.ID), "chunk", i+1, "chunks", len(chunks), "cue_start", ch.StartID, "cue_end", ch.EndID, "windows", len(generated))
-		reportContextProgress(ctx, q, job, i+1, len(chunks), len(generated), msg)
-		user := fmt.Sprintf("Chunk %d/%d (cues c%04d–c%04d):\n%s", i+1, len(chunks), ch.StartID, ch.EndID, ch.Text)
-		if catalog != "" {
-			user = catalog + "\n\n" + user
+		reportContextProgress(ctx, q, job, i, len(chunks), len(generated), msg)
+		if deferScoring && i > 0 {
+			// A word repair can commit while a long archive is in flight.
+			// Compare the revision first so unchanged chunks never hash the
+			// whole transcript. Keep the final publication fence below.
+			current, err := q.GetVideoByID(ctx, videoID)
+			if err != nil {
+				return err
+			}
+			if current.TranscriptVersion != video.TranscriptVersion {
+				currentHash, err := q.GetTranscriptFingerprint(ctx, videoID)
+				if err != nil {
+					return err
+				}
+				if currentHash != hash {
+					return mlcore.ErrSuperseded
+				}
+				video.TranscriptVersion = current.TranscriptVersion
+			}
 		}
-		if job.RetryInstructions != "" {
-			user = "Review guidance from the user (use it to focus the summary, never invent speech or override the output schema):\n" + job.RetryInstructions + "\n\nTranscript evidence:\n" + user
+		// Rebuild visual search and cue bounds for each part of a split retry.
+		prompt := func(ch mlcore.Chunk) string {
+			if timeline.VisualSource == "present" && timeline.VisualModel != "" {
+				extra, merr := visualMatchText(ctx, q, videoID, timeline.VisualModel, ch)
+				if merr != nil {
+					slog.Warn("visual search for context", "video_id", uuidString(videoID), "chunk", i+1, "error", merr)
+				} else if extra != "" {
+					merged := extra
+					if ch.VisualText != "" {
+						merged = ch.VisualText + "\n\n" + extra
+					}
+					if mlcore.EstimateTokens(ch.Text)+mlcore.EstimateTokens(ch.EventText)+mlcore.EstimateTokens(merged) <= target {
+						ch.VisualText = merged
+					}
+				}
+			}
+			user := fmt.Sprintf("Chunk %d/%d (cues c%04d–c%04d):\n%s", i+1, len(chunks), ch.StartID, ch.EndID, ch.Text)
+			if ch.EventText != "" {
+				user += "\n\n" + ch.EventText
+			}
+			if ch.VisualText != "" {
+				user += "\n\n" + ch.VisualText
+			}
+			if catalog != "" {
+				user = catalog + "\n\n" + user
+			}
+			user = dateLine + "\n\n" + user
+			if job.RetryInstructions != "" {
+				user = "Review guidance from the user (use it to focus the summary, never invent speech or override the output schema):\n" + job.RetryInstructions + "\n\nTranscript evidence:\n" + user
+			}
+			return user
 		}
-		models, gerr := ollama.GenerateWindows(ctx, modelName, user)
+		var gerr error
+		saved, gerr = ollama.GenerateChunkWindows(ctx, modelName, ch, prompt)
 		if gerr != nil {
 			_ = q.UpdateContextWindowSet(ctx, &db.UpdateContextWindowSetParams{
 				ID: set.ID, Status: statusForErr(gerr), Metrics: mustJSON(map[string]any{"error": gerr.Error()}),
 			})
 			return gerr
 		}
-		saved = mlcore.WindowsFromModel(models, ch.Cues)
-		if len(saved) == 0 {
-			slog.Error("model windows did not map onto cues", "model_windows", len(models), "cues", len(ch.Cues), "chunk_start", ch.StartID, "chunk_end", ch.EndID)
-			_ = q.UpdateContextWindowSet(ctx, &db.UpdateContextWindowSetParams{
-				ID: set.ID, Status: "failed", Metrics: mustJSON(map[string]any{"error": "model returned no valid cue windows", "model_windows": len(models)}),
-			})
-			return fmt.Errorf("model returned no valid cue windows")
-		}
 		if err := saveFencedContextChunk(ctx, dbc, job, set.ID, int32(i), mustJSON(saved)); err != nil {
+			return err
+		}
+		// Commit this chunk before the next model call. A later failure leaves these rows.
+		if err := publishContextChunk(ctx, contextChunkBatch{
+			dbc: dbc, job: job, ollama: ollama, deferScoring: deferScoring,
+			modelName: modelName, modelDigest: digest, sourceQuery: sourceQuery,
+			transcriptHash: hash, video: video, timeline: timeline, peaks: peaks,
+			setID: set.ID, chunkIndex: i, windows: saved,
+		}); err != nil {
+			return err
+		}
+		if err := resetMLJobYields(ctx, q, job); err != nil {
+			return err
+		}
+		if err := resetMLJobTransportFailures(ctx, q, job); err != nil {
 			return err
 		}
 		generated = append(generated, saved...)
 		reportContextProgress(ctx, q, job, i+1, len(chunks), len(generated), fmt.Sprintf("Saved chunk %d/%d · %d windows so far", i+1, len(chunks), len(generated)))
-		if higher, err := q.HasHigherPriorityMLJob(ctx, job.Priority); err != nil {
-			return err
-		} else if higher && i+1 < len(chunks) {
-			return vision.ErrYield
+		// The batch already in the model is saved. The next one waits while an
+		// open caption span or speaker model needs the card.
+		if i+1 < len(chunks) {
+			yield, yerr := yieldForOpenCard(ctx, q, ollama)
+			if yerr != nil {
+				return yerr
+			}
+			if yield {
+				if err := bumpMLJobYields(ctx, q, job); err != nil {
+					return err
+				}
+				return openCardYield(yieldBackoff(job.Checkpoint))
+			}
+			kind, id, yield, yerr := gpuJobShouldYield(ctx, q, "context_windows", job.Priority)
+			if yerr != nil {
+				return yerr
+			}
+			if yield {
+				if err := bumpMLJobYields(ctx, q, job); err != nil {
+					return err
+				}
+				return peerYield(kind, id, yieldBackoff(job.Checkpoint))
+			}
 		}
+	}
+
+	if live {
+		return publishLiveContext(ctx, window, contextChunkBatch{
+			dbc: dbc, job: job, modelName: modelName, sourceQuery: sourceQuery,
+			transcriptHash: hash, video: video, timeline: timeline, setID: set.ID, windows: generated,
+		})
 	}
 
 	// Inference runs outside a transaction. Only publication holds locks; a
@@ -188,13 +447,28 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 		return fmt.Errorf("transcript fingerprint: %w", err)
 	}
 	if hash != currentHash {
-		return fmt.Errorf("transcript changed during inference")
+		return mlcore.ErrSuperseded
+	}
+	currentTimeline, err := loadAnalysisTimeline(ctx, q, videoID)
+	if err != nil {
+		return err
+	}
+	if currentTimeline.Fingerprint != timeline.Fingerprint {
+		return mlcore.ErrSuperseded
 	}
 	prevRows, err := q.ListContextWindowsByVideo(ctx, videoID)
 	if err != nil {
 		return err
 	}
-	prev := windowsFromRows(prevRows)
+	prevAll := windowsFromRows(prevRows)
+	var prev, prevShorts []mlcore.Window
+	for _, old := range prevAll {
+		if old.Kind == "short" {
+			prevShorts = append(prevShorts, old)
+		} else {
+			prev = append(prev, old)
+		}
+	}
 	sameHash := previousSetSameHash(ctx, q, videoID, set.ID, hash)
 
 	duration := mlcore.DurationFromCues(cues)
@@ -226,7 +500,27 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 	if err := mlcore.WindowsCovered(reconciled, duration); err != nil {
 		return fmt.Errorf("generation incomplete; previous generation retained: %w", err)
 	}
+	shorts = mlcore.PreserveShortOverrides(shorts, prevShorts, reconciled, duration, sameHash)
 	reconciled = mlcore.AttachShorts(reconciled, shorts)
+	if sameHash {
+		for _, old := range prevShorts {
+			if old.Stale || (!old.OverrideBounds && !old.OverrideTitle && !old.OverrideSummary) {
+				continue
+			}
+			preserved := false
+			for _, parent := range reconciled {
+				for _, short := range parent.Shorts {
+					if (!old.OverrideBounds || (short.Start == old.Start && short.End == old.End)) && (!old.OverrideTitle || short.Title == old.Title) && (!old.OverrideSummary || short.Summary == old.Summary) {
+						preserved = true
+						break
+					}
+				}
+			}
+			if !preserved {
+				return fmt.Errorf("manual short edit could not be reconciled; previous generation retained")
+			}
+		}
+	}
 
 	if err := q.MarkGeneratedWindowsStale(ctx, &db.MarkGeneratedWindowsStaleParams{
 		VideoID: videoID, ExceptSetID: pgtype.UUID{},
@@ -234,14 +528,12 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 		return err
 	}
 
-	sourceQuery := "ml:" + modelName + ":" + promptVersion
-	shortN := 0
-	type windowBind struct {
-		id               pgtype.UUID
-		title            string
-		topics, entities []string
+	skipAtPublish, skipErr := deadzone.Spans(ctx, q, videoID)
+	if skipErr != nil {
+		return skipErr
 	}
-	var pendingBinds []windowBind
+	reconciled = clipReconciledWindows(reconciled, skipAtPublish)
+	shortN := 0
 	for i, w := range reconciled {
 		if w.End <= w.Start {
 			continue
@@ -250,7 +542,6 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 		if ierr != nil {
 			return fmt.Errorf("insert window %d: %w", i, ierr)
 		}
-		pendingBinds = append(pendingBinds, windowBind{id: parent.ID, title: w.Title, topics: w.Topics, entities: w.Entities})
 		for j, s := range w.Shorts {
 			if s.End <= s.Start {
 				continue
@@ -282,22 +573,71 @@ func handleContextWindows(ctx context.Context, dbc *db.DatabaseConnection, job *
 	// deadlock the worker; the durable DB row commits atomically with output.
 	if err := q.EnqueueMLJob(ctx, &db.EnqueueMLJobParams{
 		VideoID: videoID, Kind: plugin.KindRefine, Priority: 50,
-		TranscriptHash: hash, ModelDigest: digest, PromptVersion: promptVersion,
+		TranscriptHash: hash, ModelDigest: digest, PromptVersion: promptVersion, InputHash: timeline.Fingerprint,
 	}); err != nil {
 		return fmt.Errorf("enqueue refine_boundaries: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, b := range pendingBinds {
-		if err := topicStore.BindWindow(ctx, b.id, b.title, b.topics, b.entities); err != nil {
-			slog.Warn("bind window topics", "window_id", uuidString(b.id), "error", err)
-		}
-	}
-	if err := topicStore.EnsureStubs(ctx); err != nil {
-		slog.Warn("topic stubs", "error", err)
+	// Refresh counts on topics whose windows went stale. runTopicBackfill
+	// binds the new parents and promotes stubs independently of this job.
+	if err := topicStore.RefreshVideoTags(ctx, videoID); err != nil {
+		slog.Warn("refresh video topic tags", "video_id", uuidString(videoID), "error", err)
 	}
 	return nil
+}
+
+func cuesOutsideZones(cues []mlcore.Cue, zones []deadzone.Span) []mlcore.Cue {
+	if len(zones) == 0 {
+		return cues
+	}
+	out := make([]mlcore.Cue, 0, len(cues))
+	for _, cue := range cues {
+		if deadzone.PointInside(cue.Start, zones) {
+			continue
+		}
+		out = append(out, cue)
+	}
+	return out
+}
+
+func clipReconciledWindows(windows []mlcore.Window, zones []deadzone.Span) []mlcore.Window {
+	if len(zones) == 0 {
+		return windows
+	}
+	out := make([]mlcore.Window, 0, len(windows))
+	for _, w := range windows {
+		start, end, ok := deadzone.ClipSpan(w.Start, w.End, zones)
+		if !ok {
+			continue
+		}
+		w.Start, w.End = start, end
+		shorts := make([]mlcore.Window, 0, len(w.Shorts))
+		for _, s := range w.Shorts {
+			if deadzone.PointInside(s.Start, zones) {
+				continue
+			}
+			ss, se, sok := deadzone.ClipSpan(s.Start, s.End, zones)
+			if !sok {
+				continue
+			}
+			s.Start, s.End = ss, se
+			shorts = append(shorts, s)
+		}
+		w.Shorts = shorts
+		out = append(out, w)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	return out
+}
+
+func contextDateLine(video *db.Video, now time.Time) string {
+	uploaded := "unknown"
+	if video != nil && video.UploadDate.Valid {
+		uploaded = video.UploadDate.Time.Format("2006-01-02")
+	}
+	return "Today is " + now.Format("2006-01-02") + ". This video's upload date is " + uploaded + ". If a year matters, use that upload date or a year spoken in the transcript. Do not assume 2024."
 }
 
 func reportContextProgress(ctx context.Context, q *db.Queries, job *db.MlJob, chunk, chunks, windows int, message string) {
@@ -384,9 +724,6 @@ func windowsFromRows(rows []*db.ContextWindow) []mlcore.Window {
 		if r == nil {
 			continue
 		}
-		if r.Kind == "short" {
-			continue
-		}
 		w := mlcore.Window{
 			Start:           r.StartTs,
 			End:             r.EndTs,
@@ -400,6 +737,7 @@ func windowsFromRows(rows []*db.ContextWindow) []mlcore.Window {
 			OverrideSummary: r.OverrideSummary,
 			OverrideBounds:  r.OverrideBounds,
 			Stale:           r.Stale,
+			Kind:            r.Kind,
 		}
 		if r.GeneratedStartTs != nil && r.GeneratedEndTs != nil {
 			w.GeneratedStart = *r.GeneratedStartTs
@@ -458,7 +796,7 @@ func acquireRunnableContextModel(ctx context.Context, ollama *mlcore.Ollama, pri
 			return rel, nil
 		})
 		if err != nil {
-			if errors.Is(err, mlcore.ErrInfrastructure) && ollama.Resident() {
+			if errors.Is(err, mlcore.ErrInfrastructure) && (ollama.Resident() || modelruntime.IsGGUF(modelName)) {
 				slog.Warn("context model unusable; trying smaller installed challenger", "model", modelName, "error", err)
 				continue
 			}
@@ -487,4 +825,24 @@ func remainingContextModels(primary string, challengers []string, skip map[strin
 		}
 	}
 	return primary, out
+}
+
+func cuesInsidePrefix(cues []mlcore.Cue, limit float64) []mlcore.Cue {
+	out := make([]mlcore.Cue, 0, len(cues))
+	for _, cue := range cues {
+		if cue.Start >= 0 && cue.End > cue.Start && cue.End <= limit {
+			out = append(out, cue)
+		}
+	}
+	return out
+}
+
+func timelineCuesInsidePrefix(cues []analysistimeline.Cue, limit float64) []analysistimeline.Cue {
+	out := make([]analysistimeline.Cue, 0, len(cues))
+	for _, cue := range cues {
+		if cue.Start >= 0 && cue.End > cue.Start && cue.End <= limit {
+			out = append(out, cue)
+		}
+	}
+	return out
 }

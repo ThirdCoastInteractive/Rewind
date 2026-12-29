@@ -1,0 +1,120 @@
+package templates
+
+import (
+	"fmt"
+	"math"
+
+	"thirdcoast.systems/rewind/pkg/utils/format"
+)
+
+// AnalyzerSubjectView is the creator-scope and chapter block on the channel analyzer page.
+type AnalyzerSubjectView struct {
+	Note        string
+	RawQuery    string
+	Name        string
+	ChannelID   string
+	Widen       bool
+	Links       []AnalyzerChannelLink
+	ChapterHits []AnalyzerChapterHit
+	CanEnqueue  bool
+}
+
+// AnalyzerChannelLink is one channel that shares this creator.
+type AnalyzerChannelLink struct {
+	Name     string
+	Platform string
+	Href     string
+}
+
+// AnalyzerChapterHit is one result video and its chapters, if any.
+type AnalyzerChapterHit struct {
+	VideoID    string
+	VideoTitle string
+	Chapters   []AnalyzerChapter
+}
+
+// AnalyzerChapter is one context window rendered as a chapter.
+type AnalyzerChapter struct {
+	Title   string
+	Summary string
+	Start   float64
+}
+
+func chapterClock(start float64) string {
+	if math.IsNaN(start) || math.IsInf(start, 0) || start < 0 {
+		start = 0
+	}
+	total := int(start)
+	return fmt.Sprintf("%d:%02d", total/60, total%60)
+}
+
+templ AnalyzerSubject(v AnalyzerSubjectView) {
+	<section id="analyzer-subject" class="mb-6" aria-label="Creator scope" data-channel-id={ v.ChannelID }>
+		<p role="status" data-fragment-status="analyzer-subject" class="text-muted"></p>
+		@AnalyzerSubjectForm(v)
+		if v.Note!="" {
+			<p class="text-muted">{ v.Note }</p>
+		}
+		if len(v.Links) > 0 {
+			<ul class="font-sans text-sm space-y-1 mb-4">
+				for _, link := range v.Links {
+					<li>
+						<a href={ templ.SafeURL(link.Href) } class="hover:underline">{ link.Name }</a>
+						if link.Platform != "" {
+							<span class="text-white/40">· { link.Platform }</span>
+						}
+					</li>
+				}
+			</ul>
+		}
+		if len(v.ChapterHits) > 0 {
+			<div class="space-y-4">
+				for _, hit := range v.ChapterHits {
+					<div>
+						<h3 class="font-sans text-sm">{ format.PlainTitle(hit.VideoTitle) }</h3>
+						if len(hit.Chapters) > 0 {
+							<ol class="mt-1 space-y-1">
+								for _, ch := range hit.Chapters {
+									<li class="font-sans text-xs text-white/80">
+										<span class="text-white/40">{ chapterClock(ch.Start) }</span>
+										{ " " }
+										{ format.PlainTitle(ch.Title) }
+										if ch.Summary != "" {
+											<p class="text-white/50">{ ch.Summary }</p>
+										}
+									</li>
+								}
+							</ol>
+						}
+					</div>
+				}
+			</div>
+		}
+		if v.CanEnqueue {
+			<form method="POST" action="/channels/analyze/chapters" class="mt-4">
+				<input type="hidden" name="name" value={ v.Name }/>
+				for _, hit := range v.ChapterHits {
+					if hit.VideoID != "" {
+						<input type="hidden" name="video_id" value={ hit.VideoID }/>
+					}
+				}
+				<button type="submit" class="border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95 font-sans text-sm px-3 py-1.5">Make chapters for these results</button>
+			</form>
+		}
+	</section>
+}
+
+templ AnalyzerSubjectForm(v AnalyzerSubjectView) {
+	<form id="analyzer-subject-form" data-fragment-form="analyzer-subject" method="GET" action="/channels/analyze" class="mb-3">
+		<input type="hidden" name="name" value={ v.Name }/>
+		for _, field := range askPreserve(AnalyzerAskView{RawQuery:v.RawQuery}) {
+			if field.Key != "widen" {
+				<input type="hidden" name={ field.Key } value={ field.Value }/>
+			}
+		}
+		<label class="font-sans text-xs text-white/70 inline-flex items-center gap-2">
+			<input type="checkbox" name="widen" value="1" disabled?={ v.Note!="" } checked?={ v.Widen } onchange="this.form.requestSubmit()" class="accent-white"/>
+			Include this creator's other channels
+		</label>
+	</form>
+}

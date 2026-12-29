@@ -79,3 +79,30 @@ test('failed navigation leaves the current page resources alive', async () => {
   assert.equal(scope.signal.aborted, false);
   assert.equal(window.RewindPage.scope, scope);
 });
+
+test('same-page hash history does not trigger a shell page swap, but query changes do', async () => {
+  const document = new EventTarget();
+  document.getElementById = () => null;
+  const window = new EventTarget();
+  const context = vm.createContext({
+    window, document, history: { state: {}, replaceState() {}, pushState() {} },
+    location: new URL('http://localhost/stitch?project=one#edit'), URL,
+    AbortController, CustomEvent, console, scrollX: 0, scrollY: 0,
+  });
+  vm.runInContext(await readFile(new URL('./navigation.js', import.meta.url), 'utf8'), context);
+  window.__dsAPI = {};
+  let navigations = 0;
+  let restores = 0;
+  window.addEventListener('rewind-navigate', () => navigations++);
+  window.RewindSections = { restore: () => { restores++; return false; } };
+
+  context.location = new URL('http://localhost/stitch?project=one#sources');
+  window.dispatchEvent(new Event('popstate'));
+  assert.equal(navigations, 0, 'hash-only back/forward stays on the mounted page');
+  assert.equal(restores, 1, 'page-local history restore hooks still run before the shell guard');
+
+  context.location = new URL('http://localhost/stitch?project=two#sources');
+  window.dispatchEvent(new Event('popstate'));
+  assert.equal(navigations, 1, 'a changed query still reloads the page through shell navigation');
+  assert.equal(restores, 2);
+});

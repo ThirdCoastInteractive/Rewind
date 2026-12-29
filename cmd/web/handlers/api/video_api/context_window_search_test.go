@@ -57,3 +57,20 @@ func TestFilterWatchContextWindowsNestsShorts(t *testing.T) {
 		t.Fatalf("hook search should keep parent+short, got %d", len(got))
 	}
 }
+
+func TestFilterWatchContextWindowsFindsMappedSpeakerNameWithoutAttributingMentions(t *testing.T) {
+	id := pgtype.UUID{}
+	if err := id.Scan("33333333-3333-3333-3333-333333333333"); err != nil {
+		t.Fatal(err)
+	}
+	rows := []*db.ListContextWindowsForVideoRow{
+		{ID: id, Title: "Studio conversation", Entities: []string{"Person mentioned in story"}, Kind: "window"},
+	}
+	linkedNames := map[string][]string{id.String(): {"Avery Example"}}
+	if got := filterWatchContextWindows(rows, "Avery", linkedNames); len(got) != 1 {
+		t.Fatalf("mapped speaker-name search returned %d rows, want 1", len(got))
+	}
+	if got := filterWatchContextWindows(rows, "Unlinked Subject", linkedNames); len(got) != 0 {
+		t.Fatalf("unlinked subject unexpectedly matched: %d rows", len(got))
+	}
+}

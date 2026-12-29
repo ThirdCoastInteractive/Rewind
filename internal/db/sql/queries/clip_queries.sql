@@ -17,7 +17,8 @@ INSERT INTO clips (
     description,
     color,
     tags,
-    created_by
+    created_by,
+    created_by_agent
 ) VALUES (
     sqlc.arg(video_id),
     sqlc.arg(start_ts),
@@ -27,7 +28,8 @@ INSERT INTO clips (
     sqlc.arg(description),
     sqlc.arg(color),
     sqlc.arg(tags),
-    sqlc.arg(created_by)
+    sqlc.arg(created_by),
+    COALESCE(NULLIF(sqlc.arg(created_by_agent)::text,''),'manual')
 ) RETURNING *;
 
 -- name: UpdateClip :one
@@ -156,6 +158,7 @@ WHERE clip_exports.clip_id = sqlc.arg(clip_id)
   AND clip_exports.format = sqlc.arg(format)
   AND clip_exports.variant = sqlc.arg(variant)
   AND clip_exports.status = 'ready'
+  AND clip_exports.spec IS NOT DISTINCT FROM sqlc.arg(spec)::jsonb
   AND clip_exports.clip_updated_at >= (SELECT clips.updated_at FROM clips WHERE clips.id = sqlc.arg(clip_id))
 ORDER BY clip_exports.created_at DESC
 LIMIT 1;
@@ -195,6 +198,17 @@ WHERE ce.id = sqlc.arg(id);
 -- name: FindAndLockPendingClipExport :one
 -- Atomically find the oldest queued export and lock it for processing.
 -- Uses FOR UPDATE SKIP LOCKED so concurrent workers never claim the same row.
+WITH exhausted AS (
+    UPDATE clip_exports
+    SET status='error',
+        last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at=NULL, locked_by='', updated_at=NOW()
+    WHERE id IN (
+        SELECT id FROM clip_exports WHERE status='queued' AND attempts>=5
+        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+)
 UPDATE clip_exports
 SET status = 'processing',
     locked_at = NOW(),
@@ -205,6 +219,7 @@ SET status = 'processing',
 WHERE id = (
     SELECT id FROM clip_exports
     WHERE status = 'queued'
+      AND attempts < 5
       AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
     ORDER BY created_at ASC
     LIMIT 1
@@ -287,13 +302,15 @@ WHERE id = sqlc.arg(id);
 -- Find existing queued/processing export that is NOT stuck (updated in last 5 minutes)
 SELECT id, status, progress_pct, file_path
 FROM clip_exports
-WHERE clip_id = sqlc.arg(clip_id)
-  AND created_by = sqlc.arg(created_by)
-  AND format = sqlc.arg(format)
-  AND variant = sqlc.arg(variant)
-  AND status IN ('queued', 'processing')
-  AND updated_at > NOW() - INTERVAL '5 minutes'
-ORDER BY created_at DESC
+WHERE clip_exports.clip_id = sqlc.arg(clip_id)
+  AND clip_exports.created_by = sqlc.arg(created_by)
+  AND clip_exports.format = sqlc.arg(format)
+  AND clip_exports.variant = sqlc.arg(variant)
+  AND clip_exports.spec IS NOT DISTINCT FROM sqlc.arg(spec)::jsonb
+  AND clip_exports.clip_updated_at >= (SELECT clips.updated_at FROM clips WHERE clips.id = sqlc.arg(clip_id))
+  AND clip_exports.status IN ('queued', 'processing')
+  AND clip_exports.updated_at > NOW() - INTERVAL '5 minutes'
+ORDER BY clip_exports.created_at DESC
 LIMIT 1;
 
 -- name: ResetStuckExports :exec
@@ -350,3 +367,7 @@ SELECT c.id, c.video_id, c.start_ts, c.end_ts, c.duration, c.crops, c.filter_sta
 FROM clips c
 JOIN videos v ON v.id = c.video_id
 WHERE c.id = sqlc.arg(id);
+
+-- name: ClipExportSourceForCensor :one
+SELECT c.video_id FROM clip_exports e JOIN clips c ON c.id = e.clip_id
+WHERE e.id = sqlc.arg(id);

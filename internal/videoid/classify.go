@@ -14,7 +14,8 @@ import (
 // param is treated as a single video even when it also has a "list=" param
 // (the user is watching one video). youtu.be/<id> short links are single
 // videos. For non-YouTube hosts it returns false unless the path obviously
-// contains "/playlist".
+// contains "/playlist", or is a Fourthwall membership catalog at
+// exactly /supporters/videos.
 func IsPlaylistOrChannelURL(rawURL string) bool {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -82,6 +83,12 @@ func IsPlaylistOrChannelURL(rawURL string) bool {
 	// Non-YouTube hosts are out of scope for v1 unless the path obviously
 	// names a playlist.
 	if strings.Contains(path, "/playlist") {
+		return true
+	}
+
+	// Fourthwall membership catalog, including benavery.live/supporters/videos.
+	// An episode URL has another segment and stays a single video.
+	if path == "/supporters/videos" {
 		return true
 	}
 

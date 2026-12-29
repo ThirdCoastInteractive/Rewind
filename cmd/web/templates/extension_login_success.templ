@@ -9,7 +9,7 @@ templ ExtensionLoginSuccess() {
 			<title>Login Successful</title>
 			<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/main.css") }/>
 		</head>
-		<body class="flex items-center justify-center min-h-screen bg-black text-white font-mono">
+		<body class="flex items-center justify-center min-h-screen bg-black text-white font-sans">
 			<div class="border-2 border-white/10 p-8 text-center">
 				<h1 class="text-2xl font-bold mb-4">✓ LOGIN SUCCESSFUL</h1>
 				<p class="text-white/60">You can close this tab.</p>
@@ -31,7 +31,7 @@ templ ExtensionLoginSuccessWithToken(token string, extensionID string) {
 			<title>Login Successful</title>
 			<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/main.css") }/>
 		</head>
-		<body class="flex items-center justify-center min-h-screen bg-black text-white font-mono" data-token={ token } data-extension-id={ extensionID }>
+		<body class="flex items-center justify-center min-h-screen bg-black text-white font-sans" data-token={ token } data-extension-id={ extensionID }>
 			<div class="border-2 border-white/10 p-8 text-center">
 				<h1 class="text-2xl font-bold mb-4">✓ LOGIN SUCCESSFUL</h1>
 				<p class="text-white/60">Redirecting to the extension…</p>

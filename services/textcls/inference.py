@@ -25,8 +25,11 @@ class Engine:
     def __init__(self, device="cpu"):
         self.device = device
         if device == "cuda" and "CUDAExecutionProvider" not in ort.get_available_providers():
-            raise RuntimeError("CUDA provider unavailable")
-        self.providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if device == "cuda" else ["CPUExecutionProvider"]
+            # RoBERTa classification is tiny. A missing CUDA wheel must not
+            # take the sidecar down while the 27B model owns the GPU.
+            print("textcls CUDA provider unavailable; using CPU", flush=True)
+            self.device = "cpu"
+        self.providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if self.device == "cuda" else ["CPUExecutionProvider"]
         self.sessions = {}
         self.tokenizers = {}
         self.configs = {}

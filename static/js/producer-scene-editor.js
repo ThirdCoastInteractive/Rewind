@@ -35,8 +35,8 @@ const ASPECT_KEYS = ['16:9', '4:3', '1:1', '9:16', '21:9'];
 const LAYOUTS = [
   ['two-shot', 'Two-shot'],
   ['stage-full', 'Stage full'],
-  ['stage-cams-right', 'Stage + cams →'],
-  ['stage-cams-bottom', 'Stage + cams ↓'],
+  ['stage-cams-right', 'Stage + cams right'],
+  ['stage-cams-bottom', 'Stage + cams below'],
   ['stage-pip', 'Stage + PiP'],
   ['split', 'Split'],
   ['news', 'News (2-box)'],

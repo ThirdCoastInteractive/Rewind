@@ -8,13 +8,19 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/discard"
+	"thirdcoast.systems/rewind/pkg/censor"
 )
 
 // TeaserCreateInput describes the immutable inputs used to create a teaser.
 // The operation key is scoped to the owner and makes retries safe.
 type TeaserCreateInput struct {
+	ClaimIDs     map[string]string
+	TokenID      pgtype.UUID
 	Owner        pgtype.UUID
 	OperationKey string
 	Title        string
@@ -70,6 +76,8 @@ func (s *Store) CreateTeaser(ctx context.Context, in TeaserCreateInput) (TeaserC
 		}
 	}
 	d := Document{Version: CurrentVersion, Title: title, FPS: 30, Width: in.Width, Height: in.Height, Segments: in.Segments, Captions: []Caption{}, Overlays: []Overlay{}, TimingLinks: []Group{}, PositionGroups: []Group{}, Settings: Settings{Format: "mp4", Quality: "high", CaptionMode: "burn"}}
+	defaultCensor := censor.FromRuntime(ctx)
+	d.Settings.Censor = &defaultCensor
 	for i := range d.Segments {
 		if d.Segments[i].Layout == nil {
 			d.Segments[i].Layout = DefaultTeaserLayout()
@@ -94,15 +102,36 @@ func (s *Store) CreateTeaser(ctx context.Context, in TeaserCreateInput) (TeaserC
 		return TeaserCreateResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err = markBot(ctx, tx, in.Actor.Kind); err != nil {
+		return TeaserCreateResult{}, err
+	}
 	// The deterministic project ID does not provide a row lock on the first
 	// request. Serialize that case so two identical retries cannot both insert.
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, in.Owner.String()+"|teaser|"+key); err != nil {
+	if _, err = sqlcQueries(tx).TeaserStoreCreateTeaserArgs(ctx, in.Owner.String()+"|teaser|"+key); err != nil {
 		return TeaserCreateResult{}, err
 	}
 	var existingOwner pgtype.UUID
 	var existingDoc []byte
 	var existingRevision int64
-	err = tx.QueryRow(ctx, `SELECT created_by, document, revision FROM stitch_projects WHERE id=$1 FOR UPDATE`, project).Scan(&existingOwner, &existingDoc, &existingRevision)
+	err = func() error {
+		v, err := sqlcQueries(tx).TeaserStoreCreateTeaser2Args(ctx, project)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&existingOwner, v.CreatedBy); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&existingDoc, v.Document); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&existingRevision, v.Revision); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err == nil {
 		if existingOwner != in.Owner {
 			return TeaserCreateResult{}, ErrNotFound
@@ -111,7 +140,28 @@ func (s *Store) CreateTeaser(ctx context.Context, in TeaserCreateInput) (TeaserC
 		var oldHash string
 		var revision int64
 		var after []byte
-		err = tx.QueryRow(ctx, `SELECT id,request_hash,revision,after_document FROM stitch_edits WHERE project_id=$1 AND operation_key=$2`, project, key).Scan(&editID, &oldHash, &revision, &after)
+		err = func() error {
+			v, err := sqlcQueries(tx).TeaserStoreCreateTeaser3Args(ctx, project, key)
+			if err != nil {
+				return err
+			}
+			if v == nil {
+				return err
+			}
+			if err = sqlcAssign(&editID, v.ID); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&oldHash, v.RequestHash); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&revision, v.Revision); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&after, v.AfterDocument); err != nil {
+				return err
+			}
+			return nil
+		}()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return TeaserCreateResult{}, ErrIdempotency
 		}
@@ -133,6 +183,52 @@ func (s *Store) CreateTeaser(ctx context.Context, in TeaserCreateInput) (TeaserC
 	if err = validateTeaserSources(ctx, tx, d); err != nil {
 		return TeaserCreateResult{}, err
 	}
+	if err = initializeShowCensor(ctx, sqlcQueries(tx), &d); err != nil {
+		return TeaserCreateResult{}, err
+	}
+	discardSvc := discard.New(s.db.Pool)
+	sources := make([]uuid.UUID, 0, len(d.Segments))
+	for _, seg := range d.Segments {
+		if seg.VideoID == "" {
+			continue
+		}
+		id, parseErr := parseUUID(seg.VideoID)
+		if parseErr != nil {
+			return TeaserCreateResult{}, parseErr
+		}
+		sources = append(sources, uuid.UUID(id.Bytes))
+	}
+	if err = discardSvc.LockSources(ctx, tx, sources); err != nil {
+		return TeaserCreateResult{}, err
+	}
+	for _, seg := range d.Segments {
+		if seg.VideoID == "" || seg.DurationUS <= 0 {
+			continue
+		}
+		id, parseErr := parseUUID(seg.VideoID)
+		if parseErr != nil {
+			return TeaserCreateResult{}, parseErr
+		}
+		source := uuid.UUID(id.Bytes)
+		if in.ClaimIDs != nil {
+			if err = CheckClipClaim(ctx, db.New(tx), in.Owner, in.TokenID, id, float64(seg.SourceInUS)/1e6, float64(seg.SourceInUS+seg.DurationUS)/1e6, in.ClaimIDs[seg.ID]); err != nil {
+				return TeaserCreateResult{}, err
+			}
+		}
+		if err = discardSvc.CheckAllowed(ctx, tx, in.Owner.String(), source, "segment", seg.SourceInUS, seg.SourceInUS+seg.DurationUS, ""); err != nil {
+			return TeaserCreateResult{}, err
+		}
+		if seg.Layout != nil {
+			layoutJSON, marshalErr := json.Marshal(seg.Layout)
+			if marshalErr != nil {
+				return TeaserCreateResult{}, marshalErr
+			}
+			layoutID := discard.CanonicalLayoutIdentity(layoutJSON)
+			if err = discardSvc.CheckAllowed(ctx, tx, in.Owner.String(), source, "layout", 0, 0, layoutID); err != nil {
+				return TeaserCreateResult{}, err
+			}
+		}
+	}
 	doc, err := json.Marshal(d)
 	if err != nil {
 		return TeaserCreateResult{}, err
@@ -142,19 +238,41 @@ func (s *Store) CreateTeaser(ctx context.Context, in TeaserCreateInput) (TeaserC
 	if err != nil {
 		return TeaserCreateResult{}, err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO stitch_projects (id,created_by,title,format,quality,segments,global_filters,document,document_version,revision,editor_enabled,undo_stack,redo_stack) VALUES ($1,$2,$3,'mp4','high','[]','[]',$4,1,1,true,'{}','{}')`, project, in.Owner, title, doc); err != nil {
+	if err = sqlcQueries(tx).TeaserStoreCreateTeaser4Args(ctx, project, in.Owner, title, doc); err != nil {
 		return TeaserCreateResult{}, err
+	}
+	if actorKind(in.Actor) == "agent" {
+		name := strings.TrimSpace(in.Actor.Name)
+		if name == "" {
+			name = "mcp"
+		}
+		if err = db.New(tx).SetStitchProjectAgent(ctx, &db.SetStitchProjectAgentParams{ID: project, CreatedByAgent: name}); err != nil {
+			return TeaserCreateResult{}, err
+		}
 	}
 	var editID pgtype.UUID
-	if err = tx.QueryRow(ctx, `INSERT INTO stitch_edits (project_id,owner_id,operation_key,request_hash,revision,actor_kind,actor_id,actor_name,summary,kind,before_document,after_document,changed_ids,operations) VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,'create',$9,$10,'[]','[]') RETURNING id`, project, in.Owner, key, hash, actorKind(in.Actor), actorID(in.Actor), in.Actor.Name, "create teaser", before, doc).Scan(&editID); err != nil {
+	if err = func() error {
+		v, err := sqlcQueries(tx).TeaserStoreCreateTeaser5Args(ctx, project, in.Owner, key, hash, actorKind(in.Actor), actorID(in.Actor), in.Actor.Name, "create teaser", before, doc)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&editID, v); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
 		return TeaserCreateResult{}, err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE stitch_projects SET undo_stack=array_append(undo_stack,$2), updated_at=now() WHERE id=$1`, project, editID); err != nil {
+	if err = sqlcQueries(tx).TeaserStoreCreateTeaser6Args(ctx, project, editID); err != nil {
+		return TeaserCreateResult{}, err
+	}
+	if err = RefuseSameWork(ctx, tx, project, Document{}, d, in.Actor); err != nil {
 		return TeaserCreateResult{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return TeaserCreateResult{}, err
 	}
+	NoteProjectChange(ctx, s.db, project, true)
 	return TeaserCreateResult{Snapshot: Snapshot{ID: project, Revision: 1, Enabled: true, Document: d}, OperationKey: key, Created: true}, nil
 }
 
@@ -168,7 +286,16 @@ func validateTeaserSources(ctx context.Context, tx pgx.Tx, d Document) error {
 			return fmt.Errorf("segment %q: invalid video id: %w", s.ID, err)
 		}
 		var duration *float64
-		if err := tx.QueryRow(ctx, `SELECT duration_seconds FROM videos WHERE id=$1`, id).Scan(&duration); err != nil {
+		if err := func() error {
+			v, err := sqlcQueries(tx).TeaserStoreValidateTeaserSourcesArgs(ctx, id)
+			if err != nil {
+				return err
+			}
+			if err = sqlcAssign(&duration, v); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("segment %q: video %s is unavailable", s.ID, s.VideoID)
 			}

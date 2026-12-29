@@ -1,0 +1,124 @@
+package templates
+
+import (
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+
+	"thirdcoast.systems/rewind/pkg/utils/format"
+)
+
+// AnalyzerCitation is one grounded excerpt. Href is a player URL or the source URL.
+type AnalyzerCitation struct {
+	Title    string
+	Snippet  string
+	StartSec float64
+	Href     string
+}
+
+// AnalyzerAskView is the ask form on GET /channels/analyze.
+// Extra or RawQuery repeats the search params already on the page.
+type AnalyzerAskView struct {
+	Name, Question, Answer, Err string
+	Citations                   []AnalyzerCitation
+	Extra                       url.Values
+	RawQuery                    string
+}
+
+type askHidden struct {
+	Key   string
+	Value string
+}
+
+func askQuery(v AnalyzerAskView) url.Values {
+	if len(v.Extra) > 0 {
+		return v.Extra
+	}
+	raw := strings.TrimPrefix(strings.TrimSpace(v.RawQuery), "?")
+	if raw == "" {
+		return nil
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return nil
+	}
+	return q
+}
+
+func askChannelName(v AnalyzerAskView) string {
+	if strings.TrimSpace(v.Name) != "" {
+		return v.Name
+	}
+	return askQuery(v).Get("name")
+}
+
+// askPreserve repeats search params other than name and ask.
+func askPreserve(v AnalyzerAskView) []askHidden {
+	q := askQuery(v)
+	if len(q) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(q))
+	for key := range q {
+		if key == "" || key == "ask" || key == "name" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]askHidden, 0)
+	for _, key := range keys {
+		for _, value := range q[key] {
+			out = append(out, askHidden{Key: key, Value: value})
+		}
+	}
+	return out
+}
+
+func askStartLabel(sec float64) string {
+	return strconv.FormatFloat(sec, 'f', -1, 64) + "s"
+}
+
+templ AnalyzerAsk(v AnalyzerAskView) {
+	<section id="analyzer-ask" class="mb-6 border-2 border-white/10" aria-label="Ask this channel">
+		<p role="status" data-fragment-status="analyzer-ask" class="text-muted"></p>
+		<div class="p-3">
+			<h2 class="sub-heading mb-2">Ask</h2>
+			@AnalyzerAskForm(v)
+		</div>
+		if v.Err != "" {
+			<p class="p-3 font-sans text-sm text-red-300 border-t-2 border-white/10" role="alert">{ v.Err }</p>
+		}
+		if v.Answer != "" {
+			<div class="p-3 font-sans text-sm text-white/90 whitespace-pre-wrap border-t-2 border-white/10">{ v.Answer }</div>
+		}
+		if len(v.Citations) > 0 {
+			<ul class="border-t-2 border-white/10 divide-y-2 divide-white/10">
+				for _, c := range v.Citations {
+					<li class="p-3">
+						<a href={ templ.SafeURL(c.Href) } class="font-sans text-sm text-white hover:underline">{ format.PlainTitle(c.Title) }</a>
+						<span class="ml-2 font-sans text-xs text-white/40">{ askStartLabel(c.StartSec) }</span>
+						if c.Snippet != "" {
+							<p class="mt-1 font-sans text-xs text-white/60">{ c.Snippet }</p>
+						}
+					</li>
+				}
+			</ul>
+		}
+	</section>
+}
+
+templ AnalyzerAskForm(v AnalyzerAskView) {
+	<form id="analyzer-ask-form" data-fragment-form="analyzer-ask" method="GET" action="/channels/analyze" class="flex flex-wrap items-end gap-2">
+		<input type="hidden" name="name" value={ askChannelName(v) }/>
+		for _, field := range askPreserve(v) {
+			<input type="hidden" name={ field.Key } value={ field.Value }/>
+		}
+		<label class="flex-1 min-w-[16rem] font-sans text-xs text-white/60">
+			Question
+			<input type="text" name="ask" value={ v.Question } class="form-input w-full mt-1" placeholder="Ask about this channel…"/>
+		</label>
+		<button type="submit" class="btn-primary btn-sm">Ask</button>
+	</form>
+}

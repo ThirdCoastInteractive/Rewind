@@ -2,9 +2,76 @@ package ffmpeg
 
 import (
 	"bufio"
+	"context"
 	"strconv"
 	"strings"
 )
+
+type progressFuncKey struct{}
+
+// ProgressFunc receives one completed ffmpeg -progress record.
+type ProgressFunc func(Progress)
+
+// WithProgressFunc reports -progress from later Run and RunCapture calls on ctx.
+func WithProgressFunc(ctx context.Context, fn ProgressFunc) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressFuncKey{}, fn)
+}
+
+func progressFunc(ctx context.Context) ProgressFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(progressFuncKey{}).(ProgressFunc)
+	return fn
+}
+
+func withProgressArgs(args []string) []string {
+	for _, arg := range args {
+		if arg == "-progress" {
+			return args
+		}
+	}
+	// Insert before the first input so a leading -loglevel keeps its value.
+	// -hide_banner -loglevel error must not become -loglevel -progress.
+	for i, arg := range args {
+		if arg == "-i" {
+			out := make([]string, 0, len(args)+3)
+			out = append(out, args[:i]...)
+			out = append(out, "-progress", "pipe:1", "-nostats")
+			return append(out, args[i:]...)
+		}
+	}
+	if len(args) < 2 {
+		out := make([]string, 0, len(args)+3)
+		out = append(out, "-progress", "pipe:1", "-nostats")
+		return append(out, args...)
+	}
+	out := make([]string, 0, len(args)+3)
+	out = append(out, args[0], args[1], "-progress", "pipe:1", "-nostats")
+	return append(out, args[2:]...)
+}
+
+// bindProgress turns a context ProgressFunc into the channel Start already parses.
+// The caller closes ch when Start fails before its own waiter does.
+func bindProgress(ctx context.Context, args []string, progress chan<- Progress) ([]string, chan<- Progress, bool) {
+	if progress != nil || progressFunc(ctx) == nil {
+		return args, progress, false
+	}
+	ch := make(chan Progress, 16)
+	fn := progressFunc(ctx)
+	go func() {
+		for p := range ch {
+			fn(p)
+		}
+	}()
+	return withProgressArgs(args), ch, true
+}
 
 // Progress represents ffmpeg encoding progress.
 type Progress struct {

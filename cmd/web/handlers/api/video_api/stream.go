@@ -13,6 +13,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/handlers/api/fileserver"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/livedvr"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
@@ -38,6 +39,18 @@ func HandleStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		var stored string
 		if row.VideoPath != nil {
 			stored = *row.VideoPath
+		}
+		// The same session and video ACL guard both the playlist and
+		// its byte ranges. Never fall back to a different file for a range.
+		if livedvr.IsPreview(videoID, stored) {
+			dir, err := plugin.VideoDir(videoID)
+			if err != nil || filepath.Clean(stored) != filepath.Join(dir, filepath.Base(stored)) {
+				return c.NoContent(http.StatusNotFound)
+			}
+			return serveDVR(c, stored)
+		}
+		if c.QueryParam("dvr") != "" {
+			return c.NoContent(http.StatusGone)
 		}
 		keys := streamKeys(videoID, stored)
 		u, r, name, err := fileserver.OpenOrRedirect(c.Request().Context(), plugin.Blobs(), keys)

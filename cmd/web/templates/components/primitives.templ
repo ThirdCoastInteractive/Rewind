@@ -1,0 +1,114 @@
+package components
+
+import "strconv"
+
+// Field wraps a control with its label and supporting or validation text.
+templ Field(opts FieldOptions) {
+	<div class="ui-field">
+		if opts.Label != "" {
+			<label class="ui-field-label" for={ opts.controlID("") }>
+				{ opts.Label }
+				if opts.Required {
+					<span aria-hidden="true" class="ui-required">*</span>
+				}
+			</label>
+		}
+		{ children... }
+		if opts.Error != "" {
+			<p id={ opts.controlID("") + "-error" } class="ui-field-error" role="alert">{ opts.Error }</p>
+		} else if opts.Help != "" {
+			<p id={ opts.controlID("") + "-help" } class="ui-field-help">{ opts.Help }</p>
+		}
+	</div>
+}
+
+// Panel renders a bordered section with optional heading and description.
+templ Panel(title, description string, attrs templ.Attributes) {
+	<section { uiAttrsWithClass(attrs, "ui-panel")... }>
+		if title != "" || description != "" {
+			<header class="ui-panel-header">
+				if title != "" {
+					<h2 class="ui-panel-title">{ title }</h2>
+				}
+				if description != "" {
+					<p class="ui-panel-description">{ description }</p>
+				}
+			</header>
+		}
+		<div class="ui-panel-body">
+			{ children... }
+		</div>
+	</section>
+}
+
+// Disclosure renders a native accessible disclosure section.
+templ Disclosure(title string, open bool, attrs templ.Attributes) {
+	<details open?={ open } { uiAttrsWithClass(attrs, "ui-disclosure")... }>
+		<summary>{ title }</summary>
+		<div class="ui-disclosure-body">
+			{ children... }
+		</div>
+	</details>
+}
+
+// StatusBadge renders a compact label with a tone-specific monochrome treatment.
+templ StatusBadge(label, tone string, attrs templ.Attributes) {
+	<span { uiAttrsWithClass(attrs, "ui-status ui-status-" + uiStatusTone(tone))... }>{ label }</span>
+}
+
+// FileAvailability presents export-file availability independently from publish state.
+templ FileAvailability(available bool, unavailableLabel string, attrs templ.Attributes) {
+	if available {
+		@StatusBadge("File available", "positive", attrs)
+	} else {
+		@StatusBadge(unavailableLabel, "warning", attrs)
+	}
+}
+
+// Progress renders an accessible determinate progress indicator.
+templ Progress(label string, value, max int, attrs templ.Attributes) {
+	<div { uiAttrsWithClass(attrs, "ui-progress")... }>
+		<div class="ui-progress-track"><span class="ui-progress-value" role="progressbar" aria-label={ label } aria-valuenow={ strconv.Itoa(uiClampProgress(value, max)) } aria-valuemin="0" aria-valuemax={ strconv.Itoa(uiProgressMax(max)) } style={ "width:" + strconv.Itoa(uiProgressPercent(value, max)) + "%" }></span></div>
+		if label != "" {
+			<span class="ui-progress-label">{ label }</span>
+		}
+	</div>
+}
+
+// DialogShell renders native dialog content; callers open it with showModal() and close it with close().
+templ DialogShell(id, title string, attrs templ.Attributes) {
+	<dialog id={ id } aria-labelledby={ id + "-title" } { uiAttrsWithClass(attrs, "ui-dialog")... }>
+		<header class="ui-dialog-header"><h2 id={ id + "-title" }>{ title }</h2></header>
+		<div class="ui-dialog-body">
+			{ children... }
+		</div>
+	</dialog>
+}
+
+// Toolbar groups related controls and supplies a default accessible label.
+templ Toolbar(label string, attrs templ.Attributes) {
+	<div role="toolbar" aria-label={ label } { uiAttrsWithClass(attrs, "ui-toolbar")... }>
+		{ children... }
+	</div>
+}
+
+// TabList renders a labeled navigation region that contains TabButton elements.
+templ TabList(label string, attrs templ.Attributes) {
+	<nav role="tablist" aria-label={ label } { uiAttrsWithClass(attrs, "ui-tab-list")... }>
+		{ children... }
+	</nav>
+}
+
+// TabButton renders a keyboard-addressable tab and preserves caller behavior attributes.
+templ TabButton(opts TabOptions, attrs templ.Attributes) {
+	<button type="button" id={ opts.ID } role="tab" aria-controls={ opts.Controls } aria-selected={ strconv.FormatBool(opts.Selected) } tabindex={ uiTabIndex(opts.Selected) } class="ui-tab" { attrs... }>
+		{ children... }
+	</button>
+}
+
+// TreeRow renders one row in a tree-like list while preserving caller behavior attributes.
+templ TreeRow(level int, selected bool, attrs templ.Attributes) {
+	<div role="treeitem" aria-level={ strconv.Itoa(uiTreeLevel(level)) } aria-selected={ strconv.FormatBool(selected) } { uiAttrsWithClass(attrs, "ui-tree-row" + uiTreeSelectedClass(selected))... }>
+		{ children... }
+	</div>
+}

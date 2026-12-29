@@ -36,10 +36,59 @@ func (q *Queries) BackupTranscriptRepair(ctx context.Context, arg *BackupTranscr
 	return err
 }
 
+const coalesceRepairChapters = `-- name: CoalesceRepairChapters :exec
+WITH fresh AS (
+    SELECT j.id, j.video_id, j.transcript_hash
+    FROM ml_jobs j JOIN videos v ON v.id = j.video_id
+    WHERE j.id = $1 AND NOT v.ingest_open
+      AND j.kind = 'context_windows' AND j.status = 'queued'
+      AND j.retry_instructions = '' AND j.prompt_version LIKE '%:retry:%'
+), obsolete AS (
+    UPDATE ml_jobs old SET status = 'superseded',
+        last_error = 'transcript fingerprint changed', updated_at = now()
+    FROM fresh f
+    WHERE old.video_id = f.video_id AND old.kind = 'context_windows'
+      AND old.status IN ('queued','waiting_model','waiting_assets','retry_wait')
+      AND old.transcript_hash <> f.transcript_hash AND old.retry_instructions = ''
+      AND old.prompt_version LIKE '%:retry:%' AND old.input_hash NOT LIKE 'live-context:%'
+)
+UPDATE ml_jobs pending SET retry_at = clock_timestamp() + interval '90 seconds'
+FROM fresh f WHERE pending.id = f.id AND EXISTS (
+    SELECT 1 FROM context_window_sets s WHERE s.video_id = f.video_id AND s.status = 'succeeded'
+)
+`
+
+// A burst of source corrections needs one chapter refresh after the last
+// edit. Keep the existing chapters readable and leave active leases alone.
+//
+//	WITH fresh AS (
+//	    SELECT j.id, j.video_id, j.transcript_hash
+//	    FROM ml_jobs j JOIN videos v ON v.id = j.video_id
+//	    WHERE j.id = $1 AND NOT v.ingest_open
+//	      AND j.kind = 'context_windows' AND j.status = 'queued'
+//	      AND j.retry_instructions = '' AND j.prompt_version LIKE '%:retry:%'
+//	), obsolete AS (
+//	    UPDATE ml_jobs old SET status = 'superseded',
+//	        last_error = 'transcript fingerprint changed', updated_at = now()
+//	    FROM fresh f
+//	    WHERE old.video_id = f.video_id AND old.kind = 'context_windows'
+//	      AND old.status IN ('queued','waiting_model','waiting_assets','retry_wait')
+//	      AND old.transcript_hash <> f.transcript_hash AND old.retry_instructions = ''
+//	      AND old.prompt_version LIKE '%:retry:%' AND old.input_hash NOT LIKE 'live-context:%'
+//	)
+//	UPDATE ml_jobs pending SET retry_at = clock_timestamp() + interval '90 seconds'
+//	FROM fresh f WHERE pending.id = f.id AND EXISTS (
+//	    SELECT 1 FROM context_window_sets s WHERE s.video_id = f.video_id AND s.status = 'succeeded'
+//	)
+func (q *Queries) CoalesceRepairChapters(ctx context.Context, jobID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, coalesceRepairChapters, jobID)
+	return err
+}
+
 const enqueueGenerationRetry = `-- name: EnqueueGenerationRetry :one
 INSERT INTO ml_jobs(video_id,kind,status,priority,transcript_hash,model_digest,prompt_version,range_start,range_end,retry_instructions,repair_transcript)
 VALUES($1,$2,'queued',10,$3,'',$4,$5,$6,$7,$8)
-RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript
+RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id
 `
 
 type EnqueueGenerationRetryParams struct {
@@ -57,7 +106,7 @@ type EnqueueGenerationRetryParams struct {
 //
 //	INSERT INTO ml_jobs(video_id,kind,status,priority,transcript_hash,model_digest,prompt_version,range_start,range_end,retry_instructions,repair_transcript)
 //	VALUES($1,$2,'queued',10,$3,'',$4,$5,$6,$7,$8)
-//	RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript
+//	RETURNING id, video_id, kind, status, priority, transcript_hash, model_digest, prompt_version, attempts, last_error, locked_at, locked_by, created_at, updated_at, failure_count, lease_token, retry_at, checkpoint, range_start, range_end, retry_instructions, repair_transcript, input_hash, wait_reason, parked_by_runtime, attempt_cap_count, transport_failures, voice_campaign_target_id
 func (q *Queries) EnqueueGenerationRetry(ctx context.Context, arg *EnqueueGenerationRetryParams) (*MlJob, error) {
 	row := q.db.QueryRow(ctx, enqueueGenerationRetry,
 		arg.VideoID,
@@ -93,25 +142,41 @@ func (q *Queries) EnqueueGenerationRetry(ctx context.Context, arg *EnqueueGenera
 		&i.RangeEnd,
 		&i.RetryInstructions,
 		&i.RepairTranscript,
+		&i.InputHash,
+		&i.WaitReason,
+		&i.ParkedByRuntime,
+		&i.AttemptCapCount,
+		&i.TransportFailures,
+		&i.VoiceCampaignTargetID,
 	)
 	return &i, err
 }
 
 const getRepairedVideoTranscript = `-- name: GetRepairedVideoTranscript :one
-SELECT t.id, t.created_at, t.updated_at, t.video_id, t.lang, t.format, t.text, t.raw, t.search, t.cues, t.coverage FROM video_transcripts t
-WHERE t.video_id=$1 AND EXISTS (
-    SELECT 1 FROM transcript_repair_backups b JOIN ml_jobs j ON j.id=b.job_id
-    WHERE j.video_id=t.video_id AND b.transcript->>'lang'=t.lang::text
+WITH video_backups AS MATERIALIZED (
+    SELECT l.lang, b.transcript FROM ml_jobs j
+    JOIN transcript_repair_backups b ON b.job_id=j.id
+    LEFT JOIN transcript_repair_languages l ON l.job_id=b.job_id
+    WHERE j.video_id=$1
+)
+SELECT t.id, t.created_at, t.updated_at, t.video_id, t.lang, t.format, t.text, t.raw, t.search, t.cues, t.coverage, t.analysis_ready, t.source FROM video_transcripts t
+WHERE t.video_id=$1 AND t.lang::text NOT LIKE '%-x-ytauto' AND EXISTS (
+    SELECT 1 FROM video_backups b WHERE COALESCE(b.lang,b.transcript->>'lang')=t.lang::text
 )
 ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1
 `
 
 // GetRepairedVideoTranscript
 //
-//	SELECT t.id, t.created_at, t.updated_at, t.video_id, t.lang, t.format, t.text, t.raw, t.search, t.cues, t.coverage FROM video_transcripts t
-//	WHERE t.video_id=$1 AND EXISTS (
-//	    SELECT 1 FROM transcript_repair_backups b JOIN ml_jobs j ON j.id=b.job_id
-//	    WHERE j.video_id=t.video_id AND b.transcript->>'lang'=t.lang::text
+//	WITH video_backups AS MATERIALIZED (
+//	    SELECT l.lang, b.transcript FROM ml_jobs j
+//	    JOIN transcript_repair_backups b ON b.job_id=j.id
+//	    LEFT JOIN transcript_repair_languages l ON l.job_id=b.job_id
+//	    WHERE j.video_id=$1
+//	)
+//	SELECT t.id, t.created_at, t.updated_at, t.video_id, t.lang, t.format, t.text, t.raw, t.search, t.cues, t.coverage, t.analysis_ready, t.source FROM video_transcripts t
+//	WHERE t.video_id=$1 AND t.lang::text NOT LIKE '%-x-ytauto' AND EXISTS (
+//	    SELECT 1 FROM video_backups b WHERE COALESCE(b.lang,b.transcript->>'lang')=t.lang::text
 //	)
 //	ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1
 func (q *Queries) GetRepairedVideoTranscript(ctx context.Context, videoID pgtype.UUID) (*VideoTranscript, error) {
@@ -129,8 +194,60 @@ func (q *Queries) GetRepairedVideoTranscript(ctx context.Context, videoID pgtype
 		&i.Search,
 		&i.Cues,
 		&i.Coverage,
+		&i.AnalysisReady,
+		&i.Source,
 	)
 	return &i, err
+}
+
+const getRepairedVideoTranscriptCues = `-- name: GetRepairedVideoTranscriptCues :one
+WITH video_backups AS MATERIALIZED (
+    SELECT l.lang, b.transcript FROM ml_jobs j
+    JOIN transcript_repair_backups b ON b.job_id=j.id
+    LEFT JOIN transcript_repair_languages l ON l.job_id=b.job_id
+    WHERE j.video_id=$1
+)
+SELECT t.cues FROM video_transcripts t
+WHERE t.video_id=$1 AND t.lang::text NOT LIKE '%-x-ytauto' AND EXISTS (
+    SELECT 1 FROM video_backups b WHERE COALESCE(b.lang,b.transcript->>'lang')=t.lang::text
+)
+ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1
+`
+
+// GetRepairedVideoTranscriptCues
+//
+//	WITH video_backups AS MATERIALIZED (
+//	    SELECT l.lang, b.transcript FROM ml_jobs j
+//	    JOIN transcript_repair_backups b ON b.job_id=j.id
+//	    LEFT JOIN transcript_repair_languages l ON l.job_id=b.job_id
+//	    WHERE j.video_id=$1
+//	)
+//	SELECT t.cues FROM video_transcripts t
+//	WHERE t.video_id=$1 AND t.lang::text NOT LIKE '%-x-ytauto' AND EXISTS (
+//	    SELECT 1 FROM video_backups b WHERE COALESCE(b.lang,b.transcript->>'lang')=t.lang::text
+//	)
+//	ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1
+func (q *Queries) GetRepairedVideoTranscriptCues(ctx context.Context, videoID pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getRepairedVideoTranscriptCues, videoID)
+	var cues []byte
+	err := row.Scan(&cues)
+	return cues, err
+}
+
+const hasActiveContextJob = `-- name: HasActiveContextJob :one
+SELECT EXISTS (SELECT 1 FROM ml_jobs WHERE video_id=$1
+               AND kind='context_windows' AND status IN ('queued','processing')) AS busy
+`
+
+// HasActiveContextJob
+//
+//	SELECT EXISTS (SELECT 1 FROM ml_jobs WHERE video_id=$1
+//	               AND kind='context_windows' AND status IN ('queued','processing')) AS busy
+func (q *Queries) HasActiveContextJob(ctx context.Context, videoID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasActiveContextJob, videoID)
+	var busy bool
+	err := row.Scan(&busy)
+	return busy, err
 }
 
 const lockTranscriptRepair = `-- name: LockTranscriptRepair :exec
@@ -172,6 +289,32 @@ func (q *Queries) ReplaceTranscriptCues(ctx context.Context, arg *ReplaceTranscr
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const transcriptRangeState = `-- name: TranscriptRangeState :one
+SELECT v.duration_seconds, COALESCE(transcript_fingerprint(v.id), '')::text AS fingerprint,
+       EXISTS (SELECT 1 FROM ml_jobs j WHERE j.video_id=v.id AND j.kind='transcribe'
+               AND j.status IN ('queued','processing')) AS busy
+FROM videos v WHERE v.id=$1 AND v.media <> 'metadata' AND v.deleted_at IS NULL
+`
+
+type TranscriptRangeStateRow struct {
+	DurationSeconds *int32 `db:"duration_seconds" json:"DurationSeconds"`
+	Fingerprint     string `db:"fingerprint" json:"Fingerprint"`
+	Busy            bool   `db:"busy" json:"Busy"`
+}
+
+// Checking a proposed range does not require loading prior job payloads.
+//
+//	SELECT v.duration_seconds, COALESCE(transcript_fingerprint(v.id), '')::text AS fingerprint,
+//	       EXISTS (SELECT 1 FROM ml_jobs j WHERE j.video_id=v.id AND j.kind='transcribe'
+//	               AND j.status IN ('queued','processing')) AS busy
+//	FROM videos v WHERE v.id=$1 AND v.media <> 'metadata' AND v.deleted_at IS NULL
+func (q *Queries) TranscriptRangeState(ctx context.Context, videoID pgtype.UUID) (*TranscriptRangeStateRow, error) {
+	row := q.db.QueryRow(ctx, transcriptRangeState, videoID)
+	var i TranscriptRangeStateRow
+	err := row.Scan(&i.DurationSeconds, &i.Fingerprint, &i.Busy)
+	return &i, err
 }
 
 const transcriptRepairPublished = `-- name: TranscriptRepairPublished :one

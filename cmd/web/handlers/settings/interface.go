@@ -30,7 +30,7 @@ func HandleSettingsInterface(sm *auth.SessionManager, dbc *db.DatabaseConnection
 			"user", username,
 			"sounds_enabled", c.FormValue("sounds_enabled"))
 
-		return c.Redirect(303, "/settings")
+		return c.Redirect(303, "/settings?section=interface&msg=Preferences+saved")
 	}
 }
 

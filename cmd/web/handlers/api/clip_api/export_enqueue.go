@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strings"
-	"thirdcoast.systems/rewind/internal/runtimecfg"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -16,16 +16,59 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/pkg/audiobeds"
+	"thirdcoast.systems/rewind/pkg/censor"
 	"thirdcoast.systems/rewind/pkg/ffmpeg"
+	"thirdcoast.systems/rewind/pkg/utils/crops"
 )
 
 // exportRequest is the JSON body sent by the export panel / DataStar action.
-// It supports both the new spec-based format and the legacy ?variant= query param.
+// Cut can opt out of saved processing without editing the clip or server settings.
 type exportRequest struct {
-	Format  string              `json:"format"`
-	Quality string              `json:"quality"`
-	Filters []ffmpeg.FilterSpec `json:"filters"`
-	Variant string              `json:"variant"` // Legacy compat: "full", "crop:<id>"
+	Format      string `json:"format"`
+	Quality     string `json:"quality"`
+	SkipFilters bool   `json:"skip_filters"`
+	Variant     string `json:"variant"` // Legacy compat: "full", "crop:<id>"
+	Scale       string `json:"scale"`   // Crop enlargement: 1, 2, 4, or frame
+	Censor      *struct {
+		Enabled *bool `json:"enabled"`
+	} `json:"censor"`
+}
+
+// Keep the selected framing ahead of optional saved video and audio filters.
+func (req exportRequest) exportSpec(framing []ffmpeg.FilterSpec, stack []byte, saved censor.Options) (ffmpeg.ExportSpec, error) {
+	spec := ffmpeg.ExportSpec{Format: req.Format, Quality: req.Quality, Filters: framing}
+	if !req.SkipFilters {
+		filters, err := clipFilterSpecs(stack)
+		if err != nil {
+			return spec, fmt.Errorf("saved filter stack is invalid")
+		}
+		spec.Filters = append(spec.Filters, filters...)
+	}
+	off := req.Censor != nil && req.Censor.Enabled != nil && !*req.Censor.Enabled
+	if req.Format != "gif" && !off && saved.Enabled {
+		opt := censor.Resolve(nil, saved)
+		if err := opt.Valid(); err != nil {
+			return spec, err
+		}
+		if opt.Mode == "clip" && audiobeds.File(opt.Clip) == "" {
+			return spec, fmt.Errorf("censor sound is missing")
+		}
+		spec.Censor = &opt
+	}
+	return spec, nil
+}
+
+func clipFilterSpecs(raw []byte) ([]ffmpeg.FilterSpec, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var specs []ffmpeg.FilterSpec
+	if err := json.Unmarshal(raw, &specs); err != nil {
+		return nil, err
+	}
+	return specs, nil
 }
 
 // HandleEnqueueExport enqueues a clip export job and streams status updates via SSE.
@@ -48,7 +91,7 @@ func HandleEnqueueExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		if err != nil || clipRow == nil {
 			return c.String(404, "clip not found")
 		}
-		if err := requireClipMutate(c, sm, q, clipRow, userUUID); err != nil {
+		if err := requireClipRead(c, sm, q, clipRow, userUUID); err != nil {
 			return err
 		}
 
@@ -56,8 +99,10 @@ func HandleEnqueueExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 
 		// Parse export spec from JSON body or fall back to legacy ?variant= query param
 		var req exportRequest
-		if c.Request().ContentLength > 0 {
-			_ = json.NewDecoder(c.Request().Body).Decode(&req)
+		if c.Request().ContentLength != 0 {
+			if err := json.NewDecoder(c.Request().Body).Decode(&req); err != nil {
+				return c.String(400, "invalid export settings")
+			}
 		}
 
 		// Determine variant string (for reuse matching and display)
@@ -68,9 +113,27 @@ func HandleEnqueueExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		if variant == "" {
 			variant = "full"
 		}
+		// A crop variant may already carry @scale. The request scale wins.
+		cropID, variantScale, cropVariant := crops.SplitCropVariant(variant)
+		if cropVariant {
+			variant = "crop:" + cropID
+		}
 		// Validate variant
-		if variant != "full" && variant != "cropped" && !strings.HasPrefix(variant, "crop:") {
+		if variant != "full" && variant != "cropped" && !cropVariant {
 			return c.String(400, "invalid variant")
+		}
+		scale := strings.TrimSpace(req.Scale)
+		if scale == "" {
+			scale = variantScale
+		}
+		if scale == "" {
+			scale = "1"
+		}
+		if !cropVariant {
+			scale = "1"
+		}
+		if scale != "1" && scale != "2" && scale != "4" && scale != "frame" {
+			return c.String(400, "invalid scale")
 		}
 
 		// Determine format with default
@@ -81,34 +144,55 @@ func HandleEnqueueExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		if format != "mp4" && format != "webm" && format != "gif" {
 			return c.String(400, "invalid format")
 		}
-
-		// When variant is crop:<id>, inject a crop filter at the front of the
-		// filter list so the encoder always applies it (even when other filters
-		// are present and the spec-based pipeline takes precedence over legacy
-		// variant handling).
-		filters := req.Filters
-		if strings.HasPrefix(variant, "crop:") {
-			cropID := strings.TrimPrefix(variant, "crop:")
-			cropFilter := ffmpeg.FilterSpec{
+		req.Format = format
+		var framing []ffmpeg.FilterSpec
+		if cropVariant {
+			var selected *crops.Crop
+			for i := range clipRow.Crops {
+				if clipRow.Crops[i].ID == cropID {
+					selected = &clipRow.Crops[i]
+					break
+				}
+			}
+			if selected == nil {
+				return c.String(400, "crop not found")
+			}
+			framing = []ffmpeg.FilterSpec{{
 				Type:   "crop",
 				Params: map[string]any{"crop_id": cropID},
+			}}
+			if scale != "1" {
+				video, videoErr := q.GetVideoByID(ctx, clipRow.VideoID)
+				if videoErr != nil || video == nil {
+					return c.String(400, "video size is unknown")
+				}
+				width, height, apply, scaleErr := crops.ScaledExportSize(int(math.Round(video.Info.Width)), int(math.Round(video.Info.Height)), *selected, scale)
+				if scaleErr != nil {
+					return c.String(400, scaleErr.Error())
+				}
+				if apply {
+					framing = append(framing, ffmpeg.FilterSpec{
+						Type:   "scale",
+						Params: map[string]any{"width": width, "height": height, "flags": "lanczos"},
+					})
+					variant = "crop:" + cropID + "@" + scale
+				}
 			}
-			// Prepend so crop is applied before other filters
-			filters = append([]ffmpeg.FilterSpec{cropFilter}, filters...)
 		}
 
 		if req.Quality == "" {
 			req.Quality = runtimecfg.String(ctx, "exports.quality")
 		}
-		// Build ExportSpec JSON for storage
-		var specJSON []byte
-		if len(filters) > 0 || req.Format != "" || req.Quality != "" {
-			spec := ffmpeg.ExportSpec{
-				Format:  format,
-				Quality: req.Quality,
-				Filters: filters,
-			}
-			specJSON, _ = json.Marshal(spec)
+		spec, err := req.exportSpec(framing, clipRow.FilterStack, censor.FromRuntime(ctx))
+		if err != nil {
+			return c.String(400, err.Error())
+		}
+		if spec.Censor != nil {
+			variant = censor.VariantName(variant, *spec.Censor)
+		}
+		specJSON, err := json.Marshal(spec)
+		if err != nil {
+			return c.String(400, "invalid export settings")
 		}
 
 		// Start SSE response
@@ -120,6 +204,7 @@ func HandleEnqueueExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 			CreatedBy: userUUID,
 			Format:    format,
 			Variant:   variant,
+			Spec:      specJSON,
 		})
 		if reuseErr == nil {
 			if _, err := os.Stat(existingExport.FilePath); err == nil {
@@ -150,6 +235,7 @@ func HandleEnqueueExport(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 			CreatedBy: userUUID,
 			Format:    format,
 			Variant:   variant,
+			Spec:      specJSON,
 		})
 		if pendingErr == nil {
 			return streamExportStatus(c, sse, dbc, pendingExport.ID, clipIDStr)

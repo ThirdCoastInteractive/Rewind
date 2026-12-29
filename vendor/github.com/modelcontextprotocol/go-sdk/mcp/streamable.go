@@ -632,6 +632,16 @@ func (h *StreamableHTTPHandler) serveStatefulPOST(w http.ResponseWriter, req *ht
 
 	sessionID := req.Header.Get(sessionIDHeader)
 
+	// Rewind: go mod vendor overwrites this hunk; re-apply it.
+	// Initialize may omit Mcp-Session-Id. Any other POST must already have one.
+	if sessionID == "" {
+		hasInit, peekErr := peekInitialize(req)
+		if peekErr == nil && !hasInit {
+			http.Error(w, "Bad Request: missing mcp-session-id header", http.StatusBadRequest)
+			return
+		}
+	}
+
 	// Look up existing session if a session ID was provided.
 	if sessionID != "" {
 		sessInfo, ok := h.lookupSession(w, req, sessionID)
@@ -852,6 +862,7 @@ func (t *StreamableServerTransport) Connect(ctx context.Context) (Connection, er
 		done:                        make(chan struct{}),
 		streams:                     make(map[string]*stream),
 		requestStreams:              make(map[jsonrpc.ID]string),
+		requestCtx:                  make(map[jsonrpc.ID]context.Context),
 	}
 	// Stream 0 corresponds to the standalone SSE stream.
 	//
@@ -919,7 +930,17 @@ type streamableServerConn struct {
 	// requestStreams maps incoming requests to their logical stream ID.
 	//
 	// Lifecycle: requestStreams persist until their response is received.
+	// Rewind: go mod vendor overwrites this hunk; re-apply it. A cancelled
+	// HTTP request or notifications/cancelled also drops the id so it can
+	// be reused while the tool is still unwinding.
 	requestStreams map[jsonrpc.ID]string
+
+	// requestCtx is the HTTP request context that owns each in-flight id.
+	requestCtx map[jsonrpc.ID]context.Context
+
+	// retired is closed after a dropped id's response write, which is after
+	// jsonrpc2 has retired the incoming call.
+	retired map[jsonrpc.ID]chan struct{}
 }
 
 func (c *streamableServerConn) SessionID() string {
@@ -1268,6 +1289,158 @@ func (c *streamableServerConn) hangResponse(ctx context.Context, done <-chan str
 	}
 }
 
+// peekInitialize reports whether the POST body contains an initialize request.
+// The body is restored for the caller. go mod vendor overwrites this hunk; re-apply it.
+func peekInitialize(req *http.Request) (bool, error) {
+	body, err := io.ReadAll(req.Body)
+	if req.Body != nil {
+		req.Body.Close()
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	msgs, _, err := readBatch(body)
+	if err != nil {
+		return false, err
+	}
+	for _, msg := range msgs {
+		if r, ok := msg.(*jsonrpc.Request); ok && r.Method == methodInitialize {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// dropInFlightLocked removes id from requestStreams. The returned channel is
+// closed from Write once that call's response has left the jsonrpc2 incoming
+// map. idle is the stream to close when it no longer has calls; the caller
+// must close it without holding c.mu.
+//
+// c.mu must be held. go mod vendor overwrites this hunk; re-apply it.
+func (c *streamableServerConn) dropInFlightLocked(id jsonrpc.ID) (<-chan struct{}, *stream) {
+	if c.retired != nil {
+		if ch, ok := c.retired[id]; ok {
+			delete(c.requestStreams, id)
+			delete(c.requestCtx, id)
+			return ch, nil
+		}
+	} else {
+		c.retired = make(map[jsonrpc.ID]chan struct{})
+	}
+	sid := c.requestStreams[id]
+	delete(c.requestStreams, id)
+	delete(c.requestCtx, id)
+	ch := make(chan struct{})
+	c.retired[id] = ch
+	if sid == "" {
+		return ch, nil
+	}
+	for _, other := range c.requestStreams {
+		if other == sid {
+			return ch, nil
+		}
+	}
+	idle := c.streams[sid]
+	delete(c.streams, sid)
+	return ch, idle
+}
+
+// cancelRequest cancels the jsonrpc2 handler context for an in-flight call.
+// go mod vendor overwrites this hunk; re-apply it.
+func (c *streamableServerConn) cancelRequest(id jsonrpc.ID) {
+	if c.server == nil || !id.IsValid() {
+		return
+	}
+	c.server.mu.Lock()
+	var conn *jsonrpc2.Connection
+	for _, ss := range c.server.sessions {
+		if ss.mcpConn == c {
+			conn = ss.conn
+			break
+		}
+	}
+	c.server.mu.Unlock()
+	if conn != nil {
+		conn.Cancel(id)
+	}
+}
+
+// releaseCancelled retires ids named by notifications/cancelled so they can be reused.
+// The JSON-RPC reader cancels the call when it receives the notification.
+// go mod vendor overwrites this hunk; re-apply it.
+func (c *streamableServerConn) releaseCancelled(msgs []jsonrpc.Message) {
+	for _, msg := range msgs {
+		req, ok := msg.(*jsonrpc.Request)
+		if !ok || req.IsCall() || req.Method != notificationCancelled {
+			continue
+		}
+		var params CancelledParams
+		if err := internaljson.Unmarshal(req.Params, &params); err != nil {
+			continue
+		}
+		id, err := jsonrpc2.MakeID(params.RequestID)
+		if err != nil || !id.IsValid() {
+			continue
+		}
+		c.mu.Lock()
+		var idle *stream
+		if _, ok := c.requestStreams[id]; ok {
+			_, idle = c.dropInFlightLocked(id)
+		}
+		c.mu.Unlock()
+		if idle != nil {
+			idle.close(0)
+		}
+	}
+}
+
+// dropCallsLocked drops each id. c.mu must be held.
+// go mod vendor overwrites this hunk; re-apply it.
+func (c *streamableServerConn) dropCallsLocked(ids []jsonrpc.ID) (wait []<-chan struct{}, idle []*stream) {
+	for _, id := range ids {
+		ch, s := c.dropInFlightLocked(id)
+		wait = append(wait, ch)
+		if s != nil {
+			idle = append(idle, s)
+		}
+	}
+	return wait, idle
+}
+
+func closeIdle(idle []*stream) {
+	for _, s := range idle {
+		if s != nil {
+			s.close(0)
+		}
+	}
+}
+
+// abandonCalls cancels calls whose HTTP request is gone and drops their ids.
+// go mod vendor overwrites this hunk; re-apply it.
+func (c *streamableServerConn) abandonCalls(streamID string, calls map[jsonrpc.ID]struct{}) {
+	var drop []jsonrpc.ID
+	var idle []*stream
+	c.mu.Lock()
+	for id := range calls {
+		if c.requestStreams[id] != streamID {
+			continue
+		}
+		_, s := c.dropInFlightLocked(id)
+		drop = append(drop, id)
+		if s != nil {
+			idle = append(idle, s)
+		}
+	}
+	c.mu.Unlock()
+	for _, s := range idle {
+		s.close(0)
+	}
+	for _, id := range drop {
+		c.cancelRequest(id)
+	}
+}
+
 // acquireStream replays all events since lastIdx, and acquires the ongoing
 // stream, if any. If non-nil, the resulting stream will be registered for
 // receiving new messages, and the stream's done channel will be closed when
@@ -1607,6 +1780,9 @@ func (c *streamableServerConn) servePOST(w http.ResponseWriter, req *http.Reques
 		effectiveVersion = initializeProtocolVersion
 	}
 
+	// Rewind: go mod vendor overwrites this hunk; re-apply it.
+	c.releaseCancelled(incoming)
+
 	// If we don't have any calls, we can just publish the incoming messages and return.
 	// No need to track a logical stream.
 	//
@@ -1667,28 +1843,74 @@ func (c *streamableServerConn) servePOST(w http.ResponseWriter, req *http.Reques
 	stream.done = done
 	stream.protocolVersion = effectiveVersion
 
-	// Reject any call whose ID is already in flight on this session,
-	// atomically and without partial registration.
+	// TODO(rfindley): if we have no event store, we should really cancel all
+	// remaining requests here, since the client will never get the results.
+	defer stream.release()
+
+	// Rewind: go mod vendor overwrites this hunk; re-apply it.
+	// A cancelled HTTP request drops its id. Reuse is accepted once that
+	// request context is done; an id whose context is still active is rejected.
 	c.mu.Lock()
-	for reqID := range calls {
-		if _, ok := c.requestStreams[reqID]; ok {
+	for {
+		var reuse []jsonrpc.ID
+		var wait []<-chan struct{}
+		var conflict jsonrpc.ID
+		conflicted := false
+		for reqID := range calls {
+			if _, ok := c.requestStreams[reqID]; ok {
+				if prev := c.requestCtx[reqID]; prev != nil && prev.Err() != nil {
+					reuse = append(reuse, reqID)
+					continue
+				}
+				conflict = reqID
+				conflicted = true
+				break
+			}
+			if c.retired != nil {
+				if ch, ok := c.retired[reqID]; ok {
+					wait = append(wait, ch)
+				}
+			}
+		}
+		if conflicted {
 			c.mu.Unlock()
-			writeJSONRPCError(w, http.StatusBadRequest, reqID, &jsonrpc.Error{
+			writeJSONRPCError(w, http.StatusBadRequest, conflict, &jsonrpc.Error{
 				Code:    jsonrpc.CodeInvalidRequest,
-				Message: fmt.Sprintf("duplicate in-flight request ID %v", reqID.Raw()),
+				Message: fmt.Sprintf("duplicate in-flight request ID %v", conflict.Raw()),
 			})
 			return
 		}
+		if len(reuse) == 0 && len(wait) == 0 {
+			break
+		}
+		extra, idle := c.dropCallsLocked(reuse)
+		wait = append(wait, extra...)
+		c.mu.Unlock()
+		closeIdle(idle)
+		for _, id := range reuse {
+			c.cancelRequest(id)
+		}
+		for _, ch := range wait {
+			select {
+			case <-ch:
+			case <-req.Context().Done():
+				return
+			case <-c.done:
+				http.Error(w, "session is closing", http.StatusNotFound)
+				return
+			}
+		}
+		c.mu.Lock()
+	}
+	if c.requestCtx == nil {
+		c.requestCtx = make(map[jsonrpc.ID]context.Context)
 	}
 	c.streams[stream.id] = stream
 	for reqID := range calls {
 		c.requestStreams[reqID] = stream.id
+		c.requestCtx[reqID] = req.Context()
 	}
 	c.mu.Unlock()
-
-	// TODO(rfindley): if we have no event store, we should really cancel all
-	// remaining requests here, since the client will never get the results.
-	defer stream.release()
 
 	if !useSSE {
 		// JSON mode: collect messages in pendingJSONMessages until done.
@@ -1735,6 +1957,10 @@ func (c *streamableServerConn) servePOST(w http.ResponseWriter, req *http.Reques
 	}
 
 	c.hangResponse(req.Context(), done)
+	// Rewind: go mod vendor overwrites this hunk; re-apply it.
+	if req.Context().Err() != nil {
+		c.abandonCalls(stream.id, calls)
+	}
 }
 
 // Event IDs: encode both the logical connection ID and the index, as
@@ -1847,6 +2073,12 @@ func (c *streamableServerConn) Write(ctx context.Context, msg jsonrpc.Message) e
 		// Once we've responded to a request, disallow related messages by removing
 		// the stream association. This also releases memory.
 		delete(c.requestStreams, responseTo)
+		delete(c.requestCtx, responseTo)
+		// Rewind: go mod vendor overwrites this hunk; re-apply it.
+		if ch, ok := c.retired[responseTo]; ok {
+			delete(c.retired, responseTo)
+			close(ch)
+		}
 	}
 	sessionClosed := c.isDone
 	c.mu.Unlock()

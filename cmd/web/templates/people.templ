@@ -1,0 +1,829 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+templ peopleHubStyle() {
+	<style>
+		.people-hub{max-width:1120px;margin:auto;color:var(--rw-ink)}
+		.people-header{display:flex;justify-content:space-between;gap:24px;align-items:start;margin-bottom:24px}
+		.people-header h1{font-size:28px;margin:0 0 8px}
+		.people-muted,.people-small{color:rgb(var(--rw-ink-rgb)/.76);font-size:13px;line-height:1.6}
+		.people-add{font-size:13px;border:1px solid var(--rw-line);background:var(--rw-surface);color:var(--rw-ink)}
+		.people-add summary{cursor:pointer;padding:10px 14px}
+		.people-add form{padding:0 14px 14px;display:grid;gap:8px}
+		.people-search{display:flex;gap:8px;max-width:560px;margin:18px 0 24px}
+		.people-search input{width:100%;min-width:0}
+		.people-hub input.form-input,.people-hub select.form-input{color:var(--rw-ink);background:var(--rw-field);border:1px solid var(--rw-line);}
+		.people-hub select.form-input option{color:var(--rw-ink);background:var(--rw-surface)}
+		.people-hub .btn-ghost,.people-add button,.people-face-card button{color:var(--rw-ink);background:var(--rw-field);border:1px solid var(--rw-line);border-radius:0;padding:8px 12px;min-height:38px;}
+		.people-hub .btn-ghost:hover,.people-add button:hover,.people-face-card button:hover{background:rgb(var(--rw-ink-rgb)/.08);border-color:rgb(var(--rw-ink-rgb)/.55)}
+		.people-hub input:focus-visible,.people-hub select:focus-visible,.people-hub button:focus-visible,.people-hub a:focus-visible,.people-add summary:focus-visible{outline:3px solid var(--rw-accent);outline-offset:2px}
+		.people-list{border-top:1px solid var(--rw-line)}
+		.people-columns,.people-row{display:grid;grid-template-columns:minmax(220px,2fr) 140px minmax(180px,1fr) 110px;gap:18px;align-items:start}
+		.people-columns{font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:rgb(var(--rw-ink-rgb)/.68);padding:12px 16px}
+		.people-row{padding:20px 16px;border-top:1px solid var(--rw-line)}
+		.people-row:hover{background:rgb(var(--rw-ink-rgb)/.04)}
+		.people-name{font-size:17px;font-weight:600}
+		.people-hub a:hover{text-decoration:underline;text-underline-offset:3px}
+		.people-status{font-size:13px;border:1px solid var(--rw-line);padding:3px 7px;display:inline-block;color:var(--rw-ink)}
+		.people-small{margin-top:4px}
+		.people-count strong{font-size:18px;font-weight:500}
+		.people-count{font-size:13px}
+		.people-links{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:rgb(var(--rw-ink-rgb)/.76);margin-top:8px}
+		.people-pages{display:flex;justify-content:space-between;gap:16px;margin:20px 0;font-size:13px}
+		.people-empty{padding:28px 0;color:rgb(var(--rw-ink-rgb)/.76);font-size:15px;line-height:1.6}
+		.people-face-review{margin:28px 0;padding:20px;border:1px solid var(--rw-line);background:var(--rw-surface);color:var(--rw-ink)}
+		.people-face-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));align-items:start;gap:16px;margin-top:16px}
+		.people-face-card{min-width:0;align-self:start;align-content:start;padding:12px;border:1px solid var(--rw-line);background:var(--rw-surface);color:var(--rw-ink);display:grid;gap:10px}
+		.people-face-card img{width:100%;max-height:280px;aspect-ratio:1;object-fit:contain;background:var(--rw-field)}
+		.people-face-card form{display:grid;align-content:start;gap:8px}
+		.person-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr);gap:36px}
+		.person-section-title{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid var(--rw-line);padding-bottom:12px}
+		.person-section-title h2{font-size:16px;font-weight:600}
+		.person-video{padding:20px 0;border-bottom:1px solid var(--rw-line)}
+		.person-video-title{font-size:15px;line-height:1.5;font-weight:500}
+		.person-identifications{display:flex;flex-wrap:wrap;gap:10px 18px;margin-top:12px}
+		.person-identification{font-size:13px;border-left:2px solid var(--rw-line);padding-left:8px}
+		.person-identification a{margin-left:8px}
+		.person-reference{padding:16px 0;border-bottom:1px solid var(--rw-line)}
+		.person-reference-head{display:flex;justify-content:space-between;gap:12px;font-size:13px;margin-bottom:7px}
+		.person-reference>a{font-size:15px;line-height:1.5}
+		.person-reference[data-state=Stale]{color:rgb(var(--rw-ink-rgb)/.68)}
+		.person-reference-counts{display:flex;gap:28px;margin:16px 0;font-size:13px}
+		.person-reference-counts strong{display:block;font-size:22px;font-weight:500}
+		.person-back{display:inline-block;margin-bottom:20px;font-size:13px;color:rgb(var(--rw-ink-rgb)/.68)}
+		.people-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:22px 16px;margin:20px 0 30px}
+		.people-person-card{min-width:0;text-align:center;position:relative}
+		.people-portrait{width:112px;height:112px;border-radius:50%;margin:0 auto 9px;display:grid;place-items:center;overflow:hidden;background:var(--rw-field);border:1px solid var(--rw-line);color:var(--rw-ink);font-size:25px;font-weight:600;text-decoration:none!important}
+		.people-portrait img{width:100%;height:100%;object-fit:cover;grid-area:1/1}
+		.people-portrait .people-initials{grid-area:1/1}
+		.people-person-name{display:block;font-size:14px;line-height:1.3;font-weight:600;overflow-wrap:anywhere}
+		.people-person-count{display:block;color:rgb(var(--rw-ink-rgb)/.7);font-size:12px;margin-top:4px}
+		.people-person-menu{position:absolute;right:0;top:0}
+		.people-person-menu summary{cursor:pointer;list-style:none;width:30px;height:30px;border:1px solid var(--rw-line);background:var(--rw-surface);font-size:18px;line-height:26px}
+		.people-person-menu form{position:absolute;z-index:2;right:0;top:32px;background:var(--rw-surface);border:1px solid var(--rw-line);padding:12px;min-width:180px;text-align:left;display:grid;gap:8px;box-shadow:0 8px 24px rgb(0 0 0/.16)}
+		.people-name-form{display:grid;gap:7px;padding:8px 0}.people-assign-form{display:grid;gap:7px;margin:8px 0}.people-assign-form select{width:100%;min-width:0}.people-new-name{margin-top:10px}.people-new-name>summary{font-size:12px;cursor:pointer}
+		.people-name-form input{width:100%;min-width:0}
+		.people-unnamed-summary{display:inline-block;font-size:12px;border:1px solid var(--rw-line);padding:4px 8px;cursor:pointer}
+		.people-unnamed:has(.people-name-saved)>summary{display:none}
+		.people-unnamed{border:1px dashed var(--rw-line);padding:6px 7px;margin-top:5px}
+		.people-secondary-tool,.person-settings{margin:14px 0;border-top:1px solid var(--rw-line);padding-top:10px}
+		.people-secondary-tool>summary,.person-settings>summary{cursor:pointer;font-size:14px;font-weight:600}
+		.people-secondary-tool[open],.person-settings[open]{padding-bottom:10px}
+		.people-section-label{margin:28px 0 0;border-bottom:1px solid var(--rw-line);padding-bottom:7px;font-size:14px}
+		.person-video-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin:16px 0}
+		.person-video-card{border:1px solid var(--rw-line);min-width:0}
+		.person-video-card>a:first-child{display:block;aspect-ratio:16/9;background:var(--rw-field);overflow:hidden}
+		.person-video-card img{display:block;width:100%;height:100%;object-fit:cover;background:var(--rw-field)}.person-video-card img[hidden]{display:none}
+		.person-video-card .person-video-title{display:block;padding:10px 10px 2px;font-size:13px;line-height:1.4}
+		.person-video-card .person-identifications{display:flex;flex-wrap:wrap;padding:0 10px 10px;margin-top:8px;gap:6px}
+		.person-evidence-chip{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11px;border:1px solid var(--rw-line);padding:2px 5px}
+		.person-settings{margin:18px 0;border-top:1px solid var(--rw-line);padding-top:10px}
+		.person-settings>summary{cursor:pointer;font-size:14px;font-weight:600}
+		.person-settings section{margin:20px 0}.person-merge-results{border:0;padding:0;margin:12px 0;max-height:340px;overflow:auto}.person-merge-results legend{font-size:13px;font-weight:600;margin-bottom:8px}.person-merge-option{display:flex;align-items:center;gap:10px;padding:7px;border:1px solid var(--rw-line);margin:0 0 6px;cursor:pointer}.person-merge-option:has(input:checked){border-color:var(--rw-accent)}.person-merge-portrait{width:38px;height:38px;flex:none;margin:0;font-size:12px}.person-merge-option-copy{display:grid;text-align:left;line-height:1.3}.person-merge-option-copy small{font-size:11px;color:rgb(var(--rw-ink-rgb)/.7)}
+		.person-header-identity{display:flex;align-items:center;gap:14px}
+		.person-profile-portrait{width:68px;height:68px;flex:none;margin:0;font-size:18px}
+		.person-rename-details{font-size:12px}
+		.person-rename-details summary{cursor:pointer}
+		.person-rename-details form{display:flex;gap:6px;margin-top:6px}
+		.person-tabs{display:flex;gap:18px;border-bottom:1px solid var(--rw-line);margin:12px 0 18px}
+		.person-tabs a{padding:9px 2px;color:var(--rw-ink);text-decoration:none;border-bottom:2px solid transparent}
+		.person-tabs a[aria-current=page]{border-color:var(--rw-accent);font-weight:600}
+		.person-evidence-filter{display:flex;align-items:center;gap:8px;margin:12px 0}
+		.person-evidence-filter select{width:auto;min-width:120px}
+		.person-face-chip{width:24px;height:24px;object-fit:cover;border-radius:50%;vertical-align:middle}
+
+		@media(max-width:600px){.people-gallery{grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 8px}.people-portrait{width:82px;height:82px;font-size:20px}.person-video-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+		@media(max-width:850px){.people-columns,.people-row{grid-template-columns:minmax(180px,2fr) 130px 150px}.people-columns>:last-child{display:none}.people-videos{grid-column:2 / -1}.person-layout{grid-template-columns:1fr;gap:28px}}
+		@media(max-width:480px){.person-video-grid{grid-template-columns:minmax(0,1fr)}}
+		@media(max-width:560px){.people-header{display:block}.people-add{margin-top:16px}.people-search{display:grid;grid-template-columns:minmax(0,1fr);max-width:none}.people-search input,.people-search select,.people-search button{width:100%;min-height:42px}.people-columns{display:none}.people-row{grid-template-columns:minmax(0,1fr) auto;padding:18px 4px;gap:12px}.people-reference-count{grid-column:1}.people-videos{grid-column:2;grid-row:2;text-align:right}}
+	</style>
+}
+
+templ PeoplePage(people []PersonDirectory, notice, username string) {
+	@PeopleHubPage(PeopleHub{People: people, Page: 1}, notice, username)
+}
+
+templ PeopleHubPage(view PeopleHub, notice, username string) {
+	@Layout("People", username) {
+		@Container("wide") {
+			@peopleHubStyle()
+			<main class="people-hub">
+				<header class="people-header">
+					<div>
+						<h1 class="page-heading">People</h1>
+						<p class="people-muted">Saved people and current video appearances.</p>
+					</div>
+					<details class="people-add">
+						<summary>Add a person</summary>
+						<form method="POST" action="/people">
+							<label for="new-person-name">Name</label>
+							<input id="new-person-name" name="name" required maxlength="80" class="form-input" autocomplete="off"/>
+							<button type="submit" class="btn-ghost btn-sm">Save person</button>
+						</form>
+					</details>
+				</header>
+				if notice!="" {
+					<p role="alert" class="people-muted">
+						{ notice }
+					</p>
+				}
+				<form method="GET" action="/people" class="people-search" role="search" data-signals={ fmt.Sprintf("{peopleSearch: %q, peopleFilter: %q}", view.Search, view.Filter) } data-on:submit__prevent="@get('/people/grid')">
+					@components.SearchField("people-query", "Search people and aliases", "Search people and aliases", view.Search, templ.Attributes{"name": "q", "data-bind": "peopleSearch", "data-on:input__debounce.250ms": "@get('/people/grid')"})
+					<label class="sr-only" for="people-filter">Filter people</label>
+					<select id="people-filter" name="filter" data-bind="peopleFilter" data-on:change="@get('/people/grid')" class="form-input">
+						<option value="">All people</option><option value="hidden" selected={ view.Filter == "hidden" }>Hidden</option><option value="unlinked" selected={ view.Filter == "unlinked" }>Unlinked</option><option value="no_voiceprint" selected={ view.Filter == "no_voiceprint" }>No voiceprint</option><option value="pending" selected={ view.Filter == "pending" }>To review</option>
+					</select>
+					<button type="submit" class="btn-ghost btn-sm">Search</button>
+				</form>
+				@PeopleDirectoryGrid(view)
+				@components.DeferredRegion(components.DeferredRegionProps{
+					ID:      "people-finder-section",
+					Trigger: "toggle",
+					Action:  peopleFinderFetchAction(peopleFinderReturnURL(view)),
+					Summary: "Find appearances in videos",
+					Class:   "people-secondary-tool",
+					Gate:    "peopleFinderLoaded",
+					Status:  "Open to load appearance tools. If loading fails, retry here.",
+				})
+				@components.DeferredRegion(components.DeferredRegionProps{
+					ID:      "people-face-review-section",
+					Trigger: "toggle",
+					Action:  peopleFaceReviewAction(view.FaceFilterPersonID, view.FacePage),
+					Summary: "Unassigned face detections",
+					Class:   "people-secondary-tool",
+					Open:    view.FacePage > 1 || view.FaceFilterPersonID != "",
+					Gate:    "peopleFaceReviewLoaded",
+					Status:  "Open to load face review. If loading fails, retry here.",
+				})
+				<details class="people-secondary-tool" id="people-batch-merge-tools">
+					<summary>Select people to merge</summary>
+					@PersonBatchMergePanel(view.BatchMerge)
+				</details>
+				<p class="people-muted">People include manually identified, voice-matched, and face-assigned appearances. Face portraits appear when a current representative image is available.</p>
+			</main>
+		}
+	}
+}
+
+templ UnassignedFaceReviewPanel(view PeopleHub) {
+	<section class="people-face-review" aria-labelledby="face-review-title">
+		if view.FaceFilterPersonID!="" {
+			<h2 id="face-review-title">Faces linked to { view.FaceFilterPersonName }</h2>
+			<p class="people-muted">Review existing face assignments for this person. Change an assignment or dismiss a face. This page does not start scans.</p>
+			<a href="/people#face-review-title">Clear person filter and review unassigned faces</a>
+		} else {
+			<h2 id="face-review-title">Unassigned face detections</h2>
+			<p class="people-muted">These detections come from face-indexing runs already completed. Assign a face to a named person or dismiss it. This page does not start scans.</p>
+		}
+		if len(view.UnassignedFaces)==0 {
+			if view.FaceFilterPersonID!="" {
+				<p class="people-empty">No linked face detections are available for this person.</p>
+			} else {
+				<p class="people-empty">No unassigned face detections are available for review.</p>
+			}
+		} else {
+			<div class="people-face-list">
+				for _, face := range view.UnassignedFaces {
+					<article id={ "face-card-" + face.ID } class="people-face-card">
+						@FaceCorrectionStatus(face.ID, "", false)
+						@FacePreviewLoader(face, "", face.PreviewAvailable)
+						<a href={ templ.SafeURL(personVideoURL(face.VideoID, face.Timestamp)) }>{ face.VideoTitle } · { personTime(face.Timestamp) }</a>
+						<p class="people-small">Detection score { fmt.Sprintf("%.2f", face.Score) }</p>
+						if face.CanAssign {
+							<form id={ "face-assign-" + face.ID } method="POST" action={ templ.SafeURL("/api/faces/" + face.ID) } data-indicator:face-assigning data-attr:aria-busy="$faceAssigning" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+								<label for={ "face-person-search-" + face.ID }>Search named people</label>
+								@components.SearchField("face-person-search-"+face.ID, "Search named people", "Search the full directory", "", templ.Attributes{
+									"autocomplete": "off", "data-indicator:face-options-loading": true, "data-on:input__debounce.250ms": "@get('/people/face-options?face_id=" + face.ID + "&q='+encodeURIComponent(el.value), {selector:'#face-person-options-" + face.ID + "',filterSignals:{include:/^$/},retry:'never'})",
+								})
+								<span role="status" class="people-small" data-show="$faceOptionsLoading">Searching people…</span>
+								@FacePeoplePicker(face.ID, view.FacePeople, "")
+								if len(view.FacePeople)==0 {
+									<p class="people-small">No named people appear in the initial list. Add a name above or search the directory.</p>
+								}
+								@components.FormButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", PendingSignal: "faceAssigning", PendingLabel: "Assigning…"}, nil) {
+									{ "Assign face" }
+								}
+							</form>
+						} else if !face.CanAssign {
+							<p class="people-small" role="note">View only. You can review this face but cannot assign or dismiss it.</p>
+						}
+						if face.CanAssign {
+							<form id={ "face-dismiss-" + face.ID } method="POST" action={ templ.SafeURL("/api/faces/" + face.ID) } data-indicator:face-dismissing data-attr:aria-busy="$faceDismissing" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="person_id" value=""/><input type="hidden" name="dismiss" value="true"/>
+								@components.FormButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", PendingSignal: "faceDismissing", PendingLabel: "Dismissing…"}, nil) {
+									{ "Dismiss detection" }
+								}
+							</form>
+						}
+					</article>
+				}
+			</div>
+		}
+		if view.FacePeopleLimited {
+			<p class="people-small">The picker starts with the first 100 directory entries. Search above to find other named people in your current directory.</p>
+		}
+		<nav class="people-pages" aria-label="Face review pages">
+			<div>
+				if view.FacePage>1 {
+					<a href={ templ.SafeURL(peopleFaceFilterPageURL(view.FacePage-1, view.FaceFilterPersonID)) }>Previous detections</a>
+				}
+			</div>
+			<span class="people-muted">Page { strconv.Itoa(max(1, view.FacePage)) }</span>
+			<div>
+				if view.MoreUnassignedFaces {
+					<a href={ templ.SafeURL(peopleFaceFilterPageURL(view.FacePage+1, view.FaceFilterPersonID)) }>More detections</a>
+				}
+			</div>
+		</nav>
+	</section>
+}
+
+templ PeopleFinderFragment(view AppearanceFinder) {
+	<div id="people-finder-section">
+		@PeopleAppearanceFinder(view)
+	</div>
+}
+
+templ PeopleFinderError(message, returnURL string) {
+	<div id="people-finder-section" role="alert">
+		<p>{ message }</p>
+		<button type="button" class="btn-ghost btn-sm" data-on:click={ peopleFinderFetchAction(returnURL) }>Try again</button>
+	</div>
+}
+
+templ PeopleFaceReviewFragment(view PeopleHub) {
+	<div id="people-face-review-section">
+		@UnassignedFaceReviewPanel(view)
+	</div>
+}
+
+templ PeopleFaceReviewError(personID string, page int) {
+	<div id="people-face-review-section" role="alert">
+		<p>Could not load face review.</p>
+		<button type="button" class="btn-ghost btn-sm" data-on:click={ peopleFaceReviewAction(personID, page) }>Try again</button>
+	</div>
+}
+
+templ FacePeoplePicker(faceID string, people []PersonDirectory, message string) {
+	<div id={ "face-person-options-" + faceID }>
+		<label for={ "face-person-" + faceID }>Assign to</label>
+		<select id={ "face-person-" + faceID } class="form-input" name="person_id" required>
+			<option value="">{ facePickerPlaceholder(message) }</option>
+			for _, person := range people {
+				<option value={ person.ID }>{ personOptionLabel(person.Name, person.ID) }</option>
+			}
+		</select>
+	</div>
+}
+
+templ FacePreviewLoader(face UnassignedFaceReview, message string, loaded bool) {
+	<div id={ "face-preview-" + face.ID }>
+		if loaded {
+			<img src={ templ.SafeURL(face.PreviewURL) } alt={ "Detected face crop near " + personTime(face.Timestamp) } loading="lazy"/>
+			if message!="" {
+				<p role="status" aria-live="polite" class="people-small">{ message }</p>
+			}
+		} else {
+			if message!="" {
+				<p role="alert" class="people-small">{ message }</p>
+			}
+			<form id={ "face-preview-load-" + face.ID } method="POST" action={ templ.SafeURL("/api/faces/" + face.ID + "/preview") } data-indicator:face-previewing data-attr:aria-busy="$facePreviewing" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", PendingSignal: "facePreviewing", PendingLabel: "Loading preview…"}, nil) {
+					{ "Load face preview" }
+				}
+			</form>
+			<p class="people-small">Loads one frame only when requested. The saved detection box is checked against the current video before it is shown.</p>
+		}
+	</div>
+}
+
+templ FaceCorrectionStatus(faceID, message string, success bool) {
+	@components.ActionFeedback("face-correction-status-"+faceID, message, !success, nil)
+}
+
+templ FaceCorrectionResult(faceID, message string) {
+	<article id={ "face-card-" + faceID } class="people-face-card" role="status" aria-live="polite">
+		<p>{ message }</p>
+		<a href="#known-people-title">Continue reviewing known people</a>
+	</article>
+}
+
+templ PeopleDirectoryDetailsError(action string) {
+	@components.DeferredRegionError("people-directory-details", "Could not load portraits for this page.", action)
+}
+
+templ PeopleDirectoryGrid(view PeopleHub) {
+	<div id="people-grid">
+		if len(view.People)==0 {
+			<h2 id="known-people-title">People</h2>
+			<p class="people-empty">No people found. Try another name or add a person.</p>
+		} else {
+			if !view.DirectoryPortraits {
+				@components.DeferredRegion(components.DeferredRegionProps{
+					ID:      "people-directory-details",
+					Trigger: "intersect",
+					Action:  PeopleDirectoryDetailsAction(view),
+					Status:  "Loading portraits for this page.",
+				})
+			}
+			if hasNamedPeople(view.People) {
+				<h2 id="known-people-title">Named people</h2>
+				<div class="people-gallery">
+					for _,person:=range view.People {
+						if strings.TrimSpace(person.Name)!="" {
+							@PersonDirectoryCard(view, person)
+						}
+					}
+				</div>
+			}
+			if hasUnnamedPeople(view.People) {
+				<h2 class="people-unnamed-heading">Unnamed people</h2>
+				<div class="people-gallery">
+					for _,person:=range view.People {
+						if strings.TrimSpace(person.Name)=="" {
+							@PersonDirectoryCard(view, person)
+						}
+					}
+				</div>
+			}
+		}
+		<nav class="people-pages" aria-label="People pages">
+			<div>
+				if view.Page>1 {
+					<a href={ templ.SafeURL(peoplePageURL(view.Search, view.Filter, view.Page-1)) }>Previous</a>
+				}
+			</div>
+			<span class="people-muted">Page { strconv.Itoa(view.Page) }</span>
+			<div>
+				if view.More {
+					<a href={ templ.SafeURL(peoplePageURL(view.Search, view.Filter, view.Page+1)) }>Next</a>
+				}
+			</div>
+		</nav>
+	</div>
+}
+
+templ PersonDirectoryCard(view PeopleHub, person PersonDirectory) {
+	<article id={ person.ID } class="people-person-card">
+		<details class="people-person-menu">
+			<summary aria-label={ "More options for " + personDisplayName(person) }>···</summary>
+			<form method="POST" action={ templ.SafeURL("/people/" + person.ID + "/visibility") }>
+				<input type="hidden" name="hidden" value={ fmt.Sprint(!person.Hidden) }/>
+				<button class="btn-ghost btn-sm" type="submit">{ personVisibilityAction(person) }</button>
+			</form>
+		</details>
+		<a class="people-portrait" href={ templ.SafeURL(personProfileURL(person, "")) } aria-label={ "Open " + personDisplayName(person) }>
+			<span class="people-initials" aria-hidden="true">{ personInitials(person.Name) }</span>
+			if person.PortraitAvailable && person.PortraitURL!="" {
+				<img src={ templ.SafeURL(person.PortraitURL) } alt="" loading="lazy" onerror="this.hidden=true"/>
+			}
+		</a>
+		if strings.TrimSpace(person.Name)=="" {
+			<details class="people-unnamed" data-on:toggle="if (el.open) el.querySelector('input[name=name]')?.focus()">
+				<summary class="people-unnamed-summary">Assign or name</summary>
+				@PersonQuickName(person.ID, "", "", nil)
+			</details>
+		} else {
+			<a class="people-person-name" href={ templ.SafeURL(personProfileURL(person, "")) }>{ person.Name }</a>
+		}
+		<a class="people-person-count" href={ templ.SafeURL(personProfileURL(person, "appearances")) }>{ personVideoCount(person.Appearances) }</a>
+		if person.Hidden {
+			<span class="people-small">Hidden</span>
+		}
+	</article>
+}
+
+templ personIdentityLinks(person PersonDirectory) {
+	<div class="people-links">
+		if person.CreatorID!="" {
+			<a href={ templ.SafeURL("/creators/" + person.CreatorID) }>
+				{ person.CreatorName }
+			</a>
+		}
+		for _,show:=range person.Shows {
+			<a href={ templ.SafeURL("/creators/" + show.CreatorID) }>
+				{ show.Name } { show.Role }
+			</a>
+		}
+		if person.WikiSlug!="" {
+			<a href={ templ.SafeURL("/wiki/creator/" + url.PathEscape(person.WikiSlug)) }>Wiki</a>
+		}
+	</div>
+}
+
+templ PersonHeader(view PersonHub) {
+	<header id="person-header" class="people-header">
+		<div class="person-header-identity">
+			<a class="people-portrait person-profile-portrait" href="#appearances" aria-label={ "Appearances for " + personDisplayName(view.Person) }>
+				<span class="people-initials" aria-hidden="true">{ personInitials(personDisplayName(view.Person)) }</span>
+				if view.Person.PortraitAvailable && view.Person.PortraitURL!="" {
+					<img src={ templ.SafeURL(view.Person.PortraitURL) } alt="" onerror="this.hidden=true"/>
+				}
+			</a>
+			<div>
+				<h1 class="page-heading">{ personDisplayName(view.Person) }</h1>
+				<details class="person-rename-details">
+					<summary>Edit name</summary>
+					<form id="person-rename" method="POST" action={ templ.SafeURL("/people/" + view.Person.ID + "/rename") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+						<label class="sr-only" for={ "person-name-" + view.Person.ID }>Person name</label>
+						@PersonNameInput(view.Person.ID, personEditName(view.Person))
+						if view.Person.Hidden {
+							<input type="hidden" name="hidden" value="true"/>
+						}
+						<button class="btn-ghost btn-sm" type="submit">Rename</button>
+					</form>
+				</details>
+				if view.Person.EditNotice!="" {
+					<p class="people-muted" role="alert">{ view.Person.EditNotice }</p>
+				}
+			</div>
+		</div>
+		<span class="people-status">{ personVoiceStatus(view.Person) }</span>
+	</header>
+}
+
+templ PersonAliasEditor(person PersonDirectory) {
+	<section id="person-aliases" aria-label="Aliases">
+		<h2>Also known as</h2>
+		<div class="people-links">
+			for _, alias := range person.AliasDetails {
+				<span>
+					{ alias.Name }
+					if alias.Offensive {
+						<small>Match only</small>
+					}
+					<form method="POST" action={ templ.SafeURL("/people/" + person.ID + "/aliases/remove") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+						<input type="hidden" name="alias" value={ alias.Name }/><button type="submit" aria-label={ "Remove alias " + alias.Name }>Remove</button>
+					</form>
+				</span>
+			}
+		</div>
+		if person.AliasNotice!="" {
+			<p class="people-muted" role="alert">{ person.AliasNotice }</p>
+		}
+		<form id="person-alias-add" method="POST" action={ templ.SafeURL("/people/" + person.ID + "/aliases") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+			<label for="person-alias">Add alias</label><input id="person-alias" name="alias" value={ person.AliasInput } maxlength="80" class="form-input" required/>
+			<label><input type="checkbox" name="offensive" value="true" checked={ person.AliasOffensive }/> Offensive or sensitive (match only)</label>
+			<button class="btn-ghost btn-sm" type="submit">Add alias</button>
+		</form>
+	</section>
+}
+
+templ PersonEvidenceChip(video PersonVideo, speaker PersonSpeaker, at float64) {
+	<a class="person-evidence-chip" href={ templ.SafeURL(personVideoURL(video.ID, at)) }>
+		if speaker.Kind=="Face" && speaker.ObservationID!="" {
+			<img class="person-face-chip" src={ templ.SafeURL("/api/faces/" + speaker.ObservationID + "/preview") } alt="" loading="lazy"/>
+		}
+		{ speaker.Kind }
+		if speaker.Kind=="Face" {
+			<span>· { speaker.Assignment }</span>
+		}
+		if speaker.Kind=="Voice match" {
+			<span>· { fmt.Sprintf("%.2f similarity",speaker.Score) }</span>
+		}
+		<span>{ personTime(at) }</span>
+	</a>
+}
+
+templ PersonMergePanel(view PersonHub) {
+	<section id="person-merge" aria-labelledby="person-merge-title">
+		<div class="person-section-title"><h2 id="person-merge-title">Merge duplicate person</h2></div>
+		<p class="people-muted">Move this person’s saved identity evidence to another person. Videos and media remain in place. Preview first, then confirm.</p>
+		if view.MergeError!="" {
+			<p role="alert" class="people-muted">{ view.MergeError }</p>
+		}
+		if view.MergeNotice!="" {
+			<p role="status" class="people-muted">{ view.MergeNotice }</p>
+		}
+		<form data-signals={ fmt.Sprintf("{mergeSearch: %q, mergeTarget: %q}", view.MergeSearch, view.MergeTarget) } method="POST" action={ templ.SafeURL("/people/" + view.Person.ID + "/merge/preview") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+			<label for="person-merge-search">Find the person to keep</label>
+			@components.SearchField("person-merge-search", "Find the person to keep", "Search people by name or alias", view.MergeSearch, templ.Attributes{"name": "merge_search", "data-bind": "mergeSearch", "data-on:input__debounce.250ms": personMergeSearchAction(view.Person.ID)})
+			@PersonMergeOptions(view)
+			<button class="btn-ghost btn-sm" type="submit">Preview merge</button>
+		</form>
+		if view.MergeNotice!="" && view.MergeResult!=nil {
+			<p><a href={ templ.SafeURL("/people/" + view.MergeResult.TargetID) }>Open { view.MergeResult.TargetName }</a></p>
+		} else if view.MergeResult!=nil {
+			<div class="person-reference">
+				<p>{ fmt.Sprintf("Preview: %d aliases, %d show links, %d speaker identities, %d face assignments, %d voice references, and %d wiki pages will move or be reconciled.", view.MergeResult.Aliases, view.MergeResult.Shows, view.MergeResult.Identities, view.MergeResult.FaceAssignments, view.MergeResult.VoiceReferences, view.MergeResult.WikiPages) }</p>
+				<p class="people-small">Conflicts: { fmt.Sprintf("%d profiles, %d ranges, %d matches, %d proposals, %d campaigns", view.MergeResult.ProfileConflicts, view.MergeResult.ReferenceConflicts, view.MergeResult.MatchConflicts, view.MergeResult.ProposalConflicts, view.MergeResult.CampaignConflicts) }</p>
+				<p class="people-muted" role="note">This permanently merges the saved identity records. Videos and media stay in place.</p>
+				<form method="POST" action={ templ.SafeURL("/people/" + view.Person.ID + "/merge/apply") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+					<input type="hidden" name="target_id" value={ view.MergeResult.TargetID }/>
+					<button class="btn-danger btn-sm" type="submit">Merge into { view.MergeResult.TargetName }</button>
+				</form>
+			</div>
+		}
+	</section>
+}
+
+templ PersonMergeOptions(view PersonHub) {
+	<div id="person-merge-options" class="person-merge-options">
+		if len(view.PossibleMatches)>0 {
+			<fieldset class="person-merge-results person-possible-matches">
+				<legend>Possible matches · review before merging</legend>
+				for _,group:=range view.PossibleMatches {
+					for _,candidate:=range group.Candidates {
+						<label class="person-merge-option">
+							<input type="radio" name="target_id" value={ candidate.Person.ID } data-bind="mergeTarget" checked?={ candidate.Person.ID==view.MergeTarget } required/>
+							<span class="people-portrait person-merge-portrait">
+								<span class="people-initials" aria-hidden="true">{ personInitials(candidate.Person.Name) }</span>
+								if candidate.Person.PortraitAvailable && candidate.Person.PortraitURL!="" {
+									<img src={ templ.SafeURL(candidate.Person.PortraitURL) } alt="" loading="lazy" onerror="this.hidden=true"/>
+								}
+							</span>
+							<span class="person-merge-option-copy">
+								<strong>{ personMergeOptionName(candidate.Person) }</strong>
+								<small>{ personVideoCount(candidate.Person.Appearances) } · Suggested from face groups</small>
+							</span>
+						</label>
+					}
+				}
+			</fieldset>
+		}
+		<fieldset class="person-merge-results">
+			<legend>Choose a person to keep</legend>
+			if len(view.MergeOptions)==0 {
+				<p class="people-small">No matches. Try another name.</p>
+			} else {
+				for _,option:=range view.MergeOptions {
+					if option.ID!=view.Person.ID {
+						<label class="person-merge-option">
+							<input type="radio" name="target_id" value={ option.ID } data-bind="mergeTarget" checked?={ option.ID==view.MergeTarget } required/>
+							<span class="people-portrait person-merge-portrait">
+								<span class="people-initials" aria-hidden="true">{ personInitials(option.Name) }</span>
+								if option.PortraitAvailable && option.PortraitURL!="" {
+									<img src={ templ.SafeURL(option.PortraitURL) } alt="" loading="lazy" onerror="this.hidden=true"/>
+								}
+							</span>
+							<span class="person-merge-option-copy">
+								<strong>{ personMergeOptionName(option) }</strong>
+								<small>{ personVideoCount(option.Appearances) }</small>
+							</span>
+						</label>
+					}
+				}
+			}
+		</fieldset>
+		if view.MergeOptionsLimited {
+			<p class="people-small">Showing the first 12 matches. Search to narrow the list.</p>
+		}
+	</div>
+}
+
+templ PersonHubPage(view PersonHub, username string) {
+	@Layout(personDisplayName(view.Person)+" · People", username) {
+		@Container("wide") {
+			@peopleHubStyle()
+			<main class="people-hub">
+				<a href={ templ.SafeURL(personDirectoryURL(view.Person)) } class="person-back">
+					@components.Icon("arrow-left", "")
+					People
+				</a>
+				@PersonHeader(view)
+				<nav class="person-tabs" aria-label="Person sections"><a href="#appearances" aria-current="page">Appearances</a><a href="#characters">Characters</a><a href="#about">About</a></nav>
+				<section id="appearances" aria-labelledby="person-appearances-title">
+					<div class="person-section-title">
+						<h2 id="person-appearances-title">Videos</h2>
+						<span class="people-muted">{ personVideoCount(view.Person.Appearances) }</span>
+					</div>
+					<form method="GET" action={ templ.SafeURL("/people/" + view.Person.ID) } class="person-evidence-filter">
+						<input type="hidden" name="page" value="1"/><input type="hidden" name="refs_page" value={ strconv.Itoa(view.RefPage) }/>
+						<label for="person-evidence-filter">Evidence</label>
+						<select id="person-evidence-filter" name="evidence" class="form-input">
+							<option value="" selected?={ view.EvidenceFilter=="" }>All</option><option value="face" selected?={ view.EvidenceFilter=="face" }>Face</option><option value="voice" selected?={ view.EvidenceFilter=="voice" }>Voice</option><option value="manual" selected?={ view.EvidenceFilter=="manual" }>Manual</option>
+						</select><button type="submit" class="btn-ghost btn-sm">Apply</button>
+					</form>
+					if len(view.Videos)==0 {
+						<p class="people-empty">No current videos match this evidence filter.</p>
+					} else {
+						<div class="person-video-grid">
+							for _,video:=range view.Videos {
+								<article class="person-video-card">
+									<a class="relative" href={ templ.SafeURL(personVideoURL(video.ID, personVideoStart(video))) } aria-label={ "Open " + video.Title }>
+										<img src={ templ.SafeURL("/api/videos/" + video.ID + "/thumbnail?w=sm") } alt="" loading="lazy" onerror="this.hidden=true"/>
+										@videoDurationBadge(video.DurationSeconds)
+									</a>
+									<a class="person-video-title" href={ templ.SafeURL(personVideoURL(video.ID, personVideoStart(video))) }>{ video.Title }</a>
+									<div class="person-identifications">
+										for _,speaker:=range video.Speakers {
+											for _,at:=range personEvidencePrimaryTimes(speaker) {
+												@PersonEvidenceChip(video, speaker, at)
+											}
+											if len(personEvidenceAdditionalTimes(speaker))>0 {
+												<details class="person-extra-times">
+													<summary>+{ strconv.Itoa(len(personEvidenceAdditionalTimes(speaker))) } more appearances</summary>
+													for _,at:=range personEvidenceAdditionalTimes(speaker) {
+														@PersonEvidenceChip(video, speaker, at)
+													}
+												</details>
+											}
+											if speaker.Kind=="Face" && speaker.ObservationID!="" {
+												<details class="person-portrait-choice">
+													<summary>Use this face as portrait</summary>
+													<form method="POST" action={ templ.SafeURL("/api/people/" + view.Person.ID + "/representative") }>
+														<input type="hidden" name="face_id" value={ speaker.ObservationID }/>
+														<button type="submit" class="btn-ghost btn-sm">Choose portrait</button>
+													</form>
+												</details>
+											}
+										}
+									</div>
+								</article>
+							}
+						</div>
+					}
+					<nav class="people-pages" aria-label="Appearance pages">
+						<div>
+							if view.Page>1 {
+								<a href={ templ.SafeURL(personPageURL(view.Person.ID, view.Page-1, view.RefPage, view.EvidenceFilter) + "#appearances") }>Previous</a>
+							}
+						</div>
+						<div>
+							if view.More {
+								<a href={ templ.SafeURL(personPageURL(view.Person.ID, view.Page+1, view.RefPage, view.EvidenceFilter) + "#appearances") }>More videos</a>
+							}
+						</div>
+					</nav>
+					<p class="people-muted">Current manual, voice, and face evidence is grouped by video. One video can show more than one evidence type and timestamp.</p>
+				</section>
+				<section id="characters" data-creative-person={ view.Person.ID } aria-label="Character gallery">
+					<div class="person-section-title">
+						<h2>Characters</h2>
+						<a class="btn-ghost btn-sm" href={ templ.SafeURL("/creative?tab=visual&person=" + view.Person.ID) }>Manage appearances</a>
+					</div>
+					<div class="person-video-grid" data-creative-gallery></div>
+				</section>
+				<details id="about" class="person-settings">
+					<summary>About</summary>
+					@personIdentityLinks(view.Person)
+					<div id="person-color-editor" data-on-intersect__once={ "@get('/people/" + view.Person.ID + "/color')" }>Loading color…</div>
+					@PersonAliasEditor(view.Person)
+					@PersonShowEditor(view)
+				</details>
+				<details class="person-settings" open?={ view.MergeOpen }>
+					<summary>Matching and management</summary>
+					if view.ManagementLoaded {
+						@PersonManagement(view)
+					} else {
+						<div id="person-management" data-on-intersect__once={ personManagementAction(view.Person) }>Loading matching tools…</div>
+					}
+				</details>
+			</main>
+		}
+	}
+}
+
+// PersonQuickName keeps naming and duplicate confirmation on the gallery card.
+templ PersonQuickName(id, name, notice string, matches []PersonDirectory) {
+	<div id={ "person-quick-name-" + id }>
+		<form class="people-name-form" method="POST" action={ templ.SafeURL("/people/" + id + "/rename") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+			<label for={ "person-name-" + id }>Name</label>
+			@PersonNameInput(id, name)
+			<input type="hidden" name="return" value="inline"/>
+			<button class="btn-ghost btn-sm" type="submit">Save name</button>
+		</form>
+		if notice != "" {
+			<p class="people-small" role="status">{ notice }</p>
+		}
+		for _, match := range matches {
+			<form class="people-name-form" method="POST" action={ templ.SafeURL("/people/" + id + "/rename") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+				<input type="hidden" name="return" value="inline"/>
+				<input type="hidden" name="name" value={ name }/>
+				<input type="hidden" name="merge_target" value={ match.ID }/>
+				<a href={ templ.SafeURL("/people/" + match.ID) }>{ match.Name }</a>
+				<button class="btn-ghost btn-sm" type="submit">Merge into { match.Name }</button>
+			</form>
+		}
+	</div>
+}
+
+// PersonQuickNameSaved updates the name while preserving the portrait after a successful save or merge.
+templ PersonQuickNameSaved(id, targetID, name string, merged bool) {
+	<div id={ "person-quick-name-" + id } class="people-name-saved" role="status">
+		<a class="people-person-name" href={ templ.SafeURL("/people/" + targetID) }>{ name }</a>
+		if merged {
+			<p class="people-small">Merged</p>
+		} else {
+			<p class="people-small">Name saved</p>
+		}
+	</div>
+}
+
+// PersonManagement loads expensive matching tools only when opened.
+templ PersonManagement(view PersonHub) {
+	<div id="person-management">
+		@PersonMergePanel(view)
+		@PersonVoicePanel(view.VoicePanel)
+		@PersonReviewPanel(view.ReviewPanel)
+		@PeopleAppearanceFinder(view.Finder)
+		<section aria-labelledby="person-references-title">
+			<div class="person-section-title">
+				<h2 id="person-references-title">Voice references</h2>
+			</div>
+			<div class="person-reference-counts">
+				<div>
+					<strong>
+						{ personNumber(view.Person.Usable) }
+					</strong>usable
+				</div>
+				<div>
+					<strong>
+						{ personNumber(view.Person.Pending) }
+					</strong>pending
+				</div>
+				<div>
+					<strong>
+						{ personNumber(view.Person.Stale) }
+					</strong>stale
+				</div>
+			</div>
+			<p class="people-muted">References are reused when you choose Match voices on a video. Pending references need clean speech to be processed. Stale references belong to speaker evidence that changed.</p>
+			if len(view.References)==0 {
+				if len(view.Videos)>0 {
+					<p class="people-empty">No voice reference saved. Open <a href={ templ.SafeURL(personVideoURL(view.Videos[0].ID, personVideoStart(view.Videos[0]))) }>{ view.Videos[0].Title }</a>, then use its Analysis tab to confirm a speaker as this person and choose Use as voice reference.</p>
+				} else {
+					<p class="people-empty">No voice reference saved. On a video's Analysis tab, confirm a speaker as this person, then choose Use as voice reference.</p>
+				}
+			} else {
+				for _,reference:=range view.References {
+					<article class="person-reference" data-state={ reference.State }>
+						<div class="person-reference-head">
+							<span>
+								{ reference.State }
+							</span>
+							<span>
+								{ fmt.Sprintf("%.1fs speech",reference.SpeechSeconds) }
+							</span>
+						</div>
+						<a href={ templ.SafeURL(personVideoURL(reference.VideoID, reference.Start)) }>
+							{ reference.Title }
+						</a>
+						<p class="people-small">
+							{ reference.Speaker } ·
+							if reference.Enabled {
+								Matching on
+							} else {
+								Matching off
+							}
+						</p>
+					</article>
+				}
+			}
+			<nav class="people-pages" aria-label="Reference pages">
+				<div>
+					if view.RefPage>1 {
+						<a href={ templ.SafeURL(personPageURL(view.Person.ID, view.Page, view.RefPage-1)) }>Previous</a>
+					}
+				</div>
+				<div>
+					if view.RefMore {
+						<a href={ templ.SafeURL(personPageURL(view.Person.ID, view.Page, view.RefPage+1)) }>More references</a>
+					}
+				</div>
+			</nav>
+		</section>
+	</div>
+}
+
+// PersonNameInput shares native keyboard autocomplete across gallery and playback.
+templ PersonNameInput(id, name string) {
+	<input
+		id={ "person-name-" + id }
+		name="name"
+		value={ name }
+		class="form-input"
+		maxlength="80"
+		required
+		autocomplete="off"
+		list={ "person-name-options-" + id }
+		data-on:focus={ fmt.Sprintf("@get('/people/name-options?field=%s&q='+encodeURIComponent(el.value), {filterSignals:{include:/^$/}})", id) }
+		data-on:input__debounce.150ms={ fmt.Sprintf("@get('/people/name-options?field=%s&q='+encodeURIComponent(el.value), {filterSignals:{include:/^$/}})", id) }
+	/>
+	@PersonNameOptions(id, "", nil)
+}
+
+// PersonNameOptions supplies a small native autocomplete list.
+templ PersonNameOptions(id, query string, options []PersonDirectory) {
+	<datalist id={ "person-name-options-" + id }>
+		for _, p := range options {
+			<option value={ p.Name } label={ strings.TrimSpace(query + " · " + p.Name) }></option>
+		}
+	</datalist>
+}
+
+func personManagementAction(person PersonDirectory) string {
+	query := url.Values{"section": {"management"}}
+	if person.Hidden {
+		query.Set("hidden", "1")
+	}
+	return fmt.Sprintf("@get('/people/%s?%s', {filterSignals:{include:/^$/}})", person.ID, query.Encode())
+}

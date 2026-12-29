@@ -8,6 +8,74 @@ const MIN_VALLEY_SECONDS = 0.3;
 const QUIET_PERCENTILE = 0.20;
 const QUIET_RANGE_SHARE = 0.08;
 
+function valleyThreshold(sortedAbs) {
+  const quietest = sortedAbs[0];
+  const peak = sortedAbs[sortedAbs.length - 1];
+  const p20 = sortedAbs[Math.floor((sortedAbs.length - 1) * QUIET_PERCENTILE)];
+  // A short window's 20th percentile can still be loud when only a bucket or
+  // two is quiet, which would mark the whole window as a valley and snap to
+  // its center. Never sit above the quiet floor plus a small share of the range.
+  const floor = quietest + (peak - quietest) * QUIET_RANGE_SHARE;
+  return Math.min(p20 + (peak - p20) * QUIET_RANGE_SHARE, floor);
+}
+
+/** Frame-snapped centers of quiet runs in peaks[lo..hi]. */
+function valleyCenters(peaks, lo, hi, bucketSec, fps, minBuckets) {
+  if (hi < lo) return [];
+  const sorted = [];
+  for (let i = lo; i <= hi; i++) sorted.push(Math.abs(Number(peaks[i]) || 0));
+  if (!sorted.length) return [];
+  sorted.sort((a, b) => a - b);
+  const threshold = valleyThreshold(sorted);
+  const out = [];
+  for (let i = lo; i <= hi;) {
+    if (Math.abs(peaks[i] || 0) > threshold) { i++; continue; }
+    const start = i;
+    while (i <= hi && Math.abs(peaks[i] || 0) <= threshold) i++;
+    const count = i - start;
+    if (count < minBuckets) continue;
+    let candidate = ((start + i - 1) / 2) * bucketSec;
+    if (fps > 0) candidate = Math.round(candidate * fps) / fps;
+    if (out.length && Math.abs(out[out.length - 1] - candidate) < 1e-9) continue;
+    out.push(candidate);
+  }
+  return out;
+}
+
+/**
+ * Valley nearest to `time` whose center lies inside `radiusSeconds`.
+ * Returns null when nothing in reach qualifies. Frame-snapped when fps > 0.
+ */
+export function nearestQuietValley(peaks, bucketSec, time, radiusSeconds, fps, minValleySeconds) {
+  if (!peaks || peaks.length === 0 || !(bucketSec > 0) || !(radiusSeconds > 0) || !isFiniteNumber(time)) return null;
+  const lo = Math.max(0, Math.floor((time - radiusSeconds) / bucketSec + 1e-9));
+  const hi = Math.min(peaks.length - 1, Math.ceil((time + radiusSeconds) / bucketSec - 1e-9));
+  const minDur = minValleySeconds > 0 ? minValleySeconds : MIN_VALLEY_SECONDS;
+  const minBuckets = Math.max(1, Math.ceil(minDur / bucketSec));
+  let best = null;
+  let bestDist = Infinity;
+  for (const candidate of valleyCenters(peaks, lo, hi, bucketSec, fps, minBuckets)) {
+    const dist = Math.abs(candidate - time);
+    if (dist > radiusSeconds + 1e-6) continue;
+    if (dist < bestDist - 1e-9) {
+      bestDist = dist;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Every quiet-gap center in the waveform. This is the grid the editor draws
+ * and the set silence snap chooses from. Min valley defaults to 300ms.
+ */
+export function quietValleyTimes(peaks, bucketSec, fps, minValleySeconds) {
+  if (!peaks || peaks.length === 0 || !(bucketSec > 0)) return [];
+  const minDur = minValleySeconds > 0 ? minValleySeconds : MIN_VALLEY_SECONDS;
+  const minBuckets = Math.max(1, Math.ceil(minDur / bucketSec));
+  return valleyCenters(peaks, 0, peaks.length - 1, bucketSec, fps > 0 ? fps : 0, minBuckets);
+}
+
 /**
  * WaveformRenderer - loads waveform peaks data and provides
  * canvas rendering + quiet-valley boundary snap.
@@ -94,6 +162,58 @@ export class WaveformRenderer {
   /** Best quiet-valley time near an edit edge, or null. */
   suggestBoundaryTime(time, windowSeconds = 5) {
     return this.suggestBoundaryTimes(time, windowSeconds, 1)[0]?.time_seconds ?? null;
+  }
+
+  /**
+   * Quiet-valley center closest to time, within radiusSeconds.
+   * Reaches under half a second accept a single waveform bucket so a word
+   * gap can catch. Wider reaches keep the 300ms floor.
+   */
+  nearestQuietTime(time, radiusSeconds) {
+    const peaks = this.peaks;
+    const manifest = this.manifest;
+    if (!peaks || !manifest || !(radiusSeconds > 0)) return null;
+    const bucketMS = Number(manifest.bucket_ms);
+    const bucketSec = isFinite(bucketMS) && bucketMS > 0 ? bucketMS / 1000 : 0;
+    if (!bucketSec) return null;
+    const fps = isFiniteNumber(this.editor.videoFps) && this.editor.videoFps > 0 ? this.editor.videoFps : 30;
+    const minValley = radiusSeconds < 0.5 ? bucketSec : MIN_VALLEY_SECONDS;
+    return nearestQuietValley(peaks, bucketSec, time, radiusSeconds, fps, minValley);
+  }
+
+  /** Quiet-gap centers for the snap grid. Cached until the peaks buffer changes. */
+  snapCandidateTimes() {
+    const peaks = this.peaks;
+    const manifest = this.manifest;
+    if (!peaks || !manifest) return [];
+    const bucketMS = Number(manifest.bucket_ms);
+    const bucketSec = isFinite(bucketMS) && bucketMS > 0 ? bucketMS / 1000 : 0;
+    if (!bucketSec) return [];
+    const fps = isFiniteNumber(this.editor.videoFps) && this.editor.videoFps > 0 ? this.editor.videoFps : 30;
+    if (this._candPeaks === peaks && this._candBucket === bucketSec && this._candFps === fps) {
+      return this._candTimes;
+    }
+    this._candPeaks = peaks;
+    this._candBucket = bucketSec;
+    this._candFps = fps;
+    this._candTimes = quietValleyTimes(peaks, bucketSec, fps, MIN_VALLEY_SECONDS);
+    return this._candTimes;
+  }
+
+  /** Candidate from snapCandidateTimes closest to time, within radiusSeconds. */
+  nearestSnapCandidate(time, radiusSeconds) {
+    if (!(radiusSeconds > 0) || !isFiniteNumber(time)) return null;
+    let best = null;
+    let bestDist = Infinity;
+    for (const candidate of this.snapCandidateTimes()) {
+      const dist = Math.abs(candidate - time);
+      if (dist > radiusSeconds + 1e-6) continue;
+      if (dist < bestDist - 1e-9) {
+        bestDist = dist;
+        best = candidate;
+      }
+    }
+    return best;
   }
 
   /** Compatibility alias for suggestBoundaryTime. */

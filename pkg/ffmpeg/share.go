@@ -46,6 +46,17 @@ func acquireHostShare(ctx context.Context) (func(), error) {
 	}
 }
 
+// WithHostShareSlot runs fn while holding the shared background ffmpeg slot
+// when ctx was marked with WithHostShare. Other contexts run fn directly.
+func WithHostShareSlot(ctx context.Context, fn func() error) error {
+	release, err := acquireHostShare(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn()
+}
+
 func hasFlag(args []string, flag string) bool {
 	for _, a := range args {
 		if a == flag {

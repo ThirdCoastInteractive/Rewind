@@ -11,12 +11,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"thirdcoast.systems/rewind/internal/modelruntime"
+	"thirdcoast.systems/rewind/internal/observability"
 )
 
-// DefaultContextModel is the production default. Challengers (gemma4:26b,
-// gemma4:12b) are selected via CONTEXT_MODEL / CONTEXT_MODEL_CHALLENGERS.
-// gpt-oss-20b is never a default.
-const DefaultContextModel = "qwen3.8:27b"
+// DefaultContextModel is the production default. A missing tag falls through
+// CONTEXT_MODEL_CHALLENGERS. gpt-oss-20b is never a default.
+const DefaultContextModel = "huihui_ai/qwen3.5-abliterated:4b"
 
 // Ollama talks to a running Ollama HTTP API. It never calls /api/pull.
 type Ollama struct {
@@ -37,11 +41,19 @@ type verifiedModel struct {
 	digest   string
 }
 
-// modelSkip is heap state shared by ForJob copies so a killed 27B stays skipped.
+// modelSkip is heap state shared by ForJob copies so a killed context model stays skipped until its deadline.
 type modelSkip struct {
 	mu   sync.Mutex
-	dead map[string]string
+	dead map[string]skipMark
 }
+
+type skipMark struct {
+	reason   string
+	deadline time.Time
+}
+
+// unusableTTL expires a shared skip so one resident HTTP 500 does not park the model for the process lifetime.
+var unusableTTL = 2 * time.Minute
 
 func modelKey(name string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ":latest")
@@ -51,7 +63,7 @@ func modelKey(name string) string {
 // state with o, so many context jobs can pile onto one resident model.
 func (o *Ollama) ForJob(model string) *Ollama {
 	if o == nil {
-		return &Ollama{Model: strings.TrimSpace(model), skip: &modelSkip{dead: map[string]string{}}, verified: &verifiedModel{}}
+		return &Ollama{Model: strings.TrimSpace(model), skip: &modelSkip{dead: map[string]skipMark{}}, verified: &verifiedModel{}}
 	}
 	o.ensureStores()
 	return &Ollama{
@@ -69,7 +81,7 @@ func (o *Ollama) ensureStores() {
 	}
 	o.initOnce.Do(func() {
 		if o.skip == nil {
-			o.skip = &modelSkip{dead: map[string]string{}}
+			o.skip = &modelSkip{dead: map[string]skipMark{}}
 		}
 		if o.verified == nil {
 			o.verified = &verifiedModel{}
@@ -79,7 +91,7 @@ func (o *Ollama) ensureStores() {
 
 func (o *Ollama) skipStore() *modelSkip {
 	if o == nil {
-		return &modelSkip{dead: map[string]string{}}
+		return &modelSkip{dead: map[string]skipMark{}}
 	}
 	o.ensureStores()
 	return o.skip
@@ -116,6 +128,100 @@ func (o *Ollama) Resident() bool {
 	return v.digest != ""
 }
 
+// Unload drops every model the local server still has running so a smaller
+// model can use the card. An idle server is left idle. The model stays installed.
+func (o *Ollama) Unload(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	modelruntime.UnloadIdleNative()
+	names, err := o.runningModels(ctx)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := o.unloadOne(ctx, name); err != nil {
+			return err
+		}
+	}
+	o.forgetLoaded()
+	return nil
+}
+
+func (o *Ollama) forgetLoaded() {
+	if o == nil {
+		return
+	}
+	o.VerifiedDigest = ""
+	v := o.verifiedStore()
+	v.mu.Lock()
+	v.name, v.digest = "", ""
+	v.mu.Unlock()
+}
+
+func (o *Ollama) runningModels(ctx context.Context) ([]string, error) {
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probe, http.MethodGet, o.base()+"/api/ps", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := o.client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: ollama unreachable: %v", ErrWaitingModel, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: ollama /api/ps HTTP %s", ErrWaitingModel, resp.Status)
+	}
+	var ps struct {
+		Models []struct {
+			Name  string `json:"name"`
+			Model string `json:"model"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &ps); err != nil {
+		return nil, fmt.Errorf("%w: ollama ps JSON: %v", ErrWaitingModel, err)
+	}
+	names := make([]string, 0, len(ps.Models))
+	for _, m := range ps.Models {
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
+			name = strings.TrimSpace(m.Model)
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func (o *Ollama) unloadOne(ctx context.Context, model string) error {
+	payload, err := json.Marshal(map[string]any{"model": model, "keep_alive": 0})
+	if err != nil {
+		return err
+	}
+	probe, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probe, http.MethodPost, o.base()+"/api/generate", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := o.client().Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: ollama unload: %v", ErrWaitingModel, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(body))
+		return fmt.Errorf("%w: ollama unload HTTP %s: %s", ErrWaitingModel, resp.Status, msg)
+	}
+	return nil
+}
+
 // MarkUnusable records that name killed llama-server (or otherwise cannot run).
 func (o *Ollama) MarkUnusable(name, reason string) {
 	name = modelKey(name)
@@ -128,9 +234,9 @@ func (o *Ollama) MarkUnusable(name, reason string) {
 	s := o.skipStore()
 	s.mu.Lock()
 	if s.dead == nil {
-		s.dead = map[string]string{}
+		s.dead = map[string]skipMark{}
 	}
-	s.dead[name] = reason
+	s.dead[name] = skipMark{reason: reason, deadline: time.Now().Add(unusableTTL)}
 	s.mu.Unlock()
 	o.VerifiedDigest = ""
 	v := o.verifiedStore()
@@ -146,10 +252,18 @@ func (o *Ollama) Unusable(name string) (reason string, ok bool) {
 	if o == nil || o.skip == nil {
 		return "", false
 	}
+	key := modelKey(name)
 	o.skip.mu.Lock()
 	defer o.skip.mu.Unlock()
-	reason, ok = o.skip.dead[modelKey(name)]
-	return reason, ok
+	mark, ok := o.skip.dead[key]
+	if !ok {
+		return "", false
+	}
+	if time.Now().After(mark.deadline) {
+		delete(o.skip.dead, key)
+		return "", false
+	}
+	return mark.reason, true
 }
 
 func (o *Ollama) client() *http.Client {
@@ -180,6 +294,13 @@ type ollamaTags struct {
 // HasModel reports whether name is already installed. Missing → waiting_model.
 // Connection errors are also waiting_model (daemon not up); never pulls.
 func (o *Ollama) HasModel(ctx context.Context, name string) (digest string, err error) {
+	if modelruntime.IsGGUF(name) {
+		info, err := modelruntime.NativeModel(name)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrWaitingModel, err)
+		}
+		return info.Digest, nil
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("%w: empty model name", ErrWaitingModel)
@@ -232,17 +353,30 @@ type chatRequest struct {
 	KeepAlive int            `json:"keep_alive"`
 	Model     string         `json:"model"`
 	Stream    bool           `json:"stream"`
-	Format    string         `json:"format,omitempty"`
+	Format    any            `json:"format,omitempty"`
 	Messages  []chatMessage  `json:"messages"`
 }
 
 type chatResponse struct {
-	Message chatMessage `json:"message"`
-	Error   string      `json:"error"`
+	Message    chatMessage `json:"message"`
+	Error      string      `json:"error"`
+	DoneReason string      `json:"done_reason"`
+	EvalCount  int         `json:"eval_count"`
 }
+
+var errOutputTruncated = errors.New("context model output reached its output limit")
 
 // ChatJSON asks the model for a JSON object. No pull.
 func (o *Ollama) ChatJSON(ctx context.Context, model, system, user string) (string, error) {
+	return o.chatJSON(ctx, model, system, user, "json")
+}
+
+// ChatJSONSchema asks the local model for a JSON object constrained by schema.
+func (o *Ollama) ChatJSONSchema(ctx context.Context, model, system, user string, schema map[string]any) (string, error) {
+	return o.chatJSON(ctx, model, system, user, schema)
+}
+
+func (o *Ollama) chatJSON(ctx context.Context, model, system, user string, format any) (reply string, err error) {
 	user = trimUserToFit(system, user)
 	if !chatFits(system, user) {
 		return "", fmt.Errorf("context input exceeds the configured %d-token budget", contextBudget)
@@ -251,12 +385,29 @@ func (o *Ollama) ChatJSON(ctx context.Context, model, system, user string) (stri
 	if model == "" {
 		model = o.Model
 	}
+	ctx, end := observability.Start(ctx, "ollama.chat",
+		attribute.String("ollama.model", model),
+		attribute.Int("ollama.input_bytes", len(user)),
+	)
+	defer func() { end(err) }()
+	if modelruntime.IsGGUF(model) {
+		in := modelruntime.ChatRequest{Model: model, ExpectedDigest: o.VerifiedDigest, Format: format, KeepAlive: 300, Options: map[string]any{"num_ctx": contextBudget, "num_predict": predictTokens, "temperature": 0}, Messages: []modelruntime.Message{{Role: "system", Content: system}, {Role: "user", Content: user}}}
+		var b strings.Builder
+		err = modelruntime.NativeChat(ctx, in, func(c modelruntime.Chunk) error { b.WriteString(c.Message.Content); return nil })
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", fmt.Errorf("%w: %w", ErrInfrastructure, err)
+		}
+		return b.String(), nil
+	}
 	payload, err := json.Marshal(chatRequest{
 		Options:   map[string]any{"num_ctx": contextBudget, "num_predict": predictTokens, "temperature": 0, "use_mmap": false},
 		KeepAlive: 300,
 		Model:     model,
 		Stream:    false,
-		Format:    "json",
+		Format:    format,
 		Messages: []chatMessage{
 			{Role: "system", Content: system},
 			{Role: "user", Content: user},
@@ -302,6 +453,9 @@ func (o *Ollama) ChatJSON(ctx context.Context, model, system, user string) (stri
 			o.MarkUnusable(model, err.Error())
 		}
 		return "", err
+	}
+	if out.DoneReason == "length" || (out.DoneReason == "" && out.EvalCount >= predictTokens) {
+		return out.Message.Content, fmt.Errorf("%w (generated tokens: %d)", errOutputTruncated, out.EvalCount)
 	}
 	return out.Message.Content, nil
 }
@@ -355,7 +509,7 @@ func (o *Ollama) ShareLoaded(ctx context.Context, model, digest string, load fun
 	v := o.verifiedStore()
 	v.canaryMu.Lock()
 	defer v.canaryMu.Unlock()
-	if digest != "" && o.AlreadyLoaded(digest) {
+	if digest != "" && o.AlreadyLoaded(digest) && !modelruntime.IsGGUF(model) {
 		o.VerifiedDigest = digest
 		return func() {}, nil
 	}
@@ -384,7 +538,7 @@ func (o *Ollama) canaryLocked(ctx context.Context, model, digest string) error {
 		o.VerifiedDigest = digest
 		return nil
 	}
-	// 27B CUDA load on a 24 GiB card is ~5 minutes; the canary must outlast that
+	// A cold CUDA load can take several minutes; the canary must outlast that
 	// or the first ShareLoaded caller times out and siblings retry for nothing.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -406,13 +560,72 @@ func (o *Ollama) canaryLocked(ctx context.Context, model, digest string) error {
 	return nil
 }
 
-// GenerateWindows chats once, and on invalid JSON retries repair exactly once.
+var errNoCueWindows = errors.New("model returned no valid cue windows")
+
+// GenerateChunkWindows keeps the original checkpoint atomic. If the model
+// loses the cue IDs or truncates, try two smaller prompts under the same
+// deadline. Map IDs within each part because models can use relative IDs.
+func (o *Ollama) GenerateChunkWindows(ctx context.Context, model string, ch Chunk, prompt func(Chunk) string) (windows []Window, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	defer cancel()
+	generate := func(ctx context.Context, part Chunk) ([]Window, error) {
+		models, err := o.GenerateWindows(ctx, model, prompt(part))
+		if err != nil {
+			return nil, err
+		}
+		result := WindowsFromModel(models, part.Cues)
+		if len(result) == 0 {
+			return nil, fmt.Errorf("%w for c%04d–c%04d", errNoCueWindows, part.StartID, part.EndID)
+		}
+		return result, nil
+	}
+	windows, err = generate(ctx, ch)
+	if len(ch.Cues) < 2 || !(errors.Is(err, errNoCueWindows) || errors.Is(err, errOutputTruncated) || incompleteWindowsJSON(err)) {
+		return windows, err
+	}
+	ctx, end := observability.Start(ctx, "context.chunk.split",
+		attribute.Int("cue.start", ch.StartID), attribute.Int("cue.end", ch.EndID))
+	defer func() { end(err) }()
+	for _, part := range splitEvidence(ch) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		piece, err := generate(ctx, part)
+		if err != nil {
+			return nil, fmt.Errorf("split context c%04d–c%04d: %w", part.StartID, part.EndID, err)
+		}
+		windows = append(windows, piece...)
+	}
+	return windows, nil
+}
+
+// GenerateWindows retries invalid JSON once. A truncated reply is regenerated
+// compactly from the original evidence instead of expanding its partial JSON.
 func (o *Ollama) GenerateWindows(ctx context.Context, model, user string) ([]ModelWindow, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	raw, err := o.ChatJSON(ctx, model, SystemPrompt(), user)
-	if err != nil {
+	compact := errors.Is(err, errOutputTruncated)
+	if err != nil && !compact {
 		return nil, err
+	}
+	if !compact {
+		windows, parseErr := ParseWindowsJSON(raw)
+		if parseErr == nil {
+			return windows, nil
+		}
+		compact = incompleteWindowsJSON(parseErr)
+	}
+	if compact {
+		fixed, retryErr := o.ChatJSON(ctx, model, compactWindowsSystemPrompt(), user)
+		if retryErr != nil {
+			return nil, fmt.Errorf("compact context retry: %w", retryErr)
+		}
+		windows, parseErr := ParseWindowsJSON(fixed)
+		if parseErr != nil {
+			return nil, fmt.Errorf("compact context retry: %w", parseErr)
+		}
+		return windows, nil
 	}
 	return DecodeWindows(raw, func(prev string) (string, error) {
 		return o.ChatJSON(ctx, model, RepairSystemPrompt(), "Previous reply:\n"+prev)

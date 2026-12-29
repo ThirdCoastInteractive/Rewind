@@ -23,7 +23,6 @@ const (
 	defaultOllamaVersion  = "0.33.2"
 	visionLockFile        = "/opt/vision/requirements.lock"
 	textclsLockFile       = "/opt/textcls/requirements.txt"
-	alignmentLockFile     = "/opt/alignment/requirements.lock"
 	diarizeLockFile       = "/opt/diarize/requirements.txt"
 	diarizeTransformers   = "https://github.com/huggingface/transformers/archive/8f080cb5aa480f794283c6e8618f917cc9a6506d.tar.gz"
 	diarizeInstallTimeout = 60 * time.Minute
@@ -48,6 +47,10 @@ func ensureRuntime(ctx context.Context) {
 	if err := ensureTextcls(ctx, dir); err != nil {
 		slog.Warn("textcls runtime", "error", err)
 	}
+	configureRuntimePaths(dir)
+}
+
+func configureRuntimePaths(dir string) {
 	bin := filepath.Join(dir, "bin")
 	venvBin := filepath.Join(dir, "vision", "bin")
 	textclsBin := filepath.Join(dir, "textcls", "bin")
@@ -55,32 +58,6 @@ func ensureRuntime(ctx context.Context) {
 	if lib := filepath.Join(dir, "lib", "ollama"); dirExists(lib) {
 		os.Setenv("LD_LIBRARY_PATH", lib+string(os.PathListSeparator)+os.Getenv("LD_LIBRARY_PATH"))
 	}
-}
-
-func ensureAlignment(ctx context.Context, dir string) error {
-	raw, e := os.ReadFile(envOr("ALIGNMENT_LOCK", alignmentLockFile))
-	if e != nil {
-		return e
-	}
-	stamp := "alignment=" + fmt.Sprintf("%x", sha256.Sum256(raw))
-	venv := filepath.Join(dir, "alignment")
-	py := filepath.Join(venv, "bin", "python")
-	if stampOK(dir, "alignment", stamp) {
-		if _, e = os.Stat(py); e == nil {
-			return nil
-		}
-	}
-	python, e := exec.LookPath("python3")
-	if e != nil {
-		return e
-	}
-	if e = runCmd(ctx, python, "-m", "venv", venv); e != nil {
-		return e
-	}
-	if e = runCmd(ctx, filepath.Join(venv, "bin", "pip"), "install", "--no-cache-dir", "-r", envOr("ALIGNMENT_LOCK", alignmentLockFile)); e != nil {
-		return e
-	}
-	return writeStamp(dir, "alignment", stamp)
 }
 
 func ollamaArchiveURL(version, goos, arch, extra string) string {
@@ -194,33 +171,44 @@ func ensureVision(ctx context.Context, dir string) error {
 		wheel = onnxruntimeGPU
 	}
 	stamp := "vision=" + sum + " " + wheel
+	basePython, _ := exec.LookPath("python3")
+	if basePython == "" {
+		basePython, _ = exec.LookPath("python")
+	}
+	return ensureVisionWith(ctx, dir, lock, stamp, wheel, basePython, runCmd)
+}
+
+func ensureVisionWith(ctx context.Context, dir, lock, stamp, wheel, basePython string, run func(context.Context, string, ...string) error) error {
 	venv := filepath.Join(dir, "vision")
 	venvPython := filepath.Join(venv, "bin", "python")
-	if stampOK(dir, "vision", stamp) {
-		if _, err := os.Stat(venvPython); err == nil {
+	if _, err := os.Stat(venvPython); err == nil {
+		if run(ctx, venvPython, "-c", visionImportCheck) == nil && stampOK(dir, "vision", stamp) {
 			return nil
 		}
 	}
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		py, err = exec.LookPath("python")
-	}
-	if err != nil {
+	if basePython == "" {
 		return fmt.Errorf("python3 not on PATH")
 	}
 	slog.Info("installing vision python runtime", "venv", venv, "wheel", wheel)
 	ctx, cancel := context.WithTimeout(ctx, visionDownloadTimeout)
 	defer cancel()
 	_ = os.RemoveAll(venv)
-	if err := runCmd(ctx, py, "-m", "venv", venv); err != nil {
+	if err := run(ctx, basePython, "-m", "venv", venv); err != nil {
 		return err
 	}
 	pip := filepath.Join(venv, "bin", "pip")
-	if err := runCmd(ctx, pip, "install", "--no-cache-dir", "-r", lock, wheel); err != nil {
+	if err := run(ctx, pip, "install", "--no-cache-dir", "-r", lock, wheel); err != nil {
 		return err
+	}
+	if err := run(ctx, venvPython, "-c", visionImportCheck); err != nil {
+		return fmt.Errorf("vision runtime import check: %w", err)
 	}
 	return writeStamp(dir, "vision", stamp)
 }
+
+const visionImportCheck = "import fastapi, uvicorn, numpy, onnx, onnxruntime, insightface; from insightface.model_zoo.scrfd import SCRFD; from insightface.model_zoo.arcface_onnx import ArcFaceONNX; from insightface.app.common import Face"
+
+const textclsImportCheck = "import fastapi, uvicorn, numpy, tokenizers, onnx, onnxruntime, httpx"
 
 func ensureTextcls(ctx context.Context, dir string) error {
 	lock := envOr("TEXTCLS_LOCK", textclsLockFile)
@@ -235,35 +223,64 @@ func ensureTextcls(ctx context.Context, dir string) error {
 		wheel = onnxruntimeGPU
 	}
 	stamp := "textcls=" + sum + " " + wheel
+	basePython, _ := exec.LookPath("python3")
+	if basePython == "" {
+		basePython, _ = exec.LookPath("python")
+	}
+	return ensureTextclsWith(ctx, dir, lock, stamp, wheel, basePython, runCmd)
+}
+
+func ensureTextclsWith(ctx context.Context, dir, lock, stamp, wheel, basePython string, run func(context.Context, string, ...string) error) error {
 	venv := filepath.Join(dir, "textcls")
 	venvPython := filepath.Join(venv, "bin", "python")
-	if stampOK(dir, "textcls", stamp) {
-		if _, err := os.Stat(venvPython); err == nil {
+	pythonExists := false
+	if _, err := os.Stat(venvPython); err == nil {
+		pythonExists = true
+		if run(ctx, venvPython, "-c", textclsImportCheck) == nil && stampOK(dir, "textcls", stamp) {
 			return nil
 		}
 	}
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		py, err = exec.LookPath("python")
-	}
-	if err != nil {
+	if basePython == "" && !pythonExists {
 		return fmt.Errorf("python3 not on PATH")
 	}
 	slog.Info("installing textcls python runtime", "venv", venv, "wheel", wheel)
 	ctx, cancel := context.WithTimeout(ctx, visionDownloadTimeout)
 	defer cancel()
-	_ = os.RemoveAll(venv)
-	if err := runCmd(ctx, py, "-m", "venv", venv); err != nil {
-		return err
+	if !pythonExists {
+		if err := run(ctx, basePython, "-m", "venv", venv); err != nil {
+			return fmt.Errorf("create textcls venv: %w", err)
+		}
 	}
 	pip := filepath.Join(venv, "bin", "pip")
-	if err := runCmd(ctx, pip, "install", "--no-cache-dir", "-r", lock, wheel); err != nil {
+	if err := installTextclsPackages(ctx, pip, lock, wheel, false, run); err != nil {
 		return err
+	}
+	if err := run(ctx, venvPython, "-c", textclsImportCheck); err != nil {
+		if repairErr := installTextclsPackages(ctx, pip, lock, wheel, true, run); repairErr != nil {
+			return fmt.Errorf("repair textcls runtime: %w", repairErr)
+		}
+		if err := run(ctx, venvPython, "-c", textclsImportCheck); err != nil {
+			return fmt.Errorf("validate textcls imports after repair: %w", err)
+		}
 	}
 	return writeStamp(dir, "textcls", stamp)
 }
 
+func installTextclsPackages(ctx context.Context, pip, lock, wheel string, force bool, run func(context.Context, string, ...string) error) error {
+	args := []string{"install", "--no-cache-dir"}
+	if force {
+		args = append(args, "--force-reinstall")
+	}
+	args = append(args, "-r", lock, wheel)
+	if err := run(ctx, pip, args...); err != nil {
+		return fmt.Errorf("install textcls requirements: %w", err)
+	}
+	return nil
+}
+
 func ensureDiarize(ctx context.Context, dir, device string) error {
+	diarizeInstallMu.Lock()
+	defer diarizeInstallMu.Unlock()
 	lock := envOr("DIARIZE_LOCK", diarizeLockFile)
 	raw, err := os.ReadFile(lock)
 	if err != nil {
@@ -274,42 +291,96 @@ func ensureDiarize(ctx context.Context, dir, device string) error {
 		device = "cpu"
 	}
 	stamp := fmt.Sprintf("diarize=%x device=%s transformers=%s", sha256.Sum256(raw), device, diarizeTransformers)
+	basePython, _ := exec.LookPath("python3")
+	if basePython == "" {
+		basePython, _ = exec.LookPath("python")
+	}
+	return ensureDiarizeWith(ctx, dir, lock, stamp, device, basePython, runCmd)
+}
+
+const diarizeImportCheck = "import torch, fastapi, uvicorn, transformers, librosa, resemblyzer, soundfile"
+
+func ensureDiarizeWith(ctx context.Context, dir, lock, stamp, device, basePython string, run func(context.Context, string, ...string) error) error {
 	venv := filepath.Join(dir, "diarize")
 	venvPython := filepath.Join(venv, "bin", "python")
-	if stampOK(dir, "diarize", stamp) {
-		if _, err := os.Stat(venvPython); err == nil {
+	pythonExists := false
+	importsValid := false
+	if _, err := os.Stat(venvPython); err == nil {
+		pythonExists = true
+		importsValid = run(ctx, venvPython, "-c", diarizeImportCheck) == nil
+		if importsValid && stampOK(dir, "diarize", stamp) {
 			return nil
 		}
 	}
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		py, err = exec.LookPath("python")
-	}
-	if err != nil {
+	if basePython == "" && !pythonExists {
 		return fmt.Errorf("python3 not on PATH")
 	}
 	slog.Info("installing diarize python runtime", "venv", venv, "device", device)
 	ctx, cancel := context.WithTimeout(ctx, diarizeInstallTimeout)
 	defer cancel()
-	_ = os.RemoveAll(venv)
-	if err := runCmd(ctx, py, "-m", "venv", venv); err != nil {
-		return err
+	if !pythonExists {
+		if err := run(ctx, basePython, "-m", "venv", venv); err != nil {
+			return fmt.Errorf("create diarize venv: %w", err)
+		}
 	}
 	pip := filepath.Join(venv, "bin", "pip")
-	if err := runCmd(ctx, pip, "install", "--no-cache-dir", "-r", lock); err != nil {
+	if err := installDiarizePackages(ctx, pip, lock, device, false, run); err != nil {
 		return err
 	}
-	torchArgs := []string{"install", "--no-cache-dir", "torch"}
+	if err := run(ctx, venvPython, "-c", diarizeImportCheck); err != nil {
+		// Recover once from interrupted installs that left stale package metadata.
+		if repairErr := installDiarizePackages(ctx, pip, lock, device, true, run); repairErr != nil {
+			return fmt.Errorf("repair diarize runtime: %w", repairErr)
+		}
+		if err := run(ctx, venvPython, "-c", diarizeImportCheck); err != nil {
+			return fmt.Errorf("validate diarize imports after repair: %w", err)
+		}
+	}
+	return writeStamp(dir, "diarize", stamp)
+}
+
+func installDiarizePackages(ctx context.Context, pip, lock, device string, force bool, run func(context.Context, string, ...string) error) error {
+	args := []string{"install", "--no-cache-dir"}
+	if force {
+		args = append(args, "--force-reinstall")
+	}
+	if err := run(ctx, pip, append(append([]string(nil), args...), "-r", lock)...); err != nil {
+		return fmt.Errorf("install diarize requirements: %w", err)
+	}
+	torchArgs := append(append([]string(nil), args...), "torch")
 	if device == "cpu" {
 		torchArgs = append(torchArgs, "--index-url", "https://download.pytorch.org/whl/cpu")
 	}
-	if err := runCmd(ctx, pip, torchArgs...); err != nil {
-		return err
+	if err := run(ctx, pip, torchArgs...); err != nil {
+		return fmt.Errorf("install diarize torch: %w", err)
 	}
-	if err := runCmd(ctx, pip, "install", "--no-cache-dir", diarizeTransformers); err != nil {
-		return err
+	transformersArgs := append(append([]string(nil), args...), diarizeTransformers)
+	if err := run(ctx, pip, transformersArgs...); err != nil {
+		return fmt.Errorf("install diarize transformers: %w", err)
 	}
-	return writeStamp(dir, "diarize", stamp)
+	return nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func nextRestartDelay(current time.Duration) time.Duration {
+	if current < 5*time.Second {
+		return 5 * time.Second
+	}
+	next := current * 2
+	if next > time.Minute {
+		return time.Minute
+	}
+	return next
 }
 
 func stampOK(dir, name, want string) bool {

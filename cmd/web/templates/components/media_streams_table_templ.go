@@ -40,7 +40,7 @@ func VideoStreamSummary(rows []videoinfo.InfoPair, hdrRows []videoinfo.InfoPair)
 			templ_7745c5c3_Var1 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"border-2 border-white/10 mb-4\"><div class=\"flex items-center gap-3 px-3 py-2 border-b border-white/10 bg-white/5\"><span class=\"px-1.5 py-0.5 text-xs font-bold uppercase font-mono bg-blue-500/20 text-blue-400\">VIDEO</span> <span class=\"text-white/40 text-xs font-mono uppercase tracking-wider\">Primary Video Track</span></div><div class=\"grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-6 gap-y-1 px-3 py-3 text-xs font-mono\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"border-2 border-white/10 mb-4\"><div class=\"flex items-center gap-3 px-3 py-2 border-b border-white/10 bg-white/5\"><span class=\"px-1.5 py-0.5 text-xs font-bold uppercase font-mono bg-blue-500/20 text-blue-400\">VIDEO</span> <span class=\"text-white/40 text-xs font-mono uppercase tracking-wider\">Primary Video Track</span></div><div class=\"stream-summary-grid gap-x-6 gap-y-1 px-3 py-3 text-xs font-mono\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

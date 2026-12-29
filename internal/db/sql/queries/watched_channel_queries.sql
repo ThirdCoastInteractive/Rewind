@@ -6,8 +6,12 @@ INSERT INTO watched_channels (
     label,
     cron_schedule,
     backfill,
+    backfill_max_videos,
+    backfill_max_bytes,
+    backfill_since,
     next_scan_at,
-    channel_id
+    channel_id,
+    capture
 )
 VALUES (
     sqlc.arg(created_by),
@@ -15,8 +19,12 @@ VALUES (
     sqlc.arg(label),
     sqlc.arg(cron_schedule),
     sqlc.arg(backfill),
+    sqlc.narg(backfill_max_videos),
+    sqlc.narg(backfill_max_bytes),
+    sqlc.narg(backfill_since),
     sqlc.arg(next_scan_at),
-    sqlc.narg(channel_id)
+    sqlc.narg(channel_id),
+    COALESCE(NULLIF(sqlc.arg(capture)::text, ''), 'media')
 )
 RETURNING *;
 

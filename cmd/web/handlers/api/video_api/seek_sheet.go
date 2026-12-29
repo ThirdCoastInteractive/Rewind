@@ -11,6 +11,7 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
+
 // HandleSeekSheet serves GET /videos/:id/seek/levels/:level/:sheet, returning a seek sprite sheet image.
 func HandleSeekSheet(sm *auth.SessionManager, dbc *db.DatabaseConnection, fs *fileserver.FileServer) echo.HandlerFunc {
 	return func(c echo.Context) error {

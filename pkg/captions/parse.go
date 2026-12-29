@@ -8,6 +8,7 @@ package captions
 
 import (
 	"bufio"
+	"encoding/json"
 	"html"
 	"io"
 	"regexp"
@@ -20,12 +21,72 @@ type Cue struct {
 	Start float64 `json:"start"`
 	End   float64 `json:"end"`
 	Text  string  `json:"text"`
+	Words []Word  `json:"words,omitempty"`
+}
+
+// Word is a timed Whisper token or word. Probability is omitted when the
+// source format does not provide one.
+// Text is stored as both "text" and "w" so readers of either key keep the
+// token. A blank token is not a stored word.
+type Word struct {
+	Text           string  `json:"w"`
+	Start          float64 `json:"start"`
+	End            float64 `json:"end"`
+	Probability    float64 `json:"p,omitempty"`
+	SourceMeasured bool    `json:"source_measured,omitempty"`
+	// DTWCorrected keeps slice publication from moving a repaired boundary
+	// onto the preceding word. Only the final source times need to be stored.
+	DTWCorrected bool `json:"-"`
+}
+
+func (w Word) MarshalJSON() ([]byte, error) {
+	text := strings.TrimSpace(w.Text)
+	wire := struct {
+		Text           string  `json:"text,omitempty"`
+		W              string  `json:"w,omitempty"`
+		Start          float64 `json:"start"`
+		End            float64 `json:"end"`
+		Probability    float64 `json:"p,omitempty"`
+		SourceMeasured bool    `json:"source_measured,omitempty"`
+	}{Text: text, W: text, Start: w.Start, End: w.End, Probability: w.Probability, SourceMeasured: w.SourceMeasured}
+	return json.Marshal(wire)
+}
+
+// UnmarshalJSON reads a token stored as text, w, or word.
+func (w *Word) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		Text           string  `json:"text"`
+		W              string  `json:"w"`
+		Word           string  `json:"word"`
+		Start          float64 `json:"start"`
+		End            float64 `json:"end"`
+		Probability    float64 `json:"p"`
+		Confidence     float64 `json:"probability"`
+		SourceMeasured bool    `json:"source_measured"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	text := strings.TrimSpace(wire.Text)
+	if text == "" {
+		text = strings.TrimSpace(wire.W)
+	}
+	if text == "" {
+		text = strings.TrimSpace(wire.Word)
+	}
+	prob := wire.Probability
+	if prob == 0 {
+		prob = wire.Confidence
+	}
+	*w = Word{Text: text, Start: wire.Start, End: wire.End, Probability: prob, SourceMeasured: wire.SourceMeasured}
+	return nil
 }
 
 // Document is a parsed, cleaned WebVTT.
 type Document struct {
-	Cues  []Cue
-	Dirty bool // original had karaoke tags, cue settings, or entities worth rewriting
+	Cues    []Cue
+	Rolling bool // a timed line followed by a short YouTube display echo
+	Dirty   bool // original had karaoke tags, cue settings, or entities worth rewriting
 }
 
 type rawCue struct {
@@ -44,16 +105,25 @@ var (
 
 // Parse reads a WebVTT (or VTT-like) stream and returns cleaned cues.
 func Parse(r io.Reader) (*Document, error) {
+	cues, dirty, err := scanRaw(r)
+	if err != nil {
+		return nil, err
+	}
+	cleaned, rolling := collapse(cues, &dirty)
+	return &Document{Cues: cleaned, Dirty: dirty, Rolling: rolling}, nil
+}
+
+func scanRaw(r io.Reader) ([]rawCue, bool, error) {
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 16*1024*1024)
 
 	var (
-		cues       []rawCue
-		inHeader   = true
-		sawWEBVTT  bool
-		dirty      bool
-		pendingID  string
+		cues      []rawCue
+		inHeader  = true
+		sawWEBVTT bool
+		dirty     bool
+		pendingID string
 	)
 
 	flushCue := func(start, end float64, settings bool, textLines []string) {
@@ -132,7 +202,9 @@ func Parse(r io.Reader) (*Document, error) {
 		var textLines []string
 		for scanner.Scan() {
 			t := strings.TrimRight(scanner.Text(), "\r")
-			if strings.TrimSpace(t) == "" {
+			// YouTube uses a single space for the empty upper line of
+			// a rolling cue. A truly empty line terminates the cue.
+			if t == "" || (len(textLines) > 0 && strings.TrimSpace(t) == "") {
 				break
 			}
 			textLines = append(textLines, t)
@@ -140,12 +212,7 @@ func Parse(r io.Reader) (*Document, error) {
 		flushCue(start, end, settings, textLines)
 		pendingID = ""
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
-	cleaned := collapse(cues, &dirty)
-	return &Document{Cues: cleaned, Dirty: dirty}, nil
+	return cues, dirty, scanner.Err()
 }
 
 // ParseString is Parse over a string.
@@ -224,9 +291,6 @@ func parseVTTTime(t string) float64 {
 }
 
 func stripCueText(s string) string {
-	if karaokeRe.MatchString(s) {
-		s = karaokeRe.ReplaceAllString(s, "")
-	}
 	s = tagRe.ReplaceAllString(s, "")
 	s = html.UnescapeString(s)
 	// Collapse internal whitespace but keep it one line for index/display.
@@ -234,40 +298,82 @@ func stripCueText(s string) string {
 	return strings.TrimSpace(strings.Join(fields, " "))
 }
 
-func collapse(raw []rawCue, dirty *bool) []Cue {
-	hadKaraoke := false
-	for _, r := range raw {
-		if r.karaoke {
-			hadKaraoke = true
-			break
-		}
-	}
+var inlineTime = regexp.MustCompile(`<(\d{1,2}:\d{2}(?::\d{2})?\.\d{3})>`)
 
-	out := make([]Cue, 0, len(raw))
-	for _, r := range raw {
-		if hadKaraoke && r.karaoke {
-			continue
+// Inline timestamps delimit displayed fragments. Keep single words only.
+// A multi-word fragment has no evidence for its internal boundaries.
+func inlineWords(line string, start, end float64) []Word {
+	matches := inlineTime.FindAllStringSubmatchIndex(line, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var words []Word
+	at, pos := start, 0
+	for i := 0; i <= len(matches); i++ {
+		until, stop, next := end, len(line), len(line)
+		if i < len(matches) {
+			m := matches[i]
+			until, stop, next = parseVTTTime(line[m[2]:m[3]]), m[0], m[1]
 		}
-		text := stripCueText(strings.Join(r.lines, " "))
+		if until < at || until > end {
+			return nil
+		}
+		word := strings.TrimSpace(strings.TrimPrefix(stripCueText(line[pos:stop]), ">>"))
+		if word != "" {
+			if until <= at {
+				return nil
+			}
+			if len(strings.Fields(word)) == 1 {
+				words = append(words, Word{Text: word, Start: at, End: until})
+			}
+		}
+		at, pos = until, next
+	}
+	return words
+}
+
+func rollingEcho(r, echo rawCue) (string, bool) {
+	if !r.karaoke || echo.karaoke || echo.start != r.end || echo.end <= echo.start || echo.end-echo.start >= 0.05 {
+		return "", false
+	}
+	last := r.lines[len(r.lines)-1]
+	text := stripCueText(last)
+	return last, text != "" && text == stripCueText(strings.Join(echo.lines, " "))
+}
+
+func collapse(raw []rawCue, dirty *bool) ([]Cue, bool) {
+	out := make([]Cue, 0, len(raw))
+	rolling := false
+	for i := 0; i < len(raw); i++ {
+		r := raw[i]
+		line := strings.Join(r.lines, " ")
+		// YouTube repeats the previous subtitle above the new line, then
+		// commits the new line in a tiny plain cue. Use the spoken interval,
+		// not the commit time. Require the text and boundary to agree.
+		if i+1 < len(raw) {
+			if last, ok := rollingEcho(r, raw[i+1]); ok {
+				upper := stripCueText(strings.Join(r.lines[:len(r.lines)-1], " "))
+				if upper == "" || (len(out) > 0 && upper == out[len(out)-1].Text) {
+					line = last
+				}
+				rolling = true
+				i++
+			}
+		}
+		text := stripCueText(line)
 		if text == "" {
 			continue
 		}
-		if strings.Contains(strings.Join(r.lines, " "), "&") && text != strings.Join(r.lines, " ") {
+		if strings.Contains(line, "&") && text != line {
 			*dirty = true
 		}
-		out = append(out, Cue{Start: r.start, End: r.end, Text: text})
-	}
-	if len(out) == 0 && hadKaraoke {
-		// Nothing classified as committed; strip everything.
-		for _, r := range raw {
-			text := stripCueText(strings.Join(r.lines, " "))
-			if text == "" {
-				continue
-			}
-			out = append(out, Cue{Start: r.start, End: r.end, Text: text})
+		c := Cue{Start: r.start, End: r.end, Text: text}
+		if r.karaoke {
+			c.Words = inlineWords(line, r.start, r.end)
 		}
+		out = append(out, c)
 	}
-	return dedupConsecutive(out)
+	return dedupConsecutive(out), rolling
 }
 
 func dedupConsecutive(cues []Cue) []Cue {
@@ -277,7 +383,7 @@ func dedupConsecutive(cues []Cue) []Cue {
 	out := make([]Cue, 0, len(cues))
 	var last string
 	for _, c := range cues {
-		if c.Text == last {
+		if len(out) > 0 && c.Text == last && len(c.Words) == 0 && len(out[len(out)-1].Words) == 0 {
 			if n := len(out); n > 0 && c.End > out[n-1].End {
 				out[n-1].End = c.End
 			}

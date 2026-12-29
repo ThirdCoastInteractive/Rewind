@@ -72,9 +72,22 @@ func FilterStack(cfg filters.FilterConfig) templ.Component {
 			{Type: "lut", Label: "LUT Preset", Icon: "film"},
 			{Type: "grayscale", Label: "Grayscale", Icon: "droplet-slash"},
 			{Type: "sepia", Label: "Sepia", Icon: "image"},
+			{Type: "negative", Label: "Negative", Icon: "circle-half-stroke"},
+			{Type: "hue", Label: "Hue", Icon: "droplet"},
+			{Type: "vibrance", Label: "Vibrance", Icon: "wand-magic"},
 			{Type: "sharpen", Label: "Sharpen", Icon: "diamond"},
-			{Type: "denoise", Label: "Denoise", Icon: "wand-magic-sparkles"},
+			{Type: "blur", Label: "Blur", Icon: "circle"},
+			{Type: "deband", Label: "Deband", Icon: "bars"},
 			{Type: "vignette", Label: "Vignette", Icon: "bullseye"},
+			{Type: "pixelate", Label: "Pixelate", Icon: "border-all"},
+			{Type: "mosaic", Label: "Mosaic", Icon: "border-all"},
+			{Type: "noise", Label: "Film noise", Icon: "braille"},
+		}).Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = FilterCategoryMenu(cfg, "Custom", []FilterMenuItem{
+			{Type: "ffmpeg", Label: "FFmpeg chain", Icon: "code"},
 		}).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
@@ -96,6 +109,9 @@ func FilterStack(cfg filters.FilterConfig) templ.Component {
 			{Type: "treble", Label: "Treble", Icon: "music"},
 			{Type: "compressor", Label: "Compressor", Icon: "compress"},
 			{Type: "noise_gate", Label: "Noise Gate", Icon: "volume-off"},
+			{Type: "denoise", Label: "Denoise", Icon: "wand-magic-sparkles"},
+			{Type: "phone", Label: "Phone", Icon: "phone"},
+			{Type: "deesser", Label: "De-esser", Icon: "microphone"},
 			{Type: "highpass", Label: "High Pass", Icon: "filter"},
 			{Type: "lowpass", Label: "Low Pass", Icon: "filter"},
 			{Type: "audio_fade_in", Label: "Audio Fade In", Icon: "volume-low"},
@@ -148,7 +164,7 @@ func FilterCategoryMenu(cfg filters.FilterConfig, category string, items []Filte
 		var templ_7745c5c3_Var3 string
 		templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinStringErrs(category)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 86, Col: 13}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 99, Col: 13}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
 		if templ_7745c5c3_Err != nil {
@@ -166,7 +182,7 @@ func FilterCategoryMenu(cfg filters.FilterConfig, category string, items []Filte
 			var templ_7745c5c3_Var4 string
 			templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.ResolveAttributeValue(filters.FilterAddExpr(item.Type, cfg))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 92, Col: 57}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 105, Col: 57}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var4)
 			if templ_7745c5c3_Err != nil {
@@ -201,7 +217,7 @@ func FilterCategoryMenu(cfg filters.FilterConfig, category string, items []Filte
 			var templ_7745c5c3_Var7 string
 			templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.JoinStringErrs(item.Label)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 95, Col: 16}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 108, Col: 16}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var7))
 			if templ_7745c5c3_Err != nil {
@@ -308,7 +324,7 @@ func FilterCard(filter filters.FilterStackEntry, index int, total int, cfg filte
 		var templ_7745c5c3_Var12 string
 		templ_7745c5c3_Var12, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("filter-card-%d", index))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 113, Col: 143}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 126, Col: 143}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var12)
 		if templ_7745c5c3_Err != nil {
@@ -343,7 +359,7 @@ func FilterCard(filter filters.FilterStackEntry, index int, total int, cfg filte
 		var templ_7745c5c3_Var15 string
 		templ_7745c5c3_Var15, templ_7745c5c3_Err = templ.JoinStringErrs(filters.LabelForFilterType(filter.Type))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 116, Col: 120}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 129, Col: 120}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var15))
 		if templ_7745c5c3_Err != nil {
@@ -361,7 +377,7 @@ func FilterCard(filter filters.FilterStackEntry, index int, total int, cfg filte
 			var templ_7745c5c3_Var16 string
 			templ_7745c5c3_Var16, templ_7745c5c3_Err = templ.ResolveAttributeValue(filters.FilterMoveExpr(index, -1, cfg))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 121, Col: 59}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 134, Col: 59}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var16)
 			if templ_7745c5c3_Err != nil {
@@ -380,7 +396,7 @@ func FilterCard(filter filters.FilterStackEntry, index int, total int, cfg filte
 			var templ_7745c5c3_Var17 string
 			templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.ResolveAttributeValue(filters.FilterMoveExpr(index, 1, cfg))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 131, Col: 58}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 144, Col: 58}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var17)
 			if templ_7745c5c3_Err != nil {
@@ -398,7 +414,7 @@ func FilterCard(filter filters.FilterStackEntry, index int, total int, cfg filte
 		var templ_7745c5c3_Var18 string
 		templ_7745c5c3_Var18, templ_7745c5c3_Err = templ.ResolveAttributeValue(filters.FilterRemoveExpr(index, cfg))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 140, Col: 56}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 153, Col: 56}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var18)
 		if templ_7745c5c3_Err != nil {
@@ -486,7 +502,7 @@ func FilterCardParams(filter filters.FilterStackEntry, index int, cfg filters.Fi
 				var templ_7745c5c3_Var20 string
 				templ_7745c5c3_Var20, templ_7745c5c3_Err = templ.JoinStringErrs(p.Label)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 171, Col: 86}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/filter_stack.templ`, Line: 184, Col: 86}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var20))
 				if templ_7745c5c3_Err != nil {
@@ -562,7 +578,7 @@ func FilterCardParams(filter filters.FilterStackEntry, index int, cfg filters.Fi
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			if filter.Type == "grayscale" || filter.Type == "sepia" {
+			if filter.Type == "grayscale" || filter.Type == "sepia" || filter.Type == "negative" {
 				templ_7745c5c3_Err = filterEffectSwatch(filter.Type).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err

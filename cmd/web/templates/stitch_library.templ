@@ -1,29 +1,151 @@
 package templates
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/pkg/plugin/builtin"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type StitchLibraryView struct {
-	ViewerID       pgtype.UUID
-	ViewerName     string
-	FilterUser     pgtype.UUID
-	FilterUserName string
-	AllUsers       bool
-	FolderMode     string
-	Folder         *db.StitchFolder
-	Folders        []*db.ListStitchFoldersForUserRow
-	Owners         []*db.ListStitchProjectOwnersRow
-	Projects       []*db.ListStitchProjectsRow
-	Exports        map[string]*db.LatestStitchJobPerProjectRow
-	Query          string
-	CanManage      bool
+	ViewerID        pgtype.UUID
+	ViewerName      string
+	FilterUser      pgtype.UUID
+	FilterUserName  string
+	AllUsers        bool
+	FolderMode      string
+	Folder          *db.StitchFolder
+	Folders         []*db.ListStitchFoldersForUserRow
+	Owners          []*db.ListStitchProjectOwnersRow
+	Projects        []*db.ListStitchProjectsRow
+	Exports         map[string]*db.LatestStitchJobPerProjectRow
+	Query           string
+	CanManage       bool
+	Page            int
+	HasNext         bool
+	PageQuery       string
+	IncludeArchived bool
+	Archived        map[string]bool
+	Limit           int
+	Cursor          string
+	NextCursor      string
+	Total           int
+	folderTree      []stitchFolderNode
+	folderOptions   []stitchFolderNode
+}
+
+func stitchLibraryLoadSignals(href string) string {
+	b, _ := json.Marshal(map[string]any{"stitchLibraryURL": href, "stitchLibraryLoading": true, "stitchLibraryFailed": false, "stitchLibraryPage": 1, "stitchBatchSelecting": false, "stitchSelected": []string{}})
+	return string(b)
+}
+
+func (v StitchLibraryView) pageHref(page int) string {
+	q, _ := url.ParseQuery(v.PageQuery)
+	q.Set("page", strconv.Itoa(page))
+	return "/stitch?" + q.Encode()
+}
+
+func (v StitchLibraryView) listHref(cursor string) string {
+	q, _ := url.ParseQuery(v.PageQuery)
+	q.Del("page")
+	limit := v.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	q.Set("limit", strconv.Itoa(limit))
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	} else {
+		q.Del("cursor")
+	}
+	if enc := q.Encode(); enc != "" {
+		return "/stitch?" + enc
+	}
+	return "/stitch"
+}
+
+templ StitchLibraryShell(href string, username string, view StitchLibraryView) {
+	@LayoutFullscreen(projectsLabel, username) {
+		<div id="stitch-library-load" class="flex-1 min-h-0 flex flex-col" data-signals={ stitchLibraryLoadSignals(href) } data-init="requestAnimationFrame(() => { if (el.isConnected) window.RewindStitchLibrary.load($stitchLibraryURL, 'replace'); });" data-on:stitch-library-refresh="@get($stitchLibraryURL, {retry:'never',filterSignals:{include:/^$/}})">
+			<div role="status" class="px-4 py-2 text-sm" data-show="$stitchLibraryLoading">Loading projects…</div>
+			<div role="status" class="px-4 py-2 text-sm" style="display:none" data-show="$stitchLibraryFailed">Could not load projects. <button type="button" class="ghost-btn-sm" data-on:click="window.RewindStitchLibrary.retry()">Retry</button></div>
+			<div role="alert" class="px-4 py-2 text-sm text-red-300" data-stitch-library-feedback hidden></div>
+			<div id="stitch-library-results" class="flex-1 min-h-0 flex flex-col">
+				@StitchLibraryToolbar(view)
+			</div>
+		</div>
+	}
+}
+
+templ StitchLibraryToolbar(view StitchLibraryView) {
+	<header id="stitch-library-toolbar" class="stitch-library-header flex flex-wrap items-start justify-between gap-4 px-4 py-4 border-b border-white/10">
+		<div class="stitch-library-title">
+			<h1 class="page-heading text-xl">{ projectsLabel }</h1>
+			if view.Total > 0 {
+				<span class="text-muted text-sm" aria-label="Total projects">{ fmt.Sprint(view.Total) }</span>
+			}
+		</div>
+		if view.CanManage {
+			<form id="stitch-new-project" class="stitch-new-project" data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Studio-Action':'true'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action="/api/stitch/projects">
+				<button type="submit" class="btn-primary btn-md">New project</button>@components.ActionError()
+			</form>
+		}
+		<div class="stitch-library-toolbar">
+			<div data-stitch-library-search class="stitch-library-search">
+				@components.SearchField("stitch-library-search", "Search projects", "Search projects", view.Query, templ.Attributes{
+					"data-on:input__debounce.300ms": "window.RewindStitchLibrary.search(el.value)",
+					"data-on:keydown":               "if (evt.key === 'Enter') { evt.preventDefault(); window.RewindStitchLibrary.search(el.value) }",
+				})
+			</div>
+			<details id="stitch-library-filters" class="stitch-library-filter">
+				<summary class="ghost-btn-sm">
+					Filters
+					if view.IncludeArchived || view.userParam() != "" {
+						<span class="ml-1 text-xs">(active)</span>
+					}
+				</summary>
+				<div class="stitch-library-filter-panel">
+					<label class="stitch-owner-field">
+						Project owner
+						<select aria-label="Project owner" class="stitch-owner-select bg-black border border-white/20 px-2 py-1 text-sm" data-on:change="window.RewindStitchLibrary.load(el.value)">
+							<option value={ view.ownerHref("me") } selected?={ !view.AllUsers && view.FilterUser == view.ViewerID }>Me</option>
+							if builtin.OSSGuards() {
+								<option value={ view.ownerHref("all") } selected?={ view.AllUsers }>Everyone</option>
+							}
+							for _, owner := range view.Owners {
+								if owner.ID != view.ViewerID {
+									<option value={ view.ownerHref(owner.ID.String()) } selected?={ !view.AllUsers && view.FilterUser == owner.ID }>{ owner.UserName } ({ fmt.Sprintf("%d", owner.ProjectCount) })</option>
+								}
+							}
+						</select>
+					</label>
+					<a data-stitch-library-link data-stitch-archive-toggle href={ templ.SafeURL(view.archivedToggleHref()) } class="ghost-btn-sm">
+						if view.IncludeArchived {
+							Hide archived
+						} else {
+							Show archived
+						}
+					</a>
+				</div>
+			</details>
+			if view.CanManage && len(view.Projects) > 0 {
+				<button type="button" id="stitch-select-mode" aria-label="Select projects" class="ghost-btn-sm" data-show="!$stitchBatchSelecting" data-on:click="$stitchBatchSelecting = !$stitchBatchSelecting; $stitchSelected = []; if ($stitchBatchSelecting) requestAnimationFrame(() => document.getElementById('stitch-export-selected')?.focus())">Select</button>
+			}
+		</div>
+	</header>
+}
+
+templ StitchLibraryResults(view StitchLibraryView) {
+	<div id="stitch-library-results" class="flex-1 min-h-0 flex flex-col">
+		@StitchLibrary(view)
+	</div>
 }
 
 func (v StitchLibraryView) userParam() string {
@@ -47,6 +169,9 @@ func (v StitchLibraryView) href(folder string) string {
 	if v.Query != "" && folder == "" {
 		q.Set("q", v.Query)
 	}
+	if v.IncludeArchived {
+		q.Set("archived", "1")
+	}
 	enc := q.Encode()
 	if enc == "" {
 		return "/stitch"
@@ -55,10 +180,39 @@ func (v StitchLibraryView) href(folder string) string {
 }
 
 func (v StitchLibraryView) ownerHref(id string) string {
-	if id == "" || id == "me" {
-		return "/stitch"
+	q := url.Values{}
+	// Me is user=me so the choice is explicit. A blank id stays on the current URL.
+	if id != "" {
+		q.Set("user", id)
 	}
-	return "/stitch?user=" + id
+	if v.IncludeArchived {
+		q.Set("archived", "1")
+	}
+	if v.Query != "" {
+		q.Set("q", v.Query)
+	}
+	if enc := q.Encode(); enc != "" {
+		return "/stitch?" + enc
+	}
+	return "/stitch"
+}
+
+func (v StitchLibraryView) archivedToggleHref() string {
+	next := v
+	next.IncludeArchived = !v.IncludeArchived
+	return next.currentHref()
+}
+
+func (v StitchLibraryView) projectArchived(p *db.ListStitchProjectsRow) bool {
+	return p != nil && p.ID.Valid && v.Archived[p.ID.String()]
+}
+
+func (v StitchLibraryView) archiveAction(p *db.ListStitchProjectsRow) string {
+	action := "archive"
+	if v.projectArchived(p) {
+		action = "unarchive"
+	}
+	return "/api/stitch/projects/" + p.ID.String() + "/" + action
 }
 
 func (v StitchLibraryView) currentHref() string {
@@ -71,111 +225,330 @@ func (v StitchLibraryView) currentHref() string {
 	return v.href("")
 }
 
+type stitchFolderNode struct {
+	ID       pgtype.UUID
+	ParentID pgtype.UUID
+	Name     string
+	Count    int64
+	Path     string
+	Open     bool
+	Children []stitchFolderNode
+}
+
+func (v StitchLibraryView) stitchFolderTree() []stitchFolderNode {
+	if v.folderTree != nil {
+		return v.folderTree
+	}
+	index := make(map[[16]byte]*db.ListStitchFoldersForUserRow, len(v.Folders))
+	rows := make([]*db.ListStitchFoldersForUserRow, 0, len(v.Folders))
+	for _, row := range v.Folders {
+		if row == nil || !row.ID.Valid {
+			continue
+		}
+		if _, ok := index[row.ID.Bytes]; ok {
+			continue
+		}
+		index[row.ID.Bytes] = row
+		rows = append(rows, row)
+	}
+	children := make(map[[16]byte][]*db.ListStitchFoldersForUserRow)
+	roots := make([]*db.ListStitchFoldersForUserRow, 0)
+	for _, row := range rows {
+		if row.ParentID.Valid && row.ParentID.Bytes != row.ID.Bytes {
+			if _, ok := index[row.ParentID.Bytes]; ok {
+				children[row.ParentID.Bytes] = append(children[row.ParentID.Bytes], row)
+				continue
+			}
+		}
+		roots = append(roots, row)
+	}
+	reachable := map[[16]byte]struct{}{}
+	var mark func(id [16]byte, seen map[[16]byte]struct{})
+	mark = func(id [16]byte, seen map[[16]byte]struct{}) {
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		reachable[id] = struct{}{}
+		for _, child := range children[id] {
+			mark(child.ID.Bytes, seen)
+		}
+	}
+	for _, row := range roots {
+		mark(row.ID.Bytes, map[[16]byte]struct{}{})
+	}
+	for _, row := range rows {
+		if _, ok := reachable[row.ID.Bytes]; ok {
+			continue
+		}
+		roots = append(roots, row)
+		mark(row.ID.Bytes, map[[16]byte]struct{}{})
+	}
+	open := map[[16]byte]struct{}{}
+	if v.FolderMode != "unfiled" && v.Folder != nil && v.Folder.ID.Valid {
+		seen := map[[16]byte]struct{}{}
+		cur := v.Folder.ID
+		for cur.Valid {
+			if _, ok := seen[cur.Bytes]; ok {
+				break
+			}
+			seen[cur.Bytes] = struct{}{}
+			open[cur.Bytes] = struct{}{}
+			row, ok := index[cur.Bytes]
+			if !ok || !row.ParentID.Valid {
+				break
+			}
+			cur = row.ParentID
+		}
+	}
+	var build func(row *db.ListStitchFoldersForUserRow, prefix []string, seen map[[16]byte]struct{}) stitchFolderNode
+	build = func(row *db.ListStitchFoldersForUserRow, prefix []string, seen map[[16]byte]struct{}) stitchFolderNode {
+		names := append(append([]string{}, prefix...), row.Name)
+		node := stitchFolderNode{ID: row.ID, ParentID: row.ParentID, Name: row.Name, Count: row.ProjectCount, Path: strings.Join(names, " / ")}
+		if _, ok := open[row.ID.Bytes]; ok {
+			node.Open = true
+		}
+		if _, loop := seen[row.ID.Bytes]; loop {
+			return node
+		}
+		nextSeen := make(map[[16]byte]struct{}, len(seen)+1)
+		for id := range seen {
+			nextSeen[id] = struct{}{}
+		}
+		nextSeen[row.ID.Bytes] = struct{}{}
+		for _, child := range children[row.ID.Bytes] {
+			if _, loop := nextSeen[child.ID.Bytes]; loop {
+				continue
+			}
+			branch := build(child, names, nextSeen)
+			node.Count += branch.Count
+			node.Children = append(node.Children, branch)
+		}
+		return node
+	}
+	out := make([]stitchFolderNode, 0, len(roots))
+	for _, row := range roots {
+		out = append(out, build(row, nil, map[[16]byte]struct{}{}))
+	}
+	return out
+}
+
+func (v StitchLibraryView) stitchFolderOptions() []stitchFolderNode {
+	if v.folderOptions != nil {
+		return v.folderOptions
+	}
+	flat := make([]stitchFolderNode, 0, len(v.Folders))
+	var walk func([]stitchFolderNode)
+	walk = func(nodes []stitchFolderNode) {
+		for _, node := range nodes {
+			children := node.Children
+			node.Children = nil
+			flat = append(flat, node)
+			walk(children)
+		}
+	}
+	walk(v.stitchFolderTree())
+	return flat
+}
+
+func (v StitchLibraryView) folderPath(id pgtype.UUID) string {
+	if !id.Valid {
+		return ""
+	}
+	for _, opt := range v.stitchFolderOptions() {
+		if opt.ID == id {
+			return opt.Path
+		}
+	}
+	return ""
+}
+
+func (v StitchLibraryView) folderBreadcrumb() string {
+	if v.FolderMode == "unfiled" || v.Folder == nil || !v.Folder.ID.Valid {
+		return ""
+	}
+	if path := v.folderPath(v.Folder.ID); path != "" {
+		return path
+	}
+	return strings.TrimSpace(v.Folder.Name)
+}
+
+func (v StitchLibraryView) projectFolderPath(p *db.ListStitchProjectsRow) string {
+	if p == nil || !p.FolderID.Valid {
+		return ""
+	}
+	if path := v.folderPath(p.FolderID); path != "" {
+		return path
+	}
+	return strings.TrimSpace(p.FolderName)
+}
+
+func (v StitchLibraryView) canDragProject(p *db.ListStitchProjectsRow) bool {
+	return v.CanManage && p != nil && p.ID.Valid && p.CreatedBy == v.ViewerID
+}
+
+func (v StitchLibraryView) dragProjectID(p *db.ListStitchProjectsRow) string {
+	if !v.canDragProject(p) {
+		return ""
+	}
+	return p.ID.String()
+}
+
 templ StitchLibraryPage(view StitchLibraryView, username string) {
-	@LayoutFullscreen("Stitch", username) {
+	@LayoutFullscreen(projectsLabel, username) {
 		@StitchLibrary(view)
 	}
 }
 
+templ stitchFolderMenu(view StitchLibraryView, node stitchFolderNode) {
+	if view.CanManage {
+		<details class="stitch-folder-menu" onclick="event.stopPropagation()">
+			<summary class="stitch-folder-menu-toggle" aria-label={ "Folder actions for " + node.Name }>…</summary>
+			<form id={ "stitch-delete-folder-" + node.ID.String() } data-studio-action method="POST" action={ templ.SafeURL("/api/stitch/folders/" + node.ID.String() + "/delete") } onsubmit="return window.__dsAPI ? true : confirm('Delete this folder? Projects stay, unfiled.')" data-on:submit__prevent="if(confirm('Delete this folder? Projects stay, unfiled.')) { window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Stitch-Library':'true'},filterSignals:{include:/^$/},retry:'never'}) }">
+				<button type="submit" title="Delete folder" aria-label={ "Delete folder " + node.Name }>Delete</button>
+				@components.ActionError()
+			</form>
+		</details>
+	}
+}
+
+templ stitchFolderBranch(view StitchLibraryView, node stitchFolderNode) {
+	<div data-stitch-folder-id={ node.ID.String() } class="stitch-folder-node">
+		if len(node.Children) > 0 {
+			<details class="stitch-folder-branch" open?={ node.Open } data-stitch-current-path?={ node.Open }>
+				<summary class="stitch-folder-row">
+					<span class="stitch-folder-expand" aria-hidden="true"></span>
+					<a data-stitch-library-link onclick="event.stopPropagation()" href={ templ.SafeURL(view.href(node.ID.String())) } title={ node.Path } class={ "stitch-folder-link", templ.KV("is-current", view.Folder != nil && view.Folder.ID == node.ID) }>
+						<span class="stitch-folder-name">{ node.Name }</span>
+						<span class="stitch-folder-count" title="Projects in this folder and its subfolders">{ fmt.Sprintf(" (%d)", node.Count) }</span>
+					</a>
+					@stitchFolderMenu(view, node)
+				</summary>
+				<div class="stitch-folder-children">
+					for _, child := range node.Children {
+						@stitchFolderBranch(view, child)
+					}
+				</div>
+			</details>
+		} else {
+			<div class="stitch-folder-row">
+				<span class="stitch-folder-expand is-spacer" aria-hidden="true"></span>
+				<a data-stitch-library-link href={ templ.SafeURL(view.href(node.ID.String())) } title={ node.Path } class={ "stitch-folder-link", templ.KV("is-current", view.Folder != nil && view.Folder.ID == node.ID) }>
+					<span class="stitch-folder-name">{ node.Name }</span>
+					<span class="stitch-folder-count">{ fmt.Sprintf(" (%d)", node.Count) }</span>
+				</a>
+				@stitchFolderMenu(view, node)
+			</div>
+		}
+	</div>
+}
+
 templ StitchLibrary(view StitchLibraryView) {
-	<div class="flex-1 min-h-0 flex flex-col" data-stitch-library>
-		<header class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
-			<div class="flex items-center gap-3 min-w-0">
-				<i class="fa-sharp fa-solid fa-film text-white/40" aria-hidden="true"></i>
-				<h1 class="font-mono text-lg uppercase tracking-wider text-white/80">Stitch</h1>
-				<form method="get" action="/stitch" class="flex items-center gap-2">
-					if view.userParam() != "" {
-						<input type="hidden" name="user" value={ view.userParam() }/>
-					}
-					<input type="search" name="q" value={ view.Query } placeholder="Search projects" class="bg-black border border-white/20 px-3 py-1.5 text-sm font-mono w-56"/>
-					<button type="submit" class="ghost-btn-sm">Search</button>
-				</form>
-			</div>
-			<div class="flex items-center gap-2">
-				<label class="text-xs font-mono text-white/50 uppercase tracking-wider">
-					Owner
-					<select class="ml-2 bg-black border border-white/20 px-2 py-1 text-sm font-mono" onchange="location.href=this.value">
-						<option value="/stitch" selected?={ !view.AllUsers && view.FilterUser == view.ViewerID }>Me</option>
-						<option value="/stitch?user=all" selected?={ view.AllUsers }>Everyone</option>
-						for _, owner := range view.Owners {
-							if owner.ID != view.ViewerID {
-								<option value={ view.ownerHref(owner.ID.String()) } selected?={ !view.AllUsers && view.FilterUser == owner.ID }>{ owner.UserName } ({ fmt.Sprintf("%d", owner.ProjectCount) })</option>
-							}
-						}
-					</select>
-				</label>
-				if view.CanManage {
-					<form method="POST" action="/api/stitch/folders" class="flex items-center gap-1">
-						<input type="hidden" name="next" value={ view.currentHref() }/>
-						<input type="text" name="name" required maxlength="120" placeholder="New folder" class="bg-black border border-white/20 px-2 py-1 text-xs font-mono w-36"/>
-						<button type="submit" class="ghost-btn-sm">Add folder</button>
-					</form>
-					<form method="POST" action="/api/stitch/projects">
-						<button type="submit" class="btn-primary btn-md">New Project</button>
-					</form>
-				}
-			</div>
-		</header>
-		<div class="flex flex-1 min-h-0">
-			<aside class="w-56 shrink-0 border-r border-white/10 overflow-auto p-3">
-				<nav class="flex flex-col gap-0.5 text-sm font-mono">
-					<a href={ templ.SafeURL(view.href("")) } class={ "px-2 py-1.5 border border-transparent", templ.KV("bg-white/10 border-white/20", view.FolderMode == "all" && view.Query == "") }>All files</a>
-					if !view.AllUsers {
-						<a href={ templ.SafeURL(view.href("unfiled")) } class={ "px-2 py-1.5 border border-transparent", templ.KV("bg-white/10 border-white/20", view.FolderMode == "unfiled") }>Unfiled</a>
-						<div class="mt-3 mb-1 px-2 text-[10px] uppercase tracking-widest text-white/40">Folders</div>
-						if len(view.Folders) == 0 {
-							<p class="px-2 text-xs text-white/30">No folders yet</p>
-						}
-						for _, folder := range view.Folders {
-							<div class="flex items-center gap-1 group">
-								<a href={ templ.SafeURL(view.href(folder.ID.String())) } class={ "flex-1 min-w-0 px-2 py-1.5 border border-transparent truncate", templ.KV("bg-white/10 border-white/20", view.Folder != nil && view.Folder.ID == folder.ID) }>
-									{ folder.Name }
-									<span class="text-white/30">{ fmt.Sprintf(" (%d)", folder.ProjectCount) }</span>
-								</a>
-								if view.CanManage {
-									<form method="POST" action={ templ.SafeURL("/api/stitch/folders/" + folder.ID.String() + "/delete") } onsubmit="return confirm('Delete this folder? Projects stay, unfiled.')">
-										<button type="submit" class="opacity-0 group-hover:opacity-100 text-white/40 hover:text-white px-1" title="Delete folder">×</button>
+	{{ view.folderTree = view.stitchFolderTree() }}
+	{{ view.folderOptions = view.stitchFolderOptions() }}
+	<div class="stitch-project-library flex-1 min-h-0 min-w-0 max-w-full flex flex-col" data-stitch-library>
+		@StitchLibraryToolbar(view)
+		@components.BulkSelection("$stitchSelected.length", templ.Attributes{"id": "stitch-export-selected", "tabindex": "-1", "class": "stitch-batch-bar", "data-show": "$stitchBatchSelecting", "style": "display:none"}) {
+			<button
+				type="button"
+				class="btn-primary btn-sm"
+				disabled
+				data-indicator:stitch-batch-running
+				data-action-feedback="stitch-export-selected-notice"
+				data-attr:disabled="$stitchBatchRunning || !$stitchSelected.length"
+				data-on:click="@post('/stitch/export-selected', {retry:'never',filterSignals:{include:/^$/},payload:{project_id:$stitchSelected}})"
+			>Export selected</button>
+			<button type="button" class="ghost-btn-sm" disabled data-attr:disabled="$stitchBatchRunning || !$stitchSelected.length" data-on:click="$stitchSelected = []">Clear selection</button>
+			<button type="button" class="ghost-btn-sm" data-on:click="$stitchBatchSelecting = false; $stitchSelected = []; document.getElementById('stitch-select-mode')?.focus()">Done</button>
+		}
+		@StitchExportSelectedNotice("", false)
+		<div class="stitch-library-body flex flex-1 min-h-0 min-w-0 max-w-full">
+			<aside class="w-64 shrink-0 border-r border-white/10 overflow-auto p-3">
+				<nav aria-label="Project folders" class="flex flex-col gap-0.5 text-sm font-sans">
+					<a data-stitch-library-link href={ templ.SafeURL(view.href("")) } class={ "stitch-library-nav-link px-2 py-1.5 border border-transparent", templ.KV("bg-white/10 border-white/20", view.FolderMode == "all" && view.Query == "") }>All projects</a>
+					<a data-stitch-library-link href={ templ.SafeURL(view.href("unfiled")) } class={ "stitch-library-nav-link px-2 py-1.5 border border-transparent", templ.KV("bg-white/10 border-white/20", view.FolderMode == "unfiled") }>Unfiled</a>
+					<details class="stitch-folder-drawer" data-init="el.open = window.matchMedia('(min-width: 961px)').matches">
+						<summary class="stitch-folder-drawer-toggle stitch-tap-44" style="min-height:44px">Folders</summary>
+						<div class="stitch-folder-tree">
+							if view.CanManage {
+								<details class="stitch-create-folder">
+									<summary class="ghost-btn-sm">New folder</summary>
+									<form id="stitch-new-folder" data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Stitch-Library':'true'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action="/api/stitch/folders" class="stitch-new-folder">
+										<input type="hidden" name="next" value={ view.currentHref() }/>
+										<label for="stitch-folder-name" class="sr-only">Folder name</label>
+										<input id="stitch-folder-name" type="text" name="name" required maxlength="120" placeholder="Folder name" class="bg-black border border-white/20 px-2 py-1 text-sm"/>
+										<button type="submit" class="ghost-btn-sm">Create folder</button>
+										@components.ActionError()
 									</form>
-								}
-							</div>
-						}
-					}
+								</details>
+							}
+							if len(view.stitchFolderTree()) == 0 {
+								<p class="px-2 text-xs text-white/30">No folders yet</p>
+							}
+							for _, node := range view.stitchFolderTree() {
+								@stitchFolderBranch(view, node)
+							}
+						</div>
+					</details>
 				</nav>
 			</aside>
-			<section class="flex-1 min-h-0 overflow-auto p-4">
-				<p class="text-xs font-mono text-white/40 uppercase tracking-wider mb-3">
+			<section class="flex-1 min-h-0 min-w-0 max-w-full overflow-auto p-4">
+				<p class="stitch-library-summary text-xs font-sans mb-3 empty:hidden">
 					if view.Folder != nil {
-						{ view.FilterUserName } / { view.Folder.Name }
+						<span data-stitch-breadcrumb class="stitch-breadcrumb text-sm text-white/80">{ view.folderBreadcrumb() }</span>
 					} else if view.FolderMode == "unfiled" {
-						{ view.FilterUserName } / Unfiled
+						<span data-stitch-breadcrumb>Unfiled</span>
 					} else {
-						{ view.FilterUserName }
+						if view.userParam() != "" {
+							<span class="text-muted">Owner · { view.FilterUserName }</span>
+						}
 					}
-					<span class="text-white/20">{ fmt.Sprintf(" · %d projects", len(view.Projects)) }</span>
+					if view.IncludeArchived {
+						<span class="text-white/60 ml-2">Includes archived projects</span>
+					}
 				</p>
+				if view.Folder != nil {
+					<div class="flex flex-wrap gap-2 mb-3" aria-label="Subfolders">
+						for _, folder := range view.stitchFolderOptions() {
+							if folder.ParentID == view.Folder.ID && folder.ID != view.Folder.ID {
+								<a data-stitch-library-link class="ghost-btn-sm" href={ templ.SafeURL(view.href(folder.ID.String())) }>{ folder.Name } ({ strconv.FormatInt(folder.Count, 10) })</a>
+							}
+						}
+					</div>
+				}
 				if len(view.Projects) == 0 {
-					<div class="flex flex-col items-center justify-center text-white/30 py-16">
+					<div class="flex flex-col items-center justify-center text-muted py-16 text-center">
 						<i class="fa-sharp fa-solid fa-folder-open text-3xl mb-3" aria-hidden="true"></i>
-						<p class="font-mono text-sm">No stitch projects here</p>
+						if view.Folder != nil {
+							<p class="font-sans text-sm">No projects directly in this folder.</p>
+						} else {
+							if view.Query != "" || view.userParam() != "" || view.FolderMode == "unfiled" || view.Cursor != "" {
+								<p>No matching projects</p>
+								<a href="/stitch" class="underline" data-stitch-library-link>View my projects</a>
+							} else {
+								<p>No projects yet</p>
+								if view.CanManage {
+									<p class="text-sm mt-2">Choose New project to combine clips into a video.</p>
+								}
+							}
+						}
 					</div>
 				} else {
-					<div class="border border-white/10 overflow-x-auto">
-						<table class="w-full font-mono text-sm">
+					<div class="stitch-project-table-wrap border border-white/10">
+						<table class="stitch-project-table stitch-card-list w-full text-sm">
 							<thead>
 								<tr class="border-b border-white/10 text-left text-[10px] uppercase tracking-widest text-white/50">
+									<th class="px-2 py-2 stitch-project-select-column" data-show="$stitchBatchSelecting" style="display:none">Select</th>
 									<th class="px-3 py-2">Name</th>
 									if view.AllUsers || view.FolderMode == "all" {
-										<th class="px-3 py-2">Folder</th>
+										<th class="stitch-col-folder px-3 py-2">Folder</th>
 									}
 									if view.AllUsers {
-										<th class="px-3 py-2">Owner</th>
+										<th class="stitch-col-owner px-3 py-2">Owner</th>
 									}
-									<th class="px-3 py-2">Segments</th>
-									<th class="px-3 py-2">Updated</th>
-									<th class="px-3 py-2">Export</th>
-									if view.CanManage {
-										<th class="px-3 py-2">Move</th>
-									}
+									<th class="stitch-col-segments px-3 py-2">Segments</th>
+									<th class="stitch-col-updated px-3 py-2">Updated</th>
+									<th class="stitch-col-export px-3 py-2">Export</th>
 								</tr>
 							</thead>
 							<tbody>
@@ -185,6 +558,16 @@ templ StitchLibrary(view StitchLibraryView) {
 							</tbody>
 						</table>
 					</div>
+				}
+				if view.Cursor != "" || view.NextCursor != "" {
+					<nav aria-label="Project pages" class="flex gap-3 items-center mt-4 text-sm">
+						if view.Cursor != "" {
+							<a data-stitch-library-link class="ghost-btn-sm" href={ templ.SafeURL(view.listHref("")) }>First</a>
+						}
+						if view.NextCursor != "" {
+							<a data-stitch-library-link class="ghost-btn-sm" href={ templ.SafeURL(view.listHref(view.NextCursor)) }>Next</a>
+						}
+					</nav>
 				}
 			</section>
 		</div>
@@ -215,76 +598,153 @@ templ StitchLibrary(view StitchLibraryView) {
 	</script>
 }
 
+templ StitchExportQueuedCell(projectID, message string) {
+	<span id={ "stitch-export-cell-" + projectID } class="text-xs text-white/70">{ message }</span>
+}
+
+templ StitchExportSelectedNotice(message string, failed bool) {
+	@components.ActionFeedback("stitch-export-selected-notice", message, failed, templ.Attributes{"class": "stitch-batch-notice"})
+}
+
+templ stitchExportPill(p *db.ListStitchProjectsRow, latestExport *db.LatestStitchJobPerProjectRow) {
+	if latestExport != nil && latestExport.ID.Valid {
+		if latestExport.Status == db.ExportStatusReady {
+			<a class="stitch-export-pill is-ready" href={ templ.SafeURL(fmt.Sprintf("/api/stitch/%s/download", latestExport.ID.String())) } download>Download</a>
+		} else if latestExport.Status == db.ExportStatusProcessing {
+			<a class="stitch-export-pill is-processing" href={ templ.SafeURL(fmt.Sprintf("/stitch/%s", p.ID.String())) }>{ fmt.Sprintf("%d%%", latestExport.ProgressPct) }</a>
+		} else if latestExport.Status == db.ExportStatusQueued {
+			<a class="stitch-export-pill is-queued" href={ templ.SafeURL(fmt.Sprintf("/stitch/%s", p.ID.String())) }>Queued</a>
+		} else if latestExport.Status == db.ExportStatusError {
+			<a class="stitch-export-pill is-failed" href={ templ.SafeURL(fmt.Sprintf("/stitch/%s", p.ID.String())) }>Failed</a>
+		} else if string(latestExport.Status) == "missing" {
+			<span class="stitch-export-pill is-failed">Unavailable</span>
+		} else {
+			<a class="stitch-export-pill" href={ templ.SafeURL(fmt.Sprintf("/stitch/%s", p.ID.String())) }>{ string(latestExport.Status) }</a>
+		}
+	} else {
+		<span class="stitch-no-export text-white/60">No export</span>
+	}
+}
+
 templ StitchProjectRow(view StitchLibraryView, p *db.ListStitchProjectsRow, latestExport *db.LatestStitchJobPerProjectRow) {
-	<tr class="border-b border-white/5 hover:bg-white/5">
-		<td class="px-3 py-2">
-			<a href={ templ.SafeURL(fmt.Sprintf("/stitch/%s", p.ID.String())) } class="text-white/90 hover:text-white">
+	<tr class="stitch-project-row stitch-project-card border-b border-white/10 hover:bg-white/5" draggable={ strconv.FormatBool(view.canDragProject(p)) } data-stitch-project-id={ view.dragProjectID(p) }>
+		<td class="px-2 py-2 stitch-project-select-column" data-show="$stitchBatchSelecting" style="display:none">
+			if p != nil && p.ID.Valid {
+				<input
+					type="checkbox"
+					data-stitch-export
+					value={ p.ID.String() }
+					aria-label={ "Select " + projectTitleLabel(p.Title) }
+					data-effect="el.checked = $stitchSelected.includes(el.value)"
+					data-on:change="$stitchSelected = el.checked ? $stitchSelected.concat(el.value) : $stitchSelected.filter(id => id !== el.value)"
+				/>
+			}
+		</td>
+		<td class="stitch-col-name px-3 py-2">
+			<a href={ templ.SafeURL(fmt.Sprintf("/stitch/%s", p.ID.String())) } class="studio-project-title stitch-project-title">
 				if p.Title != "" {
 					{ p.Title }
 				} else {
 					Untitled
 				}
 			</a>
-			<span class="ml-2 text-[10px] uppercase text-white/30">{ p.Format } · { p.Quality }</span>
-			<details class="mt-1 text-xs text-white/60">
-				<summary class="cursor-pointer text-[10px] uppercase tracking-wider text-white/40">YouTube</summary>
-				<div class="mt-2 flex flex-col gap-2 max-w-md">
-					<div class="flex items-start gap-2">
-						<span id={ "yt-title-" + p.ID.String() } class="flex-1 min-w-0 break-words text-white/80">{ p.Title }</span>
-						<button type="button" class="ghost-btn-sm shrink-0" data-copy-target={ "yt-title-" + p.ID.String() }>Copy</button>
-					</div>
-					<div class="flex items-start gap-2">
-						<textarea id={ "yt-desc-" + p.ID.String() } class="flex-1 min-w-0 bg-black border border-white/20 px-2 py-1 text-xs font-mono min-h-[4.5rem]" readonly>{ p.Description }</textarea>
-						<button type="button" class="ghost-btn-sm shrink-0" data-copy-target={ "yt-desc-" + p.ID.String() }>Copy</button>
-					</div>
-					<div class="flex items-start gap-2">
-						<textarea id={ "yt-tags-" + p.ID.String() } class="flex-1 min-w-0 bg-black border border-white/20 px-2 py-1 text-xs font-mono" readonly>{ strings.Join(p.Tags, ", ") }</textarea>
-						<button type="button" class="ghost-btn-sm shrink-0" data-copy-target={ "yt-tags-" + p.ID.String() }>Copy</button>
-					</div>
+			if view.projectArchived(p) {
+				<span class="ml-2 text-[10px] uppercase tracking-wider text-white/50">Archived</span>
+			}
+			<div class="stitch-card-meta">
+				if view.AllUsers {
+					<span>{ p.CreatedByName }</span>
+				}
+				if view.FolderMode == "all" {
+					<span>
+						if path := view.projectFolderPath(p); path != "" {
+							{ path }
+						} else {
+							Unfiled
+						}
+					</span>
+				}
+				<span>{ fmt.Sprintf("%d segments", stitchSegmentCount(p.Segments)) }</span>
+				<span>{ formatTimeAgo(p.UpdatedAt.Time) }</span>
+			</div>
+			<details class="stitch-project-overview" data-project-overview={ p.ID.String() }>
+				<summary>Details &amp; actions</summary>
+				<div class="stitch-project-overview-body">
+					<span>{ p.Format } · { p.Quality }</span>
+					if view.CanManage {
+						<form id={ "stitch-folder-" + p.ID.String() } data-studio-action method="POST" action={ templ.SafeURL("/api/stitch/projects/" + p.ID.String() + "/folder") } class="stitch-move-form">
+							<input type="hidden" name="next" value={ view.currentHref() }/>
+							<label class="stitch-move-field">
+								Move to folder
+								<select name="folder_id" class="bg-black border border-white/20 px-2 py-1" data-on:change="window.RewindStudioAction.clear(el.form); @post(el.form.action, {contentType:'form',selector:'#'+el.form.id,headers:{'X-Rewind-Stitch-Library':'true'},filterSignals:{include:/^$/},retry:'never'})">
+									<option value="" selected?={ !p.FolderID.Valid }>Unfiled</option>
+									for _, folder := range view.stitchFolderOptions() {
+										<option value={ folder.ID.String() } selected?={ p.FolderID == folder.ID }>{ folder.Path }</option>
+									}
+								</select>
+							</label>
+							@components.ActionError()
+						</form>
+					}
+					if p.CreatedBy == view.ViewerID {
+						<form id={ "stitch-archive-" + p.ID.String() } data-studio-action method="POST" action={ templ.SafeURL(view.archiveAction(p)) } data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Stitch-Library':'true'},filterSignals:{include:/^$/},retry:'never'})">
+							<input type="hidden" name="next" value={ view.currentHref() }/>
+							<button type="submit" class="ghost-btn-sm">{ view.archiveLabel(p) }</button>
+							@components.ActionError()
+						</form>
+					}
+					<details class="stitch-publishing-details">
+						<summary>Publishing metadata</summary>
+						<div class="mt-2 flex flex-col gap-2 max-w-md">
+							<div class="flex items-start gap-2">
+								<span id={ "yt-title-" + p.ID.String() } class="flex-1 min-w-0 break-words text-white/80">{ p.Title }</span>
+								<button type="button" class="ghost-btn-sm shrink-0" data-copy-target={ "yt-title-" + p.ID.String() }>Copy</button>
+							</div>
+							<div class="flex items-start gap-2">
+								<textarea id={ "yt-desc-" + p.ID.String() } class="flex-1 min-w-0 bg-black border border-white/20 px-2 py-1 text-xs font-sans min-h-[4.5rem]" readonly>{ p.Description }</textarea>
+								<button type="button" class="ghost-btn-sm shrink-0" data-copy-target={ "yt-desc-" + p.ID.String() }>Copy</button>
+							</div>
+							<div class="flex items-start gap-2">
+								<textarea id={ "yt-tags-" + p.ID.String() } class="flex-1 min-w-0 bg-black border border-white/20 px-2 py-1 text-xs font-sans" readonly>{ strings.Join(p.Tags, ", ") }</textarea>
+								<button type="button" class="ghost-btn-sm shrink-0" data-copy-target={ "yt-tags-" + p.ID.String() }>Copy</button>
+							</div>
+						</div>
+					</details>
 				</div>
 			</details>
 		</td>
 		if view.AllUsers || view.FolderMode == "all" {
-			<td class="px-3 py-2 text-white/40 text-xs">
-				if p.FolderName != "" {
-					{ p.FolderName }
+			<td class="stitch-col-folder px-3 py-2 text-white/40 text-xs">
+				if path := view.projectFolderPath(p); path != "" {
+					{ path }
 				} else {
 					—
 				}
 			</td>
 		}
 		if view.AllUsers {
-			<td class="px-3 py-2 text-white/50 text-xs">{ p.CreatedByName }</td>
+			<td class="stitch-col-owner px-3 py-2 text-white/50 text-xs">{ p.CreatedByName }</td>
 		}
-		<td class="px-3 py-2 text-white/50">{ fmt.Sprintf("%d", stitchSegmentCount(p.Segments)) }</td>
-		<td class="px-3 py-2 text-white/40 text-xs">{ formatTimeAgo(p.UpdatedAt.Time) }</td>
-		<td class="px-3 py-2 text-xs">
-			if latestExport != nil {
-				if latestExport.Status == db.ExportStatusReady {
-					<a href={ templ.SafeURL(fmt.Sprintf("/api/stitch/%s/download", latestExport.ID.String())) } class="text-green-400 hover:text-green-300" download>Download</a>
-				} else if latestExport.Status == db.ExportStatusProcessing {
-					<span class="text-blue-400/60">{ fmt.Sprintf("%d%%", latestExport.ProgressPct) }</span>
-				} else if latestExport.Status == db.ExportStatusQueued {
-					<span class="text-yellow-400/60">Queued</span>
-				} else if latestExport.Status == db.ExportStatusError {
-					<span class="text-red-400/60">Failed</span>
-				}
-			}
-		</td>
-		if view.CanManage {
-			<td class="px-3 py-2">
-				<form method="POST" action={ templ.SafeURL("/api/stitch/projects/" + p.ID.String() + "/folder") } class="flex items-center gap-1">
-					<input type="hidden" name="next" value={ view.currentHref() }/>
-					<select name="folder_id" class="bg-black border border-white/20 text-xs font-mono px-1 py-0.5" onchange="this.form.submit()">
-						<option value="" selected?={ !p.FolderID.Valid }>Unfiled</option>
-						for _, folder := range view.Folders {
-							<option value={ folder.ID.String() } selected?={ p.FolderID == folder.ID }>{ folder.Name }</option>
-						}
-					</select>
+		<td class="stitch-col-segments px-3 py-2 text-white/50">{ fmt.Sprintf("%d", stitchSegmentCount(p.Segments)) }</td>
+		<td class="stitch-col-updated px-3 py-2 text-white/40 text-xs">{ formatTimeAgo(p.UpdatedAt.Time) }</td>
+		<td class="stitch-col-export px-3 py-2 text-xs">
+			if p.CreatedBy != view.ViewerID {
+				<form id={ "copy-library-" + p.ID.String() } class="stitch-copy-mine" data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Studio-Action':'true'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/stitch/projects/" + p.ID.String() + "/copy") }>
+					<button type="submit" class="ghost-btn-sm">Copy to Mine</button>@components.ActionError()
 				</form>
-			</td>
-		}
+			}
+			<div id={ "stitch-export-cell-" + p.ID.String() }>
+				@stitchExportPill(p, latestExport)
+			</div>
+		</td>
 	</tr>
+}
+
+func (v StitchLibraryView) archiveLabel(p *db.ListStitchProjectsRow) string {
+	if v.projectArchived(p) {
+		return "Unarchive"
+	}
+	return "Archive"
 }
 
 func formatTimeAgo(t time.Time) string {

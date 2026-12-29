@@ -1,0 +1,174 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/0b3b37fe/thumb_916.jpg",
+ "video": "2044fe08-46cd-56a0-82a2-3f52de00cca9",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#E00000",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#2ECC40"
+ },
+ "layers": [
+  {
+   "type": "frame",
+   "t": 440.4,
+   "crop": [
+    218.4,
+    0.0,
+    1298.4,
+    1440.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    1440
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 440.4,
+   "crop": [
+    1200.0,
+    760.0,
+    1920.0,
+    1080.0
+   ],
+   "box": [
+    0,
+    1440,
+    1080,
+    480
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.0,
+   "contrast": 1.0
+  },
+  {
+   "type": "frame",
+   "t": 420.5,
+   "crop": [
+    0.0,
+    54.0,
+    1920.0,
+    826.4
+   ],
+   "box": [
+    40,
+    1080,
+    870,
+    350
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#2ECC40",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "REJECTED FROM",
+     "#4CFF3A"
+    ]
+   ],
+   "xy": [
+    485,
+    770
+   ],
+   "size": 142,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "BIG BANG THEORY",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    485,
+    916
+   ],
+   "size": 132,
+   "anchor": "center",
+   "effect": {}
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#2ECC40"
+  }
+ ]
+}

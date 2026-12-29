@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/dustin/go-humanize"
-	"strings"
 	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/interfaceprefs"
+	"thirdcoast.systems/rewind/internal/modelruntime"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
+
 	"time"
 )
 
@@ -46,26 +47,30 @@ func interfacePreferenceString(ctx context.Context, key string) string {
 }
 
 templ LiveSettings(values runtimecfg.Snapshot, services []*db.RuntimeSettingsConsumer, message string) {
+	{{ section := instanceSettingsSection(ctx, "agent") }}
 	<section id="live-settings" class="space-y-10">
 		if message != "" {
 			<p role="status" class="rw-notice">{ message }</p>
 		}
-		for _,group := range settingsGroups() {
-			<section id={ group.ID } class="settings-section">
+		for _,group := range runtimecfg.Catalog {
+			<section id={ "settings-" + group.ID } class="settings-section" data-section-panel={ group.ID } role="tabpanel" aria-labelledby={ "instance-tab-" + group.ID } hidden?={ section != group.ID }>
 				<header class="rw-section-heading"><div><h2>{ group.Title }</h2><p>{ group.Description }</p></div><span class="rw-badge">Live settings</span></header>
 				for _,panel := range group.Panels {
 					<div class="rw-panel">
 						<header class="rw-panel-heading"><h3>{ panel.Title }</h3><p>{ panel.Description }</p></header>
 						<div class="rw-field-grid">
-							for _,d := range runtimecfg.Registry {
-								if panel.includes(d.Key) {
+							for _,d := range panel.Settings {
+								if d.Key != "censor.extra" && d.Key != "censor.allow" {
 									@RuntimeSettingField(d, values[d.Key])
 								}
 							}
 						</div>
+						if panel.Title == "Curse word filter" {
+							@CensorLexicon(values)
+						}
 					</div>
 				}
-				if group.ID == "settings-models" {
+				if group.ID == "models" {
 					@ModelControls()
 				}
 			</section>
@@ -89,17 +94,47 @@ templ LiveSettings(values runtimecfg.Snapshot, services []*db.RuntimeSettingsCon
 	</section>
 }
 
+templ CensorLexicon(values runtimecfg.Snapshot) {
+	<div style="padding: 0 1.5rem 1.5rem">
+		<p class="text-xs" style="margin-bottom: .75rem">The filter matches these words and common variants. Select a word to turn it on or off. Dimmed words are off.</p>
+		<form class="rw-actions" data-on:submit="evt.preventDefault(); @post('/api/settings/censor-lexicon?section=processing&amp;action=add&amp;word='+encodeURIComponent(evt.target.elements.word.value))">
+			<label class="rw-field">
+				Add a word
+				<input name="word" maxlength="64" autocomplete="off" required/>
+			</label>
+			<button class="rw-button" type="submit">Add</button>
+		</form>
+		for _, group := range censorWordGroups(values) {
+			<div style="margin-top: 1rem">
+				<h4 style="font-size: .75rem; font-weight: 600">{ group.Title }</h4>
+				<p class="text-xs">{ group.Note }</p>
+				<div class="rw-actions" style="margin-top: .5rem" role="list" aria-label={ group.Title + " words" }>
+					for _, word := range group.Words {
+						<button type="button" class="rw-button" role="listitem" style={ censorWordStyle(word) } aria-label={ censorWordLabel(word) } data-on:click={ censorWordAction(word) }>{ word.Word }</button>
+					}
+				</div>
+			</div>
+		}
+	</div>
+}
+
 templ ModelControls() {
+	{{ live, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 	<section id="models" class="rw-panel">
 		<header class="rw-panel-heading"><h3>Model library</h3><p>Choose installed models for each task, inspect memory use, or install additional weights.</p></header>
 		<div class="p-4 space-y-4">
-			<div id="model-action-status" role="status"></div>
-			<form data-on:submit="evt.preventDefault(); @post('/api/models/action?runtime=ollama&amp;action=install&amp;model='+encodeURIComponent(evt.target.elements.model.value))" class="rw-actions">
-				<label class="rw-field">Install an Ollama model <input name="model" placeholder="Model name:tag" required maxlength="201"/></label>
-				<button class="rw-button" type="submit">Install weights</button>
-			</form>
-			<p class="text-xs">Downloads are explicit. Memory estimates exclude context caches and concurrent jobs. Use Test to verify a model before assigning it.</p>
-			<div data-init="@get('/api/models/operations?render=1')"><div id="model-inventory"><p>Checking models and inference hardware…</p></div></div>
+			if !live {
+				<a class="rw-button" href="/models">Choose models</a>
+				<a class="rw-button" href="/models?view=downloads">Track downloads</a>
+			} else {
+				<div id="model-action-status" role="status"></div>
+				<form data-on:submit="evt.preventDefault(); @post('/api/models/action?runtime=ollama&amp;action=install&amp;model='+encodeURIComponent(evt.target.elements.model.value))" class="rw-actions">
+					<label class="rw-field">Install an Ollama model <input name="model" placeholder="Model name:tag" required maxlength="201"/></label>
+					<button class="rw-button" type="submit">Install weights</button>
+				</form>
+				<p class="text-xs">Downloads are explicit. Memory estimates exclude context caches and concurrent jobs. Use Test to verify a model before assigning it.</p>
+				<div data-on-intersect__once="@get('/api/models/operations?render=1', {filterSignals:{include:/^$/}})"><div id="model-inventory"><p>Checking models and inference hardware…</p></div></div>
+			}
 		</div>
 	</section>
 }
@@ -110,39 +145,38 @@ templ ModelInventory(inventory json.RawMessage, operations []*db.ModelOperation,
 			<p role="status">{ message }</p>
 		}
 		@ModelHardware(inventory)
-		for _,model:=range modelInventoryRows(inventory) {
+		for _,model:=range modelruntime.InventoryRows(inventory) {
 			<div class="border border-white/20 p-3 text-sm space-y-1">
 				<strong>{ model.Name }</strong><span class="ml-2 text-white/60">{ model.Runtime }</span>
 				<p>{ model.State } · { model.Size } · { model.Capabilities }</p>
 				<p class="text-xs">{ modelMemoryHint(inventory, model) }</p>
+				if model.License != "" && !model.Missing {
+					<p class="text-xs">{ model.License }</p>
+				}
 				if modelAssignments(inventory, model.Name) != "" {
 					<p class="rw-badge">{ modelAssignments(inventory, model.Name) }</p>
 				}
 				<div class="rw-actions">
-					if strings.HasPrefix(model.State, "Not installed") {
-						if model.Runtime == "Vision" {
+					if model.Note != "" {
+						<p class="text-xs">{ model.Note }</p>
+					}
+					for _, action := range model.Actions {
+						if action.BlockedReason != "" {
+							<button type="button" class="rw-button" disabled title={ action.BlockedReason }>{ action.Label }</button>
+							<span class="text-xs">{ action.BlockedReason }</span>
+						} else if action.RequiresLicense {
 							<form data-on:submit={ "evt.preventDefault(); " + modelVisionInstallAction(model) }>
-								<label class="text-xs"><input type="checkbox" required/> I accept the OpenAI CLIP MIT license for these vision weights.</label>
-								<button type="submit" class="rw-button">Install vision weights</button>
+								<label class="text-xs"><input type="checkbox" required/> I accept the terms for these weights ({ model.License }).</label>
+								<button type="submit" class="rw-button">{ action.Label }</button>
 							</form>
+						} else if action.Name == "remove" {
+							<button type="button" class="rw-button" data-on:click={ "if(confirm('Remove these model weights? Assigned or active models cannot be removed.')) { " + modelAction(model, action.Name) + " }" }>{ action.Label }</button>
 						} else {
-							<button type="button" class="rw-button" data-on:click={ modelAction(model, "install") }>Install</button>
+							<button type="button" class="rw-button" data-on:click={ modelAction(model, action.Name) }>{ action.Label }</button>
 						}
-					} else {
-						<button type="button" class="rw-button" data-on:click={ modelAction(model, "test") }>Test</button>
-						<button type="button" class="rw-button" data-on:click={ "if(confirm('Remove these model weights? Assigned or active models cannot be removed.')) { " + modelAction(model, "remove") + " }" }>Remove weights</button>
-						if model.Runtime == "Ollama" {
-							if strings.Contains(model.Capabilities, "tools") {
-								<button type="button" class="rw-button" data-on:click={ modelAssignment(model, "agent.model") }>Use for assistant</button>
-							}
-							if strings.Contains(model.Capabilities, "completion") {
-								<button type="button" class="rw-button" data-on:click={ modelAssignment(model, "ml.context_model") }>Use for context</button>
-							}
-							<button type="button" class="rw-button" data-on:click={ modelAction(model, "load") }>Load</button>
-							<button type="button" class="rw-button" data-on:click={ modelAction(model, "unload") }>Unload</button>
-						} else if model.Runtime == "Whisper" {
-							<button type="button" class="rw-button" data-on:click={ modelAssignment(model, "whisper.model") }>Use for transcription</button>
-						}
+					}
+					for _, assignment := range model.Assignments {
+						<button type="button" class="rw-button" data-on:click={ modelAssignment(model, assignment.Key) }>{ assignment.Label }</button>
 					}
 				</div>
 				if model.Revision!="" {
@@ -156,71 +190,6 @@ templ ModelInventory(inventory json.RawMessage, operations []*db.ModelOperation,
 	</div>
 }
 
-type inventoryRow struct{ Name, Runtime, State, Size, Revision, Capabilities string }
-
-func modelInventoryRows(raw []byte) []inventoryRow {
-	var in struct {
-		Ollama struct {
-			Models []struct {
-				Name   string
-				Size   uint64
-				Digest string
-			}
-		}
-		Running struct{ Models []struct{ Name string } }
-		Active  map[string]int
-		Details map[string]struct{ Capabilities []string }
-		Whisper []struct {
-			Name      string
-			Installed bool
-			Size      uint64
-		}
-		Vision struct {
-			Models []struct {
-				Name     string
-				Ready    bool
-				Revision string
-				Error    string
-			}
-		}
-	}
-	if json.Unmarshal(raw, &in) != nil {
-		return nil
-	}
-	loaded := map[string]bool{}
-	for _, m := range in.Running.Models {
-		loaded[m.Name] = true
-	}
-	rows := []inventoryRow{}
-	for _, m := range in.Ollama.Models {
-		state := "Installed"
-		if loaded[m.Name] {
-			state = "Loaded"
-		}
-		if count := in.Active[m.Name]; count > 0 {
-			state = fmt.Sprintf("In use by %d request(s)", count)
-		}
-		rows = append(rows, inventoryRow{m.Name, "Ollama", state, humanize.Bytes(m.Size), m.Digest, strings.Join(in.Details[m.Name].Capabilities, ", ")})
-	}
-	for _, m := range in.Whisper {
-		state := "Not installed"
-		if m.Installed {
-			state = "Installed · loads per job"
-		}
-		rows = append(rows, inventoryRow{m.Name, "Whisper", state, humanize.Bytes(m.Size), "", "Transcription"})
-	}
-	for _, m := range in.Vision.Models {
-		state := "Not installed"
-		if m.Ready {
-			state = "Ready"
-		}
-		if m.Error != "" {
-			state = m.Error
-		}
-		rows = append(rows, inventoryRow{m.Name, "Vision", state, "", m.Revision, "Visual indexing"})
-	}
-	return rows
-}
 func modelProgress(raw []byte) string {
 	var value map[string]any
 	if json.Unmarshal(raw, &value) != nil {

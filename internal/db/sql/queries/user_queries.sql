@@ -92,6 +92,13 @@ SET email = sqlc.arg(email),
     email_verified = sqlc.arg(email_verified)
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
 
+-- UpdateUserName changes only the signed-in user's username.
+-- name: UpdateUserName :exec
+UPDATE users
+SET user_name = sqlc.arg(user_name),
+    updated_at = NOW()
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL;
+
 -- InvalidateUserSessions marks all sessions for a user as invalid.
 -- Any session created before this timestamp will be rejected.
 -- name: InvalidateUserSessions :exec

@@ -2,43 +2,41 @@ package templates
 
 import "thirdcoast.systems/rewind/cmd/web/ctxkeys"
 import "thirdcoast.systems/rewind/cmd/web/templates/components"
+import "thirdcoast.systems/rewind/internal/livedvr"
 
 templ CutTopBar(video VideoDetail) {
-	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	{{ recordingsLabel := "ALL VIDEOS" }}
-	if liveProduct {
-		{{ recordingsLabel = "RECORDINGS" }}
-	}
-	@components.EditorToolbar("/videos/"+video.ID, "BACK TO WATCH", "", "", "") {
-		@components.LinkButton("/videos", "ghost", "sm", "list", false) {
-			{ recordingsLabel }
-		}
-	}
+	<div class="cut-source">
+		<a href="/videos">{ libraryLabel }</a>
+		<span aria-hidden="true">/</span>
+		<a href={ "/videos/" + video.ID } title="Back to watch">Watch</a>
+		<span aria-hidden="true">/</span>
+		<h1 title={ video.Title }>{ video.Title }</h1>
+	</div>
+}
+
+templ cutMetersToggle() {
+	<button type="button" class="cut-meters-toggle" aria-controls="audio-tools-container" data-attr:aria-expanded="$_localMetersOpen ? 'true' : 'false'" data-on:click="$_localMetersOpen = !$_localMetersOpen" title="Audio meters, spectrum and loudness tools">
+		@components.Icon("chart-column", "")
+		Meters
+	</button>
 }
 
 templ CutVideoPane(video VideoDetail) {
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
-	<div class="flex-1 min-h-64 aspect-video md:aspect-auto md:min-h-0 relative bg-black border-2 border-white/10">
-		<video
-			id="cutVideoPlayer"
-			class="absolute inset-0 w-full h-full object-contain"
-			preload="metadata"
-			playsinline
-			data-remote-master={ map[bool]string{true: "1", false: "0"}[liveProduct] }
-		>
-			<source src={ "/api/videos/" + video.ID + "/stream" } type="video/mp4"/>
-			<track kind="subtitles" src={ "/api/videos/" + video.ID + "/captions.vtt" } srclang="en" label="English" default/>
-			Your browser does not support the video tag.
-		</video>
+	<div class="cut-picture flex-1 min-h-64 aspect-video md:aspect-auto md:min-h-0 relative bg-black border border-white/10">
+		{{ mime := "video/mp4" }}
+		if livedvr.IsPreview(video.ID,video.VideoPath) {
+			{{ mime = "application/vnd.apple.mpegurl" }}
+		}
+		@components.RecordingVideo(video.ID, "cutVideoPlayer", mime, "", templ.Attributes{
+			"class":              "absolute inset-0 w-full h-full object-contain",
+			"data-remote-master": map[bool]string{true: "1", false: "0"}[liveProduct],
+		})
 		<div class="absolute top-2 left-2 z-40 hidden flex flex-wrap items-center gap-2 bg-black/80 border border-white/20 p-2" data-cut-crop-toolbar>
 			<span class="text-xs font-mono text-white/70">Drag frame to move · drag corner to resize</span>
 			<button type="button" class="ghost-btn-sm" data-on:click="window.cutEditor.cropOverlay.editing = !window.cutEditor.cropOverlay.editing; window.cutEditor.renderCropOverlay()">Hide crop guides</button>
 		</div>
-		<!-- Filter preview overlay container - slots for vignette/text overlays -->
-		<div class="filter-preview-overlays" data-filter-preview-overlays style="position:absolute;inset:0;pointer-events:none;z-index:5;display:none;">
-			<div data-overlay-vignette style="position:absolute;inset:0;display:none;"></div>
-			<div data-overlay-text style="position:absolute;padding:0.5em;color:white;font-family:monospace;text-shadow:0 1px 3px rgba(0,0,0,0.8);display:none;"></div>
-		</div>
+		@components.VideoFilterPreview()
 		<div class="absolute inset-0 z-30 pointer-events-none hidden" data-cut-crop-layer>
 			<div class="absolute overflow-hidden pointer-events-none" data-cut-crop-surface>
 				<div class="absolute border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] pointer-events-auto cursor-move touch-none" data-cut-crop-rect>
@@ -61,7 +59,7 @@ templ CutClipInspector() {
 	<div class="p-2">
 		<div data-cut-clip-inspector>
 			<div class="text-xs text-white/40 font-mono" data-cut-clip-inspector-empty data-show="!$_selectedClipId">
-				Select a clip to edit
+				Select a clip from Clips to edit its title, timing or crop.
 			</div>
 			<div class="space-y-2" data-cut-clip-form data-show="$_selectedClipId"></div>
 		</div>

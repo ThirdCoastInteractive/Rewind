@@ -217,6 +217,7 @@ JOIN topics t ON t.tenant_id = b.tenant_id AND t.slug = b.topic_slug
 JOIN context_windows cw ON cw.id = a.window_id AND NOT cw.stale AND cw.kind = 'window'
 JOIN videos v ON v.id = cw.video_id AND v.tenant_id = a.tenant_id
 WHERE a.tenant_id = $1 AND a.topic_slug = $2
+  AND (a.kept OR COALESCE(a.match_score, 1) >= 0.6)
 GROUP BY t.slug, t.title
 ORDER BY n DESC, t.title
 LIMIT 12
@@ -243,6 +244,7 @@ type ListRelatedTopicsRow struct {
 //	JOIN context_windows cw ON cw.id = a.window_id AND NOT cw.stale AND cw.kind = 'window'
 //	JOIN videos v ON v.id = cw.video_id AND v.tenant_id = a.tenant_id
 //	WHERE a.tenant_id = $1 AND a.topic_slug = $2
+//	  AND (a.kept OR COALESCE(a.match_score, 1) >= 0.6)
 //	GROUP BY t.slug, t.title
 //	ORDER BY n DESC, t.title
 //	LIMIT 12
@@ -267,20 +269,23 @@ func (q *Queries) ListRelatedTopics(ctx context.Context, arg *ListRelatedTopicsP
 }
 
 const listTopicNeighborsForVideo = `-- name: ListTopicNeighborsForVideo :many
+WITH source_topics AS (
+    SELECT DISTINCT mt.tenant_id, mt.topic_slug, mv.channel_row_id
+    FROM context_windows mine
+    JOIN context_window_topics mt ON mt.window_id = mine.id
+    JOIN videos mv ON mv.id = mine.video_id AND mv.tenant_id = mt.tenant_id
+    WHERE mine.video_id = $1 AND NOT mine.stale
+)
 SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title,
        v.title AS video_title, v.uploader, t.slug AS topic_slug, t.title AS topic_title
-FROM context_windows mine
-JOIN context_window_topics mt ON mt.window_id = mine.id
-JOIN context_window_topics ot ON ot.topic_slug = mt.topic_slug AND ot.tenant_id = mt.tenant_id AND ot.window_id <> mine.id
+FROM source_topics mt
+JOIN context_window_topics ot ON ot.topic_slug = mt.topic_slug AND ot.tenant_id = mt.tenant_id
 JOIN context_windows cw ON cw.id = ot.window_id AND NOT cw.stale AND cw.kind = 'window'
 JOIN videos v ON v.id = cw.video_id AND v.tenant_id = ot.tenant_id
-JOIN videos mv ON mv.id = mine.video_id AND mv.tenant_id = mt.tenant_id
 JOIN topics t ON t.tenant_id = ot.tenant_id AND t.slug = ot.topic_slug
-WHERE mine.video_id = $1
-  AND NOT mine.stale
-  AND v.id <> mine.video_id
-  AND v.channel_row_id IS DISTINCT FROM mv.channel_row_id
-ORDER BY cw.updated_at DESC, cw.id
+WHERE v.id <> $1
+  AND v.channel_row_id IS DISTINCT FROM mt.channel_row_id
+ORDER BY cw.updated_at DESC, cw.id, t.slug
 LIMIT $2
 `
 
@@ -303,20 +308,23 @@ type ListTopicNeighborsForVideoRow struct {
 
 // ListTopicNeighborsForVideo
 //
+//	WITH source_topics AS (
+//	    SELECT DISTINCT mt.tenant_id, mt.topic_slug, mv.channel_row_id
+//	    FROM context_windows mine
+//	    JOIN context_window_topics mt ON mt.window_id = mine.id
+//	    JOIN videos mv ON mv.id = mine.video_id AND mv.tenant_id = mt.tenant_id
+//	    WHERE mine.video_id = $1 AND NOT mine.stale
+//	)
 //	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title,
 //	       v.title AS video_title, v.uploader, t.slug AS topic_slug, t.title AS topic_title
-//	FROM context_windows mine
-//	JOIN context_window_topics mt ON mt.window_id = mine.id
-//	JOIN context_window_topics ot ON ot.topic_slug = mt.topic_slug AND ot.tenant_id = mt.tenant_id AND ot.window_id <> mine.id
+//	FROM source_topics mt
+//	JOIN context_window_topics ot ON ot.topic_slug = mt.topic_slug AND ot.tenant_id = mt.tenant_id
 //	JOIN context_windows cw ON cw.id = ot.window_id AND NOT cw.stale AND cw.kind = 'window'
 //	JOIN videos v ON v.id = cw.video_id AND v.tenant_id = ot.tenant_id
-//	JOIN videos mv ON mv.id = mine.video_id AND mv.tenant_id = mt.tenant_id
 //	JOIN topics t ON t.tenant_id = ot.tenant_id AND t.slug = ot.topic_slug
-//	WHERE mine.video_id = $1
-//	  AND NOT mine.stale
-//	  AND v.id <> mine.video_id
-//	  AND v.channel_row_id IS DISTINCT FROM mv.channel_row_id
-//	ORDER BY cw.updated_at DESC, cw.id
+//	WHERE v.id <> $1
+//	  AND v.channel_row_id IS DISTINCT FROM mt.channel_row_id
+//	ORDER BY cw.updated_at DESC, cw.id, t.slug
 //	LIMIT $2
 func (q *Queries) ListTopicNeighborsForVideo(ctx context.Context, arg *ListTopicNeighborsForVideoParams) ([]*ListTopicNeighborsForVideoRow, error) {
 	rows, err := q.db.Query(ctx, listTopicNeighborsForVideo, arg.VideoID, arg.PageLimit)
@@ -337,6 +345,112 @@ func (q *Queries) ListTopicNeighborsForVideo(ctx context.Context, arg *ListTopic
 			&i.Uploader,
 			&i.TopicSlug,
 			&i.TopicTitle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTopicShorts = `-- name: ListTopicShorts :many
+SELECT s.id, s.video_id, s.start_ts, s.end_ts, s.title, s.hook,
+       v.title AS video_title, v.uploader, v.channel_row_id
+FROM context_window_topics cwt
+JOIN context_windows parent
+  ON parent.id = cwt.window_id AND NOT parent.stale AND parent.kind = 'window'
+JOIN context_windows s
+  ON s.parent_id = parent.id AND s.video_id = parent.video_id AND NOT s.stale AND s.kind = 'short'
+JOIN videos v ON v.id = s.video_id AND v.tenant_id = cwt.tenant_id
+WHERE cwt.tenant_id = $1
+  AND cwt.topic_slug = $2
+  AND (s.end_ts - s.start_ts) BETWEEN 8 AND 50
+  -- The spoken line (or the short title, when there is no hook) has to name
+  -- this subject. A parent chapter can be tagged with the topic and still
+  -- contain a tangent, and those tangents are not a cross-video track.
+  AND EXISTS (
+    SELECT 1 FROM topic_aliases a
+    WHERE a.tenant_id = cwt.tenant_id
+      AND a.topic_slug = cwt.topic_slug
+      AND length(replace(a.alias_norm, '-', '')) >= 3
+      AND (
+        '-' || regexp_replace(lower(
+          CASE WHEN btrim(s.hook) <> '' THEN s.hook ELSE s.title END
+        ), '[^a-z0-9]+', '-', 'g') || '-'
+      ) LIKE '%-' || a.alias_norm || '-%'
+  )
+ORDER BY s.updated_at DESC, s.id
+LIMIT 80
+`
+
+type ListTopicShortsParams struct {
+	TenantID pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	Slug     string      `db:"slug" json:"Slug"`
+}
+
+type ListTopicShortsRow struct {
+	ID           pgtype.UUID `db:"id" json:"ID"`
+	VideoID      pgtype.UUID `db:"video_id" json:"VideoID"`
+	StartTs      float64     `db:"start_ts" json:"StartTs"`
+	EndTs        float64     `db:"end_ts" json:"EndTs"`
+	Title        string      `db:"title" json:"Title"`
+	Hook         string      `db:"hook" json:"Hook"`
+	VideoTitle   string      `db:"video_title" json:"VideoTitle"`
+	Uploader     string      `db:"uploader" json:"Uploader"`
+	ChannelRowID pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+}
+
+// ListTopicShorts
+//
+//	SELECT s.id, s.video_id, s.start_ts, s.end_ts, s.title, s.hook,
+//	       v.title AS video_title, v.uploader, v.channel_row_id
+//	FROM context_window_topics cwt
+//	JOIN context_windows parent
+//	  ON parent.id = cwt.window_id AND NOT parent.stale AND parent.kind = 'window'
+//	JOIN context_windows s
+//	  ON s.parent_id = parent.id AND s.video_id = parent.video_id AND NOT s.stale AND s.kind = 'short'
+//	JOIN videos v ON v.id = s.video_id AND v.tenant_id = cwt.tenant_id
+//	WHERE cwt.tenant_id = $1
+//	  AND cwt.topic_slug = $2
+//	  AND (s.end_ts - s.start_ts) BETWEEN 8 AND 50
+//	  -- The spoken line (or the short title, when there is no hook) has to name
+//	  -- this subject. A parent chapter can be tagged with the topic and still
+//	  -- contain a tangent, and those tangents are not a cross-video track.
+//	  AND EXISTS (
+//	    SELECT 1 FROM topic_aliases a
+//	    WHERE a.tenant_id = cwt.tenant_id
+//	      AND a.topic_slug = cwt.topic_slug
+//	      AND length(replace(a.alias_norm, '-', '')) >= 3
+//	      AND (
+//	        '-' || regexp_replace(lower(
+//	          CASE WHEN btrim(s.hook) <> '' THEN s.hook ELSE s.title END
+//	        ), '[^a-z0-9]+', '-', 'g') || '-'
+//	      ) LIKE '%-' || a.alias_norm || '-%'
+//	  )
+//	ORDER BY s.updated_at DESC, s.id
+//	LIMIT 80
+func (q *Queries) ListTopicShorts(ctx context.Context, arg *ListTopicShortsParams) ([]*ListTopicShortsRow, error) {
+	rows, err := q.db.Query(ctx, listTopicShorts, arg.TenantID, arg.Slug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTopicShortsRow
+	for rows.Next() {
+		var i ListTopicShortsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.VideoID,
+			&i.StartTs,
+			&i.EndTs,
+			&i.Title,
+			&i.Hook,
+			&i.VideoTitle,
+			&i.Uploader,
+			&i.ChannelRowID,
 		); err != nil {
 			return nil, err
 		}
@@ -377,8 +491,10 @@ func (q *Queries) ListTopicTenants(ctx context.Context) ([]pgtype.UUID, error) {
 
 const listTopicWindows = `-- name: ListTopicWindows :many
 SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary,
-       v.title AS video_title, v.uploader, v.channel_row_id,
-       cwt.match_kind, cwt.raw, t.slug AS topic_slug, t.title AS topic_title
+       v.title AS video_title, v.uploader, v.channel_row_id, v.upload_date,
+       cwt.match_kind, cwt.raw, t.slug AS topic_slug, t.title AS topic_title,
+       COALESCE(cwt.match_score, 0)::float8 AS match_score,
+       cwt.match_reason, cwt.suggested_topic, cwt.suggested_label, cwt.kept
 FROM context_window_topics cwt
 JOIN context_windows cw ON cw.id = cwt.window_id
 JOIN videos v ON v.id = cw.video_id AND v.tenant_id = cwt.tenant_id
@@ -397,26 +513,34 @@ type ListTopicWindowsParams struct {
 }
 
 type ListTopicWindowsRow struct {
-	ID           pgtype.UUID `db:"id" json:"ID"`
-	VideoID      pgtype.UUID `db:"video_id" json:"VideoID"`
-	StartTs      float64     `db:"start_ts" json:"StartTs"`
-	EndTs        float64     `db:"end_ts" json:"EndTs"`
-	Title        string      `db:"title" json:"Title"`
-	Summary      string      `db:"summary" json:"Summary"`
-	VideoTitle   string      `db:"video_title" json:"VideoTitle"`
-	Uploader     string      `db:"uploader" json:"Uploader"`
-	ChannelRowID pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
-	MatchKind    string      `db:"match_kind" json:"MatchKind"`
-	Raw          string      `db:"raw" json:"Raw"`
-	TopicSlug    string      `db:"topic_slug" json:"TopicSlug"`
-	TopicTitle   string      `db:"topic_title" json:"TopicTitle"`
+	ID             pgtype.UUID `db:"id" json:"ID"`
+	VideoID        pgtype.UUID `db:"video_id" json:"VideoID"`
+	StartTs        float64     `db:"start_ts" json:"StartTs"`
+	EndTs          float64     `db:"end_ts" json:"EndTs"`
+	Title          string      `db:"title" json:"Title"`
+	Summary        string      `db:"summary" json:"Summary"`
+	VideoTitle     string      `db:"video_title" json:"VideoTitle"`
+	Uploader       string      `db:"uploader" json:"Uploader"`
+	ChannelRowID   pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+	UploadDate     pgtype.Date `db:"upload_date" json:"UploadDate"`
+	MatchKind      string      `db:"match_kind" json:"MatchKind"`
+	Raw            string      `db:"raw" json:"Raw"`
+	TopicSlug      string      `db:"topic_slug" json:"TopicSlug"`
+	TopicTitle     string      `db:"topic_title" json:"TopicTitle"`
+	MatchScore     float64     `db:"match_score" json:"MatchScore"`
+	MatchReason    string      `db:"match_reason" json:"MatchReason"`
+	SuggestedTopic string      `db:"suggested_topic" json:"SuggestedTopic"`
+	SuggestedLabel string      `db:"suggested_label" json:"SuggestedLabel"`
+	Kept           bool        `db:"kept" json:"Kept"`
 }
 
 // ListTopicWindows
 //
 //	SELECT cw.id, cw.video_id, cw.start_ts, cw.end_ts, cw.title, cw.summary,
-//	       v.title AS video_title, v.uploader, v.channel_row_id,
-//	       cwt.match_kind, cwt.raw, t.slug AS topic_slug, t.title AS topic_title
+//	       v.title AS video_title, v.uploader, v.channel_row_id, v.upload_date,
+//	       cwt.match_kind, cwt.raw, t.slug AS topic_slug, t.title AS topic_title,
+//	       COALESCE(cwt.match_score, 0)::float8 AS match_score,
+//	       cwt.match_reason, cwt.suggested_topic, cwt.suggested_label, cwt.kept
 //	FROM context_window_topics cwt
 //	JOIN context_windows cw ON cw.id = cwt.window_id
 //	JOIN videos v ON v.id = cw.video_id AND v.tenant_id = cwt.tenant_id
@@ -445,10 +569,16 @@ func (q *Queries) ListTopicWindows(ctx context.Context, arg *ListTopicWindowsPar
 			&i.VideoTitle,
 			&i.Uploader,
 			&i.ChannelRowID,
+			&i.UploadDate,
 			&i.MatchKind,
 			&i.Raw,
 			&i.TopicSlug,
 			&i.TopicTitle,
+			&i.MatchScore,
+			&i.MatchReason,
+			&i.SuggestedTopic,
+			&i.SuggestedLabel,
+			&i.Kept,
 		); err != nil {
 			return nil, err
 		}

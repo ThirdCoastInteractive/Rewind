@@ -3,11 +3,14 @@ package content
 import (
 	"log/slog"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/discard"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
@@ -41,6 +44,7 @@ func HandleVideoCutPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 			Title:     videoData.Title,
 			Info:      videoData.Info,
 			SpoolDir:  "",
+			VideoPath: common.DerefString(videoRow.VideoPath),
 			CreatedAt: videoData.VideoCreatedAt.Time.Format("January 2, 2006 at 3:04 PM"),
 		}
 
@@ -59,6 +63,12 @@ func HandleVideoCutPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 			keybindings = common.KeybindingsRowsToMap(rows)
 		}
 
-		return templates.VideoCutPage(video, clips, username, keybindings).Render(c.Request().Context(), c.Response())
+		discardRecords, err := discard.New(dbc.Pool).List(c.Request().Context(), userUUID.String(), uuid.UUID(videoUUID.Bytes))
+		if err != nil {
+			slog.Warn("failed to fetch video discards", "error", err, "video_id", videoUUID)
+		}
+		ctx := components.WithClipViewer(c.Request().Context(), userUUID, sm.GetAccessLevel(c.Request()) == auth.AccessAdmin || common.LiveWorkspaceWrite())
+		ctx = components.WithClipDiscards(ctx, discardRecords)
+		return templates.VideoCutPage(video, clips, username, keybindings).Render(ctx, c.Response())
 	}
 }

@@ -14,17 +14,27 @@ import (
 	"log/slog"
 
 	"thirdcoast.systems/rewind/cmd/web/auth"
+	"thirdcoast.systems/rewind/cmd/web/handlers/content"
 	"thirdcoast.systems/rewind/cmd/web/internal/web"
 	"thirdcoast.systems/rewind/internal/application"
 	"thirdcoast.systems/rewind/internal/config"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/editorial"
+	"thirdcoast.systems/rewind/internal/encode"
+	"thirdcoast.systems/rewind/internal/mcp"
+	"thirdcoast.systems/rewind/internal/schedule"
+	"thirdcoast.systems/rewind/internal/setup"
 	"thirdcoast.systems/rewind/internal/turn"
+	"thirdcoast.systems/rewind/internal/webhooks"
 	"thirdcoast.systems/rewind/pkg/plugin"
 	"thirdcoast.systems/rewind/pkg/plugin/builtin"
 )
 
 // StartWeb serves the Rewind UI. Plugins must already be Use'd, or Defaults fill gaps.
 func StartWeb(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Config, providers ...*turn.Provider) error {
+	if err := application.ValidateProcessSecrets(); err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
 	encMgr, err := application.InitEncryptionManager()
 	if err != nil {
 		return fmt.Errorf("initialize encryption manager: %w", err)
@@ -37,6 +47,9 @@ func StartWeb(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Conf
 	builtin.Defaults(dbc)
 	if plugin.Auth() == nil || plugin.Blobs() == nil {
 		return fmt.Errorf("plugin auth and blob are required")
+	}
+	if err := setup.Prepare(ctx, dbc); err != nil {
+		return fmt.Errorf("prepare setup token: %w", err)
 	}
 
 	e, err := web.NewWebserver(ctx, dbc, encMgr, sessionMgr, providers...)
@@ -63,6 +76,15 @@ func StartWeb(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Conf
 		_ = e.Shutdown(shutdownCtx)
 	}()
 
+	go webhooks.Run(ctx, dbc, encMgr)
+	if plugin.LiveIngest() == nil {
+		go mcp.RunEditorialPreviews(ctx, dbc)
+		go editorial.RunModelBenchmarks(ctx, dbc)
+	}
+	go runTimelineBuilds(ctx, dbc)
+	go content.WarmReviewTimings(ctx, dbc)
+	go encode.WarmQueuedExportTimings(ctx, dbc)
+
 	slog.Info("Listening", "addr", addr)
 	if err := e.Start(addr); err != nil {
 		if errors.Is(err, http.ErrServerClosed) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -71,4 +93,29 @@ func StartWeb(ctx context.Context, dbc *db.DatabaseConnection, conf *config.Conf
 		return err
 	}
 	return nil
+}
+
+func runTimelineBuilds(ctx context.Context, dbc *db.DatabaseConnection) {
+	run := func() {
+		if err := schedule.EnsureTimelineBuilds(ctx, dbc, time.Now()); err != nil {
+			slog.Error("timeline series builds", "error", err)
+		}
+		if err := schedule.EnsureApprovedExports(ctx, dbc, time.Now()); err != nil {
+			slog.Error("approved exports", "error", err)
+		}
+		if err := schedule.PublishApproved(ctx, dbc); err != nil {
+			slog.Error("approved publish", "error", err)
+		}
+	}
+	run()
+	tick := time.NewTicker(15 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			run()
+		}
+	}
 }

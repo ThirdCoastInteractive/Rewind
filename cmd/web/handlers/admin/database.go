@@ -15,16 +15,16 @@ import (
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
+func sqlcQueries(q any) *db.Queries { return db.Adapt(q) }
+
+func sqlcAssign(dest any, src any) error { return db.Assign(dest, src) }
+
 const (
 	activitySQL = `
 SELECT COALESCE(state, '(none)') AS state, count(*)::bigint
 FROM pg_stat_activity
 GROUP BY state
 ORDER BY count(*) DESC`
-
-	extensionSQL = `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements')`
-
-	statsResetSQL = `SELECT stats_reset FROM pg_stat_statements_info`
 
 	resetStatementsSQL = `SELECT pg_stat_statements_reset()`
 )
@@ -122,7 +122,16 @@ func loadDatabasePage(ctx context.Context, dbc *db.DatabaseConnection, sort stri
 	}
 
 	var installed bool
-	if err = dbc.QueryRow(ctx, extensionSQL).Scan(&installed); err != nil {
+	if err = func() error {
+		v, err := sqlcQueries(dbc).Extension(ctx)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&installed, v); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
 		slog.Error("pg_stat_statements extension check failed", "error", err)
 		page.StatementsMissing = true
 		return page
@@ -133,7 +142,16 @@ func loadDatabasePage(ctx context.Context, dbc *db.DatabaseConnection, sort stri
 	}
 
 	var resetAt time.Time
-	if err = dbc.QueryRow(ctx, statsResetSQL).Scan(&resetAt); err == nil && !resetAt.IsZero() {
+	if err = func() error {
+		v, err := sqlcQueries(dbc).StatsReset(ctx)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&resetAt, v); err != nil {
+			return err
+		}
+		return nil
+	}(); err == nil && !resetAt.IsZero() {
 		page.StatsReset = resetAt.UTC().Format("2006-01-02 15:04 UTC")
 	}
 

@@ -52,8 +52,8 @@ func Container(width string) templ.Component {
 		}
 		ctx = templ.ClearChildren(ctx)
 		var templ_7745c5c3_Var2 = []any{"mx-auto w-full",
-			templ.KV("px-2 py-1", width != "full"),
-			templ.KV("px-4 py-2 h-full", width == "full"),
+			templ.KV("px-4 py-6 sm:px-6 lg:px-8", width != "full"),
+			templ.KV("px-4 py-4 h-full", width == "full"),
 			templ.KV("max-w-7xl", width == "" || width == "normal"),
 			templ.KV("max-w-wide", width == "wide"),
 			templ.KV("max-w-ultra", width == "ultra"),

@@ -30,6 +30,22 @@ func (q *Queries) ClearClipExportPID(ctx context.Context, id pgtype.UUID) error 
 	return err
 }
 
+const clipExportSourceForCensor = `-- name: ClipExportSourceForCensor :one
+SELECT c.video_id FROM clip_exports e JOIN clips c ON c.id = e.clip_id
+WHERE e.id = $1
+`
+
+// ClipExportSourceForCensor
+//
+//	SELECT c.video_id FROM clip_exports e JOIN clips c ON c.id = e.clip_id
+//	WHERE e.id = $1
+func (q *Queries) ClipExportSourceForCensor(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, clipExportSourceForCensor, id)
+	var video_id pgtype.UUID
+	err := row.Scan(&video_id)
+	return video_id, err
+}
+
 const countClipExports = `-- name: CountClipExports :one
 SELECT COUNT(*) FROM clip_exports
 `
@@ -54,7 +70,8 @@ INSERT INTO clips (
     description,
     color,
     tags,
-    created_by
+    created_by,
+    created_by_agent
 ) VALUES (
     $1,
     $2,
@@ -64,20 +81,22 @@ INSERT INTO clips (
     $6,
     $7,
     $8,
-    $9
-) RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref
+    $9,
+    COALESCE(NULLIF($10::text,''),'manual')
+) RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent
 `
 
 type CreateClipParams struct {
-	VideoID     pgtype.UUID `db:"video_id" json:"VideoID"`
-	StartTs     float64     `db:"start_ts" json:"StartTs"`
-	EndTs       float64     `db:"end_ts" json:"EndTs"`
-	Duration    float64     `db:"duration" json:"Duration"`
-	Title       string      `db:"title" json:"Title"`
-	Description string      `db:"description" json:"Description"`
-	Color       string      `db:"color" json:"Color"`
-	Tags        []byte      `db:"tags" json:"Tags"`
-	CreatedBy   pgtype.UUID `db:"created_by" json:"CreatedBy"`
+	VideoID        pgtype.UUID `db:"video_id" json:"VideoID"`
+	StartTs        float64     `db:"start_ts" json:"StartTs"`
+	EndTs          float64     `db:"end_ts" json:"EndTs"`
+	Duration       float64     `db:"duration" json:"Duration"`
+	Title          string      `db:"title" json:"Title"`
+	Description    string      `db:"description" json:"Description"`
+	Color          string      `db:"color" json:"Color"`
+	Tags           []byte      `db:"tags" json:"Tags"`
+	CreatedBy      pgtype.UUID `db:"created_by" json:"CreatedBy"`
+	CreatedByAgent string      `db:"created_by_agent" json:"CreatedByAgent"`
 }
 
 // CreateClip
@@ -91,7 +110,8 @@ type CreateClipParams struct {
 //	    description,
 //	    color,
 //	    tags,
-//	    created_by
+//	    created_by,
+//	    created_by_agent
 //	) VALUES (
 //	    $1,
 //	    $2,
@@ -101,8 +121,9 @@ type CreateClipParams struct {
 //	    $6,
 //	    $7,
 //	    $8,
-//	    $9
-//	) RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref
+//	    $9,
+//	    COALESCE(NULLIF($10::text,''),'manual')
+//	) RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent
 func (q *Queries) CreateClip(ctx context.Context, arg *CreateClipParams) (*Clip, error) {
 	row := q.db.QueryRow(ctx, createClip,
 		arg.VideoID,
@@ -114,6 +135,7 @@ func (q *Queries) CreateClip(ctx context.Context, arg *CreateClipParams) (*Clip,
 		arg.Color,
 		arg.Tags,
 		arg.CreatedBy,
+		arg.CreatedByAgent,
 	)
 	var i Clip
 	err := row.Scan(
@@ -134,6 +156,8 @@ func (q *Queries) CreateClip(ctx context.Context, arg *CreateClipParams) (*Clip,
 		&i.ShotList,
 		&i.Source,
 		&i.SourceRef,
+		&i.ArchivedAt,
+		&i.CreatedByAgent,
 	)
 	return &i, err
 }
@@ -238,6 +262,17 @@ func (q *Queries) DeleteClipsByVideo(ctx context.Context, videoID pgtype.UUID) e
 
 const findAndLockPendingClipExport = `-- name: FindAndLockPendingClipExport :one
 
+WITH exhausted AS (
+    UPDATE clip_exports
+    SET status='error',
+        last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at=NULL, locked_by='', updated_at=NOW()
+    WHERE id IN (
+        SELECT id FROM clip_exports WHERE status='queued' AND attempts>=5
+        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+)
 UPDATE clip_exports
 SET status = 'processing',
     locked_at = NOW(),
@@ -248,6 +283,7 @@ SET status = 'processing',
 WHERE id = (
     SELECT id FROM clip_exports
     WHERE status = 'queued'
+      AND attempts < 5
       AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
     ORDER BY created_at ASC
     LIMIT 1
@@ -272,6 +308,17 @@ type FindAndLockPendingClipExportRow struct {
 // Atomically find the oldest queued export and lock it for processing.
 // Uses FOR UPDATE SKIP LOCKED so concurrent workers never claim the same row.
 //
+//	WITH exhausted AS (
+//	    UPDATE clip_exports
+//	    SET status='error',
+//	        last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        locked_at=NULL, locked_by='', updated_at=NOW()
+//	    WHERE id IN (
+//	        SELECT id FROM clip_exports WHERE status='queued' AND attempts>=5
+//	        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	    )
+//	    RETURNING id
+//	)
 //	UPDATE clip_exports
 //	SET status = 'processing',
 //	    locked_at = NOW(),
@@ -282,6 +329,7 @@ type FindAndLockPendingClipExportRow struct {
 //	WHERE id = (
 //	    SELECT id FROM clip_exports
 //	    WHERE status = 'queued'
+//	      AND attempts < 5
 //	      AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
 //	    ORDER BY created_at ASC
 //	    LIMIT 1
@@ -306,13 +354,15 @@ func (q *Queries) FindAndLockPendingClipExport(ctx context.Context, lockedBy *st
 const findOrCreatePendingClipExport = `-- name: FindOrCreatePendingClipExport :one
 SELECT id, status, progress_pct, file_path
 FROM clip_exports
-WHERE clip_id = $1
-  AND created_by = $2
-  AND format = $3
-  AND variant = $4
-  AND status IN ('queued', 'processing')
-  AND updated_at > NOW() - INTERVAL '5 minutes'
-ORDER BY created_at DESC
+WHERE clip_exports.clip_id = $1
+  AND clip_exports.created_by = $2
+  AND clip_exports.format = $3
+  AND clip_exports.variant = $4
+  AND clip_exports.spec IS NOT DISTINCT FROM $5::jsonb
+  AND clip_exports.clip_updated_at >= (SELECT clips.updated_at FROM clips WHERE clips.id = $1)
+  AND clip_exports.status IN ('queued', 'processing')
+  AND clip_exports.updated_at > NOW() - INTERVAL '5 minutes'
+ORDER BY clip_exports.created_at DESC
 LIMIT 1
 `
 
@@ -321,6 +371,7 @@ type FindOrCreatePendingClipExportParams struct {
 	CreatedBy pgtype.UUID `db:"created_by" json:"CreatedBy"`
 	Format    string      `db:"format" json:"Format"`
 	Variant   string      `db:"variant" json:"Variant"`
+	Spec      []byte      `db:"spec" json:"Spec"`
 }
 
 type FindOrCreatePendingClipExportRow struct {
@@ -334,13 +385,15 @@ type FindOrCreatePendingClipExportRow struct {
 //
 //	SELECT id, status, progress_pct, file_path
 //	FROM clip_exports
-//	WHERE clip_id = $1
-//	  AND created_by = $2
-//	  AND format = $3
-//	  AND variant = $4
-//	  AND status IN ('queued', 'processing')
-//	  AND updated_at > NOW() - INTERVAL '5 minutes'
-//	ORDER BY created_at DESC
+//	WHERE clip_exports.clip_id = $1
+//	  AND clip_exports.created_by = $2
+//	  AND clip_exports.format = $3
+//	  AND clip_exports.variant = $4
+//	  AND clip_exports.spec IS NOT DISTINCT FROM $5::jsonb
+//	  AND clip_exports.clip_updated_at >= (SELECT clips.updated_at FROM clips WHERE clips.id = $1)
+//	  AND clip_exports.status IN ('queued', 'processing')
+//	  AND clip_exports.updated_at > NOW() - INTERVAL '5 minutes'
+//	ORDER BY clip_exports.created_at DESC
 //	LIMIT 1
 func (q *Queries) FindOrCreatePendingClipExport(ctx context.Context, arg *FindOrCreatePendingClipExportParams) (*FindOrCreatePendingClipExportRow, error) {
 	row := q.db.QueryRow(ctx, findOrCreatePendingClipExport,
@@ -348,6 +401,7 @@ func (q *Queries) FindOrCreatePendingClipExport(ctx context.Context, arg *FindOr
 		arg.CreatedBy,
 		arg.Format,
 		arg.Variant,
+		arg.Spec,
 	)
 	var i FindOrCreatePendingClipExportRow
 	err := row.Scan(
@@ -451,6 +505,7 @@ WHERE clip_exports.clip_id = $1
   AND clip_exports.format = $3
   AND clip_exports.variant = $4
   AND clip_exports.status = 'ready'
+  AND clip_exports.spec IS NOT DISTINCT FROM $5::jsonb
   AND clip_exports.clip_updated_at >= (SELECT clips.updated_at FROM clips WHERE clips.id = $1)
 ORDER BY clip_exports.created_at DESC
 LIMIT 1
@@ -461,6 +516,7 @@ type FindReusableClipExportParams struct {
 	CreatedBy pgtype.UUID `db:"created_by" json:"CreatedBy"`
 	Format    string      `db:"format" json:"Format"`
 	Variant   string      `db:"variant" json:"Variant"`
+	Spec      []byte      `db:"spec" json:"Spec"`
 }
 
 type FindReusableClipExportRow struct {
@@ -477,6 +533,7 @@ type FindReusableClipExportRow struct {
 //	  AND clip_exports.format = $3
 //	  AND clip_exports.variant = $4
 //	  AND clip_exports.status = 'ready'
+//	  AND clip_exports.spec IS NOT DISTINCT FROM $5::jsonb
 //	  AND clip_exports.clip_updated_at >= (SELECT clips.updated_at FROM clips WHERE clips.id = $1)
 //	ORDER BY clip_exports.created_at DESC
 //	LIMIT 1
@@ -486,6 +543,7 @@ func (q *Queries) FindReusableClipExport(ctx context.Context, arg *FindReusableC
 		arg.CreatedBy,
 		arg.Format,
 		arg.Variant,
+		arg.Spec,
 	)
 	var i FindReusableClipExportRow
 	err := row.Scan(&i.ID, &i.FilePath)
@@ -566,13 +624,13 @@ func (q *Queries) FinishClipExportReady(ctx context.Context, arg *FinishClipExpo
 }
 
 const getClip = `-- name: GetClip :one
-SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref FROM clips
+SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent FROM clips
 WHERE id = $1
 `
 
 // GetClip
 //
-//	SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref FROM clips
+//	SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent FROM clips
 //	WHERE id = $1
 func (q *Queries) GetClip(ctx context.Context, id pgtype.UUID) (*Clip, error) {
 	row := q.db.QueryRow(ctx, getClip, id)
@@ -595,6 +653,8 @@ func (q *Queries) GetClip(ctx context.Context, id pgtype.UUID) (*Clip, error) {
 		&i.ShotList,
 		&i.Source,
 		&i.SourceRef,
+		&i.ArchivedAt,
+		&i.CreatedByAgent,
 	)
 	return &i, err
 }
@@ -1016,14 +1076,14 @@ func (q *Queries) ListClipExportsForAdmin(ctx context.Context, arg *ListClipExpo
 }
 
 const listClipsByVideo = `-- name: ListClipsByVideo :many
-SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref FROM clips
+SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent FROM clips
 WHERE video_id = $1
 ORDER BY start_ts ASC
 `
 
 // ListClipsByVideo
 //
-//	SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref FROM clips
+//	SELECT id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent FROM clips
 //	WHERE video_id = $1
 //	ORDER BY start_ts ASC
 func (q *Queries) ListClipsByVideo(ctx context.Context, videoID pgtype.UUID) ([]*Clip, error) {
@@ -1053,6 +1113,8 @@ func (q *Queries) ListClipsByVideo(ctx context.Context, videoID pgtype.UUID) ([]
 			&i.ShotList,
 			&i.Source,
 			&i.SourceRef,
+			&i.ArchivedAt,
+			&i.CreatedByAgent,
 		); err != nil {
 			return nil, err
 		}
@@ -1226,7 +1288,7 @@ SET
     filter_stack = COALESCE($8, filter_stack),
     updated_at = NOW()
 WHERE id = $9
-RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref
+RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent
 `
 
 type UpdateClipParams struct {
@@ -1255,7 +1317,7 @@ type UpdateClipParams struct {
 //	    filter_stack = COALESCE($8, filter_stack),
 //	    updated_at = NOW()
 //	WHERE id = $9
-//	RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref
+//	RETURNING id, video_id, start_ts, end_ts, duration, created_at, updated_at, created_by, title, description, color, tags, crops, filter_stack, shot_list, source, source_ref, archived_at, created_by_agent
 func (q *Queries) UpdateClip(ctx context.Context, arg *UpdateClipParams) (*Clip, error) {
 	row := q.db.QueryRow(ctx, updateClip,
 		arg.StartTs,
@@ -1287,6 +1349,8 @@ func (q *Queries) UpdateClip(ctx context.Context, arg *UpdateClipParams) (*Clip,
 		&i.ShotList,
 		&i.Source,
 		&i.SourceRef,
+		&i.ArchivedAt,
+		&i.CreatedByAgent,
 	)
 	return &i, err
 }

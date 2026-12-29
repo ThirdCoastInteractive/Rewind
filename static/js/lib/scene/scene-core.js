@@ -58,6 +58,7 @@ function oklchToRGB(t) {
 
 export class SceneCore {
   constructor(canvas, opts = {}) {
+    this.resolveMediaSrc = typeof opts.resolveMediaSrc === 'function' ? opts.resolveMediaSrc : src => src;
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: false });
     // Transparent clear for OBS; opaque (black) for direct viewing.
     this.renderer.setClearColor(0x000000, opts.transparent ? 0 : 1);
@@ -791,7 +792,7 @@ export class SceneCore {
     v.playsInline = true;
     v.loop = false;
     v.preload = 'auto';
-    v.src = src;
+    v.src = this.resolveMediaSrc(src);
     const loading = () => {
       if (this._contentSrc === src) this._emitStatus('loading');
     };

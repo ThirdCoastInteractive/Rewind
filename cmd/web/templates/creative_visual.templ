@@ -1,0 +1,169 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+templ CreativeVisual() {
+	<template id="creative-visual-template">
+		<section class="cr-stack cv-visual" aria-label="Cast and visuals">
+			@components.TabList("Visual tools", nil) {
+				for _, tab := range []struct{ key, name string }{{"gallery", "Gallery"}, {"capture", "Capture"}, {"sheet", "Cast sheet"}, {"generate", "Generation"}, {"takes", "Takes"}} {
+					@components.TabButton(components.TabOptions{ID: "cv-" + tab.key, Controls: "cv-view", Selected: tab.key == "gallery"}, templ.Attributes{"data-v": "page", "data-id": tab.name}) {
+						{ tab.name }
+					}
+				}
+			}
+			@components.ActionFeedback("cv-feedback", "", false, templ.Attributes{"role": "status", "data-msg": ""})
+			<div id="cv-view" role="tabpanel" class="cr-stack"></div>
+		</section>
+		<template data-cv="gallery">
+			<div class="cr-stack">
+				@components.Toolbar("Find or add an asset", templ.Attributes{"class": "cv-filter"}) {
+					@components.SearchField("cv-search", "Search visuals", "Name, alias, costume or tag", "", templ.Attributes{"name": "filter"})
+					<select name="kind" aria-label="Asset type" class="ui-control"></select>
+					<select name="character" aria-label="Character" class="ui-control"></select>
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-v": "all"}) {
+						Show all people
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Icon: "plus", Size: "sm"}, templ.Attributes{"data-v": "new", "data-id": "character"}) {
+						Character
+					}
+					<details class="cv-add">
+						<summary class="ui-button ui-button-secondary ui-button-sm">Add asset</summary>
+						@components.Panel("", "", nil) {
+							for _, option := range []struct{ kind, name string }{{"skin","Skin"},{"expression","Expression"},{"reference","Reference"},{"style","Style"},{"location","Location"},{"prop","Prop"}} {
+								@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", FullWidth: true}, templ.Attributes{"data-v": "new", "data-id": option.kind}) {
+									{ option.name }
+								}
+							}
+						}
+					</details>
+				}
+				<div class="cr-grid" data-gallery></div>
+			</div>
+		</template>
+		<template data-cv="empty">
+			<div class="empty-state">
+				@components.Icon("images", "empty-state-icon")
+				<h3 class="empty-state-title">No visuals yet</h3>
+				<p class="empty-state-description">Add a character or capture a reference from an episode.</p>
+			</div>
+		</template>
+		<template data-cv="capture">
+			<form data-vform="capture" class="cr-stack">
+				<div class="cr-grid">
+					@components.FieldSelect(components.FieldOptions{ID: "cv-source", Label: "Project video"}, "video", nil)
+					@components.FieldInput(components.FieldOptions{ID: "cv-archive", Label: "Archive video ID"}, "archive", "text", "Or enter a video UUID", nil)
+					@components.FieldInput(components.FieldOptions{ID: "cv-seconds", Label: "Time in seconds"}, "seconds", "number", "0", templ.Attributes{"step": "0.000001", "min": "0"})
+				</div>
+				@components.Toolbar("Frame tools", nil) {
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "crop-simple"}, templ.Attributes{"data-v": "draw-crop"}) {
+						Draw a crop
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"data-v": "preview"}) {
+						Preview crop
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-v": "candidates"}) {
+						Find indexed faces · next minute
+					}
+				}
+				@components.Disclosure("Crop coordinates", false, nil) {
+					<div class="cr-grid">
+						for _, c := range []struct{ key, label, value string }{{"x","Left","0"},{"y","Top","0"},{"width","Width","1"},{"height","Height","1"}} {
+							@components.FieldInput(components.FieldOptions{ID: "cv-crop-" + c.key, Label: c.label, Value: c.value}, c.key, "number", "", templ.Attributes{"step": "0.001", "min": "0", "max": "1"})
+						}
+					</div>
+				}
+				<div data-candidates></div>
+				<div data-preview></div>
+				<div class="cr-grid" data-basic>
+					@components.FieldInput(components.FieldOptions{ID: "cv-reference-name", Label: "Reference name"}, "name", "text", "Defaults to the frame time", nil)
+				</div>
+				@components.Disclosure("People, expression, props and tags", false, nil) {
+					<div class="cr-grid" data-links>
+						@components.FieldInput(components.FieldOptions{ID: "cv-tags", Label: "Tags"}, "tags", "text", "Comma-separated tags", nil)
+					</div>
+				}
+				<div>
+					@components.FormButton("primary", "sm", "", false) {
+						Save reference
+					}
+				</div>
+			</form>
+		</template>
+		<template data-cv="compile">
+			<form data-vform="compile" class="cr-stack" data-signals="{_cvProvider:'video'}">
+				<div class="cr-grid">
+					@components.FieldSelect(components.FieldOptions{ID: "cv-shot", Label: "Shot"}, "shot", nil)
+					@components.FieldSelect(components.FieldOptions{ID: "cv-provider", Label: "Provider"}, "provider", templ.Attributes{"data-on:change": "$_cvProvider = el.value"}) {
+						<option value="video">Video · manual handoff</option>
+						<option value="image">Image · manual handoff</option>
+						<option value="background">Local SDXL · background</option>
+						<option value="clipart">Local SDXL · clipart</option>
+					}
+				</div>
+				<p class="ui-field-help" data-show="$_cvProvider === 'video' || $_cvProvider === 'image'">Download the request and approved references to submit them yourself.</p>
+				<p class="ui-field-help" data-show="$_cvProvider === 'background' || $_cvProvider === 'clipart'" style="display:none">Local SDXL uses text only and excludes the cast.</p>
+				@components.Disclosure("Show, model and dimensions", false, nil) {
+					<div class="cr-grid">
+						@components.FieldInput(components.FieldOptions{ID: "cv-show", Label: "Show"}, "show", "text", "Include preferences and lore", nil)
+						<div data-show="$_cvProvider === 'video' || $_cvProvider === 'image'">
+							@components.FieldInput(components.FieldOptions{ID: "cv-model", Label: "Model override"}, "model", "text", "Use the shot model", nil)
+						</div>
+						for _, c := range []struct{ key, label, value string }{{"seed","Seed","0"},{"width","Width","1024"},{"height","Height","576"}} {
+							@components.FieldInput(components.FieldOptions{ID: "cv-gen-" + c.key, Label: c.label, Value: c.value}, c.key, "number", "", templ.Attributes{"min": "0"})
+						}
+					</div>
+				}
+				<div>
+					@components.FormButton("primary", "sm", "", false) {
+						Compile prompt
+					}
+				</div>
+			</form>
+		</template>
+		<template data-cv="budget">
+			@components.Disclosure("Credit limits", false, nil) {
+				<form data-vform="budget" class="cr-stack">
+					<div class="cr-grid">
+						@components.FieldInput(components.FieldOptions{ID: "cv-credits", Label: "Starting credits"}, "credits", "number", "", templ.Attributes{"min": "0"})
+						@components.FieldInput(components.FieldOptions{ID: "cv-limit", Label: "Spend limit"}, "limit", "number", "", templ.Attributes{"min": "0"})
+						@components.FieldInput(components.FieldOptions{ID: "cv-parallel", Label: "Concurrent jobs"}, "max_active", "number", "", templ.Attributes{"min": "1"})
+					</div>
+					@components.CheckboxField(components.FieldOptions{ID: "cv-pause", Label: "Pause dispatch"}, "paused", false, nil)
+					<div>
+						@components.FormButton("secondary", "sm", "", false) {
+							Update budget
+						}
+					</div>
+				</form>
+			}
+		</template>
+		<template data-cv="panel">
+			@components.Panel("", "", nil)
+		</template>
+		<template data-cv="disclosure">
+			@components.Disclosure("", false, nil)
+		</template>
+		<template data-cv="button">
+			@components.Button("secondary", "sm", "", false)
+		</template>
+		<template data-cv="primary">
+			@components.Button("primary", "sm", "", false)
+		</template>
+		<template data-cv="submit">
+			@components.FormButton("primary", "sm", "", false)
+		</template>
+		<template data-cv="field">
+			@components.FieldInput(components.FieldOptions{Label: "Field"}, "value", "text", "", nil)
+		</template>
+		<template data-cv="textarea">
+			@components.FieldTextarea(components.FieldOptions{Label: "Field"}, "value", 3, "", nil)
+		</template>
+		<template data-cv="select">
+			@components.FieldSelect(components.FieldOptions{Label: "Field"}, "value", nil)
+		</template>
+		<template data-cv="check">
+			@components.CheckboxField(components.FieldOptions{Label: "Field"}, "value", false, nil)
+		</template>
+	</template>
+}

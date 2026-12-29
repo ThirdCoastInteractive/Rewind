@@ -1,0 +1,72 @@
+package components
+
+import "fmt"
+import "strings"
+
+// SpeakerBadge is an explicit identity mapping for an anonymous diarization label.
+type SpeakerBadge struct {
+	Speaker      string
+	DisplayName  string
+	PersonID     string
+	CreatorURL   string
+	WikiURL      string
+	Color        string
+	IsVoiceMatch bool
+	MatchScore   float64
+	// UnlinkAction is the click expression for an Unlink control on this chip.
+	// Empty leaves the chip read-only.
+	UnlinkAction string
+}
+
+// SpeakerAttribution carries verified identity chips for context windows.
+type SpeakerAttribution struct {
+	Status   string
+	ByWindow map[string][]SpeakerBadge
+}
+
+// SpeakerBadges renders a mapped speaker label with any linked creator or wiki identity.
+templ SpeakerBadges(speakers []SpeakerBadge) {
+	for _, speaker := range GroupSpeakerBadges(speakers) {
+		<span class="inline-flex flex-wrap items-center gap-1 border border-white/20 px-1.5 py-0.5 text-xs" style={ SpeakerBadgeStyle(speaker) }>
+			if swatch := SpeakerSwatchStyle(speaker.Color); swatch != "" {
+				<span class="inline-block h-3 w-3 shrink-0" style={ swatch } aria-hidden="true"></span>
+			}
+			if displayName := strings.TrimSpace(speaker.DisplayName); displayName != "" {
+				<span class="text-white/90" style={ SpeakerColorStyle(speaker.Color) }>{ displayName }</span>
+			} else {
+				<span class="font-mono text-white/70" style={ SpeakerColorStyle(speaker.Color) }>{ speaker.Speaker }</span>
+			}
+			if speaker.IsVoiceMatch {
+				<span class="border border-violet-300/30 px-1 text-violet-200" title={ fmt.Sprintf("Cosine similarity %.2f; this is a similarity score, not a probability.", speaker.MatchScore) }>Voice match · cosine { fmt.Sprintf("%.2f", speaker.MatchScore) }</span>
+			}
+			if speaker.CreatorURL != "" {
+				<a class="underline text-cyan-200" href={ templ.SafeURL(speaker.CreatorURL) }>Creator</a>
+			}
+			if speaker.WikiURL != "" {
+				<a class="underline text-cyan-200" href={ templ.SafeURL(speaker.WikiURL) }>Wiki</a>
+			}
+			if action := strings.TrimSpace(speaker.UnlinkAction); action != "" {
+				<button type="button" class="ghost-btn-sm" data-on:click={ action } aria-label={ "Unlink " + speakerChipLabel(speaker) }>Unlink</button>
+			}
+		</span>
+	}
+}
+
+// SpeakerAttributionNotice explains why linked speaker names are unavailable.
+templ SpeakerAttributionNotice(status string) {
+	if status != "" && status != "succeeded" {
+		<p class="border-l-2 border-amber-300/50 pl-2 text-xs text-amber-200" role="status">
+			if status == "stale" {
+				Speaker attribution is stale; linked identities are hidden.
+			} else if status == "unverified" {
+				Speaker source could not be verified; linked identities are hidden.
+			} else if status == "missing" {
+				No verified speaker attribution is available.
+			} else if status == "invalid" {
+				Speaker attribution could not be loaded; linked identities are hidden.
+			} else {
+				Speaker attribution is { status }; linked identities are hidden.
+			}
+		</p>
+	}
+}

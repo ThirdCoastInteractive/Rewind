@@ -28,6 +28,7 @@ type Result struct {
 	// would turn every non-matching transcript cue into a false-positive hit.
 	HasPositive bool
 	tokens      []token
+	libraryText bool
 }
 
 // Compile turns a search box value into tsquery + fallback strings.
@@ -36,9 +37,11 @@ func Compile(q string) Result {
 	if q == "" {
 		return Result{}
 	}
-	out := Result{Raw: q, WebSearch: q, Trigram: q}
-	tokens := splitTokens(q)
-	out.tokens = tokens
+	return compileTokens(q, splitTokens(q), false)
+}
+
+func compileTokens(q string, tokens []token, libraryText bool) Result {
+	out := Result{Raw: q, WebSearch: q, Trigram: q, tokens: tokens, libraryText: libraryText}
 	if len(tokens) == 0 {
 		return out
 	}
@@ -49,7 +52,11 @@ func Compile(q string) Result {
 		if tok.phrase {
 			quoted := make([]string, 0)
 			for _, w := range strings.Fields(tok.text) {
-				w = sanitizeLexeme(w)
+				if libraryText {
+					w = strings.ToLower(w) // library phrases already contain only letters and digits
+				} else {
+					w = sanitizeLexeme(w)
+				}
 				if w != "" {
 					quoted = append(quoted, w)
 				}
@@ -87,6 +94,10 @@ func Compile(q string) Result {
 func (r Result) Match(text string) bool {
 	if len(r.tokens) == 0 || !r.HasPositive {
 		return false
+	}
+	if r.libraryText {
+		// PostgreSQL splits contractions around the apostrophe.
+		text = strings.ReplaceAll(text, "'", " ")
 	}
 	words := textLexemes(text)
 	if len(words) == 0 {

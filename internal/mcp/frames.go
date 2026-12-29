@@ -41,14 +41,18 @@ func frameAsset(ctx context.Context, dbc *db.DatabaseConnection, id string) (fra
 		path = *v.VideoPath
 	}
 	duration := 0.0
-	if v.DurationSeconds != nil {
+	if v.IngestOpen {
+		if v.PlayableThrough != nil {
+			duration = *v.PlayableThrough
+		}
+	} else if v.DurationSeconds != nil {
 		duration = float64(*v.DurationSeconds)
 	}
 	asset, err := frames.Resolve(id, path, duration)
 	if err != nil {
 		return asset, err
 	}
-	if duration <= 0 && asset.File != "" {
+	if !v.IngestOpen && duration <= 0 && asset.File != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		probed, probeErr := ffmpeg.ProbeDuration(probeCtx, asset.File)
 		cancel()
@@ -62,16 +66,26 @@ func frameAsset(ctx context.Context, dbc *db.DatabaseConnection, id string) (fra
 	}
 	return asset, nil
 }
+
+const maxFrameTimestamps = 32
+
+func validateFrameCount(n int) error {
+	if n < 1 || n > maxFrameTimestamps {
+		return fmt.Errorf("request 1–%d timestamps", maxFrameTimestamps)
+	}
+	return nil
+}
+
 func registerFrameTools(srv *mcpsdk.Server, dbc *db.DatabaseConnection) {
-	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "get_video_frames", Description: "Inspect 1–8 timestamped JPEG frames. Detail decodes the full archived frame; preview crops existing seek sprites. Returns actual images and timestamp provenance. Never downloads media."}, func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *frameArgs) (*mcpsdk.CallToolResult, any, error) {
-		if len(a.Timestamps) < 1 || len(a.Timestamps) > 8 {
-			return nil, nil, fmt.Errorf("request 1–8 timestamps")
+	mcpsdk.AddTool(srv, &mcpsdk.Tool{Name: "get_video_frames", Description: "Inspect 1–32 timestamped JPEG frames. Uses a proxy when one exists; otherwise seeks the archive with input -ss, four frames at a time. Does not return a seek-sprite image. Each frame is capped at 10s and the call at 30s. Returns every image that succeeded plus a per-frame error. Never an empty success, and never downloads media."}, func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *frameArgs) (*mcpsdk.CallToolResult, any, error) {
+		if e := validateFrameCount(len(a.Timestamps)); e != nil {
+			return nil, nil, e
 		}
 		asset, e := frameAsset(ctx, dbc, a.VideoID)
 		if e != nil {
 			return nil, nil, e
 		}
-		fs, e := frames.Default.Get(ctx, asset, a.Timestamps, a.Quality, a.MaxWidth)
+		fs, e := frames.Default.GetVideoFrames(ctx, asset, a.Timestamps, a.Quality, a.MaxWidth)
 		if e != nil {
 			return nil, nil, e
 		}
@@ -156,5 +170,7 @@ func frameResult(fs []frames.Frame, sheet []byte) (*mcpsdk.CallToolResult, any, 
 		return nil, nil, e
 	}
 	content[0] = &mcpsdk.TextContent{Text: string(raw)}
+	// Zero images is a tool error even when the per-frame errors are listed.
+	// A Go error would drop that list; IsError keeps it on the result.
 	return &mcpsdk.CallToolResult{Content: content, IsError: success == 0}, out, nil
 }

@@ -1,0 +1,170 @@
+package templates
+
+import (
+	"fmt"
+	"strconv"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+templ appearanceFinderStyle() {
+	<style>
+ .appearance-finder{margin:0 0 24px;border:1px solid rgb(255 255 255/.16)}.appearance-finder>summary{padding:12px 16px;font-size:15px;font-weight:500;cursor:pointer}.appearance-finder-body{padding:0 16px 16px;max-width:760px}.appearance-form{display:grid;gap:16px}.appearance-show{display:grid;gap:6px;font-size:15px;max-width:440px}.appearance-show select{width:100%}.appearance-options{display:grid;gap:12px;font-size:15px}.appearance-choice{display:flex;gap:10px;align-items:center;line-height:1.5}.appearance-choice input{accent-color:white}.appearance-existing-limit{font-size:13px;margin-left:24px;max-width:260px}.appearance-existing-limit select{padding:5px 8px;min-height:0}.appearance-actions{display:flex;gap:12px;align-items:center}.appearance-preview{padding:12px;border-left:2px solid rgb(255 255 255/.4);font-size:15px;line-height:1.6}.appearance-campaign{padding:16px 0;border-bottom:1px solid rgb(255 255 255/.12);margin-bottom:16px}.appearance-campaign-head{display:flex;gap:16px;align-items:baseline;justify-content:space-between}.appearance-campaign h3{font-size:15px;font-weight:500}.appearance-campaign-controls{display:flex;gap:10px;font-size:13px}.appearance-campaign-controls button{text-decoration:underline;text-underline-offset:3px;color:rgb(255 255 255/.65)}.appearance-campaign progress{display:block;width:100%;height:3px;margin:12px 0;accent-color:#eee}.appearance-campaign p{font-size:13px;color:rgb(255 255 255/.55);margin-top:6px}.appearance-campaign-error{white-space:pre-wrap}.appearance-confirm{max-width:760px;margin:0 auto}.appearance-confirm h1{font-size:26px;margin-bottom:20px}.appearance-confirm .appearance-finder{border:0}.appearance-confirm .appearance-finder-body{padding:0}
+ </style>
+}
+
+templ PeopleAppearanceFinder(view AppearanceFinder) {
+	@appearanceFinderStyle()
+	for _,campaign:=range view.Campaigns {
+		@PeopleAppearanceCampaign(campaign, view.ReturnURL)
+	}
+	<details id="find-appearances" class="appearance-finder" open?={ view.Previewed || view.Error!="" }>
+		<summary>Find appearances</summary>
+		<div class="appearance-finder-body">
+			if view.PersonID!="" {
+				<p class="people-muted mb-3">Find { view.PersonName } in a selected show.</p>
+			}
+			if view.Error!="" {
+				<p role="alert" class="people-muted mb-3">{ view.Error }</p>
+			}
+			if len(view.Shows)==0 {
+				if view.PersonID!="" {
+					<p class="people-muted">No show is linked yet. <a href="#person-shows">Add a show</a> to find appearances.</p>
+				} else {
+					<p class="people-muted">No show is linked yet. Open a person to add their shows.</p>
+				}
+			} else if view.Previewed {
+				<div class="appearance-form">
+					for _,show:=range view.Shows {
+						if show.ID==view.SelectedShowID {
+							<p class="appearance-show">Show: { show.Name }</p>
+						}
+					}
+					<div class="appearance-preview">
+						if view.ScanExisting {
+							if view.Eligible==0 {
+								<p>No archived episodes linked to this show are available to match.</p>
+								<p>Assign episodes to this show on their video pages.</p>
+							} else {
+								<p>{ strconv.Itoa(view.Eligible) } existing episodes selected (up to { strconv.Itoa(view.MaxVideos) }).</p>
+							}
+						} else {
+							<p>Existing episodes will stay unchanged.</p>
+						}
+						if view.AutoNew {
+							<p>Only episodes added after enabling this rule will be matched automatically.</p>
+						}
+					</div>
+					<form method="POST" action="/people/appearances" class="appearance-actions">
+						<input type="hidden" name="show_id" value={ view.SelectedShowID }/>
+						<input type="hidden" name="person_id" value={ view.PersonID }/>
+						<input type="hidden" name="return_to" value={ view.ReturnURL }/>
+						<input type="hidden" name="max_videos" value={ strconv.Itoa(view.MaxVideos) }/>
+						if view.ScanExisting {
+							<input type="hidden" name="scan_existing" value="true"/>
+						}
+						if view.AutoNew {
+							<input type="hidden" name="auto_new" value="true"/>
+						}
+						<button type="submit" class="btn-primary btn-sm" disabled?={ view.ScanExisting && !view.AutoNew && view.Eligible==0 }>Start matching</button>
+						<a href={ templ.SafeURL(view.ReturnURL + "#find-appearances") } class="btn-ghost btn-sm">Change scope</a>
+					</form>
+				</div>
+			} else {
+				<form method="GET" action="/people/appearances/preview" class="appearance-form">
+					<input type="hidden" name="person_id" value={ view.PersonID }/>
+					<input type="hidden" name="return_to" value={ view.ReturnURL }/>
+					<label class="appearance-show">
+						Show
+						<select class="form-input" name="show_id" required>
+							<option value="">Choose a show</option>
+							for _,show:=range view.Shows {
+								<option value={ show.ID } selected?={ show.ID==view.SelectedShowID }>{ show.Name }</option>
+							}
+						</select>
+					</label>
+					<div class="appearance-options">
+						<div>
+							<label class="appearance-choice"><input type="checkbox" name="scan_existing" value="true" checked?={ view.ScanExisting }/>Find in existing episodes</label>
+							<label class="appearance-existing-limit">
+								Existing batch size
+								<select class="form-input" name="max_videos">
+									for _,limit:=range []int{1,10,20,50} {
+										<option value={ strconv.Itoa(limit) } selected?={ limit==view.MaxVideos }>Up to { strconv.Itoa(limit) } episodes</option>
+									}
+								</select>
+							</label>
+						</div>
+						<label class="appearance-choice"><input type="checkbox" name="auto_new" value="true" checked?={ view.AutoNew }/>Automatically match new episodes of this show</label>
+					</div>
+					<p class="people-muted">Uses saved voice references. Only the selected show's sound and speaker analysis will run.</p>
+					<p class="people-muted">Includes episodes assigned to this show, plus its channel’s episodes without a show assignment.</p>
+					<div class="appearance-actions">
+						<button type="submit" class="btn-ghost btn-sm">Preview scope</button>
+					</div>
+				</form>
+			}
+		</div>
+	</details>
+}
+
+templ PeopleAppearanceCampaign(campaign AppearanceCampaign, returnURL string) {
+	<article id={ "appearance-campaign-" + campaign.ID } class="appearance-campaign" data-on-interval__duration.15s={ appearanceCampaignRefresh(campaign, returnURL) }>
+		<div class="appearance-campaign-head">
+			<h3>{ campaign.ShowName } · { appearanceCampaignLabel(campaign) }</h3>
+			if campaign.State!="cancelled" && (campaign.AutoNew || campaign.Pending>0 || campaign.Running>0 || campaign.Paused) {
+				<div class="appearance-campaign-controls" style="min-width:110px;justify-content:flex-end">
+					<form method="POST" action={ "/people/appearances/" + campaign.ID + "/pause" }>
+						<input type="hidden" name="return_to" value={ returnURL }/>
+						<input type="hidden" name="paused" value={ strconv.FormatBool(!campaign.Paused) }/>
+						<button type="submit">
+							if campaign.Paused {
+								Resume
+							} else {
+								Pause
+							}
+						</button>
+					</form>
+					<form method="POST" action={ "/people/appearances/" + campaign.ID + "/cancel" }><input type="hidden" name="return_to" value={ returnURL }/><button type="submit">Stop</button></form>
+				</div>
+			}
+		</div>
+		if campaign.Selected>0 {
+			<progress value={ strconv.Itoa(campaign.Completed) } max={ strconv.Itoa(appearanceProgressMax(campaign)) } aria-label="Matched episodes"></progress>
+			<p>
+				{ fmt.Sprintf("%d of %d matched · %d waiting · %d running",campaign.Completed,campaign.Selected,campaign.Pending,campaign.Running) }
+				if campaign.Failed>0 {
+					<span>· { strconv.Itoa(campaign.Failed) } failed</span>
+				}
+			</p>
+		}
+		if campaign.CurrentVideoTitle!="" {
+			<p>{ campaign.CurrentVideoTitle }</p>
+		}
+		if campaign.AutoNew && campaign.State!="cancelled" {
+			if campaign.Paused {
+				<p>New episodes: automatic matching paused</p>
+			} else {
+				<p>New episodes: automatic matching enabled</p>
+			}
+		}
+		if campaign.LastError!="" {
+			<p class="appearance-campaign-error">{ campaign.LastError }</p>
+		}
+	</article>
+}
+
+templ PeopleAppearancePreviewPage(view AppearanceFinder, username string) {
+	@Layout("Find appearances", username) {
+		@Container("wide") {
+			@peopleHubStyle()
+			<main class="appearance-confirm">
+				<a href={ templ.SafeURL(view.ReturnURL) } class="person-back">
+					@components.Icon("arrow-left", "")
+					People
+				</a>
+				<h1 class="page-heading">Find appearances</h1>
+				@PeopleAppearanceFinder(view)
+			</main>
+		}
+	}
+}

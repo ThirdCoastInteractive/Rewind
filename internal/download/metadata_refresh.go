@@ -3,16 +3,20 @@ package download
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"thirdcoast.systems/rewind/internal/analyzer"
 	"thirdcoast.systems/rewind/internal/automarkers"
 	"thirdcoast.systems/rewind/internal/channellinks"
-	"thirdcoast.systems/rewind/internal/comments"
 	"thirdcoast.systems/rewind/internal/db"
-	"thirdcoast.systems/rewind/internal/videoid"
 	"thirdcoast.systems/rewind/pkg/encryption"
+	"thirdcoast.systems/rewind/pkg/utils/format"
 	"thirdcoast.systems/rewind/pkg/videoinfo"
 	"thirdcoast.systems/rewind/pkg/ytdlp"
 )
@@ -58,6 +62,10 @@ func runMetadataRefreshUnit(ctx context.Context, dbc *db.DatabaseConnection, enc
 		return
 	}
 	slog.Info("metadata refresh unit", "videos", len(rows))
+	// One dirty mark per channel for the batch. The rollup itself runs later
+	// from analyzer.Tick, not inside this refresh.
+	channels := distinctRefreshChannels(rows)
+	defer markChannelsAnalyzerDirty(ctx, q, channels)
 	for _, r := range rows {
 		if ctx.Err() != nil {
 			return
@@ -80,7 +88,7 @@ func runMetadataRefreshUnit(ctx context.Context, dbc *db.DatabaseConnection, enc
 // for 7 days).
 func refreshVideoMetadata(ctx context.Context, q *db.Queries, encMgr *encryption.Manager, ytdlpPath string, row *db.ClaimVideosForMetadataRefreshRow) {
 	src := strings.TrimSpace(row.Src)
-	if src == "" {
+	if src == "" || !metadataRefreshableSource(src) {
 		return
 	}
 
@@ -94,14 +102,47 @@ func refreshVideoMetadata(ctx context.Context, q *db.Queries, encMgr *encryption
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	info, err := client.GetInfo(fetchCtx, src,
-		"--write-comments",
-		"--extractor-args", "youtube:max_comments=4000,all,all,8",
-	)
-	if err != nil {
-		slog.Warn("metadata refresh fetch failed", "video_id", uuidString(row.ID), "error", err)
-		return
+	var info *ytdlp.Info
+	gotInfo := false
+	if candidate, captureID, channelID, ok := kickVODCandidate(src, row.Info.RawJSON()); ok {
+		vod, vodErr := client.GetInfo(fetchCtx, candidate)
+		if vodErr == nil && kickVODMatchesCapture(vod.Raw, captureID, channelID) {
+			vod.Raw = preserveKickCaptureIdentity(vod.Raw, captureID)
+			updated, err := q.UpdateKickLiveVideoSrc(ctx, &db.UpdateKickLiveVideoSrcParams{
+				NewSrc: candidate,
+				OldSrc: src,
+				ID:     row.ID,
+			})
+			if err != nil {
+				slog.Warn("metadata refresh Kick source update failed", "video_id", uuidString(row.ID), "error", err)
+				return
+			}
+			if updated != 1 {
+				return
+			}
+			info = vod
+			gotInfo = true
+			slog.Info("metadata refresh reconciled Kick VOD source", "video_id", uuidString(row.ID), "src", candidate)
+		} else if vodErr == nil {
+			if kickVODIsLive(vod.Raw) {
+				// The broadcast still has an active live VOD endpoint. Retry on the
+				// existing bounded refresh schedule after it has ended.
+				noteVideoAvailability(ctx, q, row.ID, nil, availabilityFromRaw(vod.Raw))
+				return
+			}
+		}
 	}
+	if !gotInfo {
+		var err error
+		info, err = client.GetInfo(fetchCtx, src)
+		if err != nil {
+			slog.Warn("metadata refresh fetch failed", "video_id", uuidString(row.ID), "error", err)
+			noteVideoAvailability(ctx, q, row.ID, err, "")
+			return
+		}
+	}
+	noteVideoAvailability(ctx, q, row.ID, nil, availabilityFromRaw(info.Raw))
+	info.Raw = preserveKickReuseFields(info.Raw, row.Info.RawJSON())
 
 	parsed, ok := parseRefreshMetadata(info.Raw, info.Title)
 	if !ok {
@@ -159,15 +200,6 @@ func refreshVideoMetadata(ctx context.Context, q *db.Queries, encMgr *encryption
 		slog.Warn("metadata refresh update failed", "video_id", uuidString(row.ID), "error", err)
 	}
 
-	source := "unknown"
-	if _, canon, derr := videoid.NormalizeSourceURL(src); derr == nil && strings.TrimSpace(canon) != "" {
-		source = canon
-	}
-
-	if err := comments.IngestFromInfoJSON(ctx, q, row.ID, source, info.Raw); err != nil {
-		slog.Warn("metadata refresh comment ingest failed", "video_id", uuidString(row.ID), "error", err)
-	}
-
 	automarkers.IngestFromInfoJSON(ctx, q, &db.Video{
 		ID:              row.ID,
 		Description:     description,
@@ -193,7 +225,7 @@ type refreshMetadata struct {
 }
 
 func parseRefreshMetadata(raw []byte, infoTitle string) (refreshMetadata, bool) {
-	out := refreshMetadata{Tags: []string{}, Title: strings.TrimSpace(infoTitle)}
+	out := refreshMetadata{Tags: []string{}, Title: format.PlainTitle(infoTitle)}
 
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -201,7 +233,7 @@ func parseRefreshMetadata(raw []byte, infoTitle string) (refreshMetadata, bool) 
 	}
 
 	if v, ok := m["title"].(string); ok {
-		if t := strings.TrimSpace(v); t != "" {
+		if t := format.PlainTitle(v); t != "" {
 			out.Title = t
 		}
 	}
@@ -237,4 +269,78 @@ func parseRefreshMetadata(raw []byte, infoTitle string) (refreshMetadata, bool) 
 	}
 
 	return out, true
+}
+
+func distinctRefreshChannels(rows []*db.ClaimVideosForMetadataRefreshRow) []pgtype.UUID {
+	seen := make(map[pgtype.UUID]struct{}, len(rows))
+	out := make([]pgtype.UUID, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || !row.ChannelRowID.Valid {
+			continue
+		}
+		if _, ok := seen[row.ChannelRowID]; ok {
+			continue
+		}
+		seen[row.ChannelRowID] = struct{}{}
+		out = append(out, row.ChannelRowID)
+	}
+	return out
+}
+
+func markChannelsAnalyzerDirty(ctx context.Context, q *db.Queries, ids []pgtype.UUID) {
+	// A cancelled batch still needs the dirty bit; the claim already stamped
+	// metadata_refreshed_at, so these videos will not be picked for 7 days.
+	ctx = context.WithoutCancel(ctx)
+	for _, id := range ids {
+		if err := q.TouchChannelAnalyzer(ctx, id); err != nil {
+			slog.Warn("channel analyzer dirty", "error", err)
+		}
+	}
+}
+
+// metadataRefreshableSource reports whether yt-dlp can refetch this source.
+// Local upload and file URLs are already the archived media.
+func metadataRefreshableSource(src string) bool {
+	lower := strings.ToLower(strings.TrimSpace(src))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func noteVideoAvailability(ctx context.Context, q *db.Queries, videoID pgtype.UUID, fetchErr error, raw string) {
+	state, reached := analyzer.ClassifyAvailability(availabilityProbe(fetchErr), raw)
+	if !reached || state == "" {
+		return
+	}
+	if err := q.SetVideoAvailability(ctx, videoID, state); err != nil {
+		slog.Warn("metadata refresh availability", "video_id", uuidString(videoID), "error", err)
+	}
+}
+
+func availabilityFromRaw(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var probe struct {
+		Availability string `json:"availability"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return ""
+	}
+	return probe.Availability
+}
+
+// availabilityProbe folds yt-dlp stderr into the error text. ExecError.Error
+// is only the exit line, so "Video unavailable" would otherwise be invisible.
+func availabilityProbe(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ee *ytdlp.ExecError
+	if !errors.As(err, &ee) {
+		return err
+	}
+	extra := strings.TrimSpace(ee.Stderr + "\n" + ee.Stdout)
+	if extra == "" {
+		return err
+	}
+	return fmt.Errorf("%s: %w", extra, err)
 }

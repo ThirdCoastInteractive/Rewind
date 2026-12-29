@@ -80,7 +80,7 @@ func attachCommentersToGraph(graph *networkGraph, commenters []NetworkCommenter,
 		if id == "" {
 			continue
 		}
-		label := strings.TrimSpace(c.DisplayName)
+		label := graphLabel(c.DisplayName)
 		if label == "" {
 			label = c.ID
 		}
@@ -91,7 +91,7 @@ func attachCommentersToGraph(graph *networkGraph, commenters []NetworkCommenter,
 			Archived:     c.ChannelID != "",
 			Type:         "commenter",
 			Href:         "/investigate/commenters/" + c.ID,
-			Search:       strings.TrimSpace(c.DisplayName + " " + c.Source + " " + c.AuthorURL + " " + strings.Join(c.OpenFlagKinds, " ")),
+			Search:       strings.TrimSpace(label + " " + c.Source + " " + c.AuthorURL + " " + strings.Join(c.OpenFlagKinds, " ")),
 			CommentCount: c.CommentCount,
 			Watchlisted:  c.Watchlisted,
 			FlagKinds:    append([]string(nil), c.OpenFlagKinds...),

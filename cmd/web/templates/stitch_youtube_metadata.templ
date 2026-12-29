@@ -1,0 +1,37 @@
+package templates
+
+import (
+	"fmt"
+	"strings"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+templ StitchYouTubeMetadata(projectID string, snapshot stitch.Snapshot, readOnly bool) {
+	<div id="stitch-youtube-metadata">
+		<h3>YouTube upload metadata</h3>
+		if readOnly {
+			<p class="stitch-muted">Copy this project to change upload metadata.</p>
+		} else {
+			<form id="stitch-youtube-metadata-form" data-on:submit__prevent={ youtubeFormAction(projectID) }>
+				<label>Description<textarea name="description" maxlength="5000">{ snapshot.Description }</textarea></label>
+				<label>Tags, one per line<textarea name="tags">{ strings.Join(snapshot.Tags, "\n") }</textarea></label>
+				<label>Playlist<input name="playlist" maxlength="150" value={ snapshot.Playlist }/></label>
+				<label>Chapters, one per line as MM:SS title<textarea name="chapters">{ youtubeChaptersText(snapshot.Chapters) }</textarea></label>
+				<button type="submit">Save YouTube metadata</button>
+			</form>
+		}
+	</div>
+}
+
+func youtubeChaptersText(chapters []stitch.YouTubeChapter) string {
+	lines := make([]string, 0, len(chapters))
+	for _, chapter := range chapters {
+		seconds := int64(chapter.StartSeconds)
+		lines = append(lines, fmt.Sprintf("%02d:%02d %s", seconds/60, seconds%60, chapter.Title))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func youtubeFormAction(projectID string) string {
+	return fmt.Sprintf("@post('/api/stitch/projects/%s/youtube/html', {contentType:'form', selector:'#stitch-youtube-metadata-form'})", projectID)
+}

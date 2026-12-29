@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/download"
 	"thirdcoast.systems/rewind/internal/videoid"
 )
 
@@ -54,6 +55,7 @@ type EnqueueResult struct {
 // EnqueueOptions controls optional EnqueueURLOpts behavior.
 type EnqueueOptions struct {
 	ExtraArgs []string
+	TenantID  pgtype.UUID
 }
 
 // EnqueueURL enqueues a user-submitted URL for archival. Playlist/channel URLs
@@ -66,7 +68,22 @@ func EnqueueURL(ctx context.Context, q *db.Queries, rawURL string, archivedBy pg
 
 // EnqueueURLOpts is EnqueueURL with options. ExtraArgs are ignored for
 // playlist/channel collection jobs.
-func EnqueueURLOpts(ctx context.Context, q *db.Queries, rawURL string, archivedBy pgtype.UUID, opts EnqueueOptions) (*EnqueueResult, error) {
+func EnqueueURLOpts(ctx context.Context, q *db.Queries, rawURL string, archivedBy pgtype.UUID, opts EnqueueOptions) (result *EnqueueResult, resultErr error) {
+	if !opts.TenantID.Valid {
+		opts.TenantID = db.OSSTenant()
+	}
+	// Global URL deduplication is an OSS facility. Live acquisition uses its
+	// tenant-aware path rather than joining another tenant's job.
+	if opts.TenantID != db.OSSTenant() {
+		return nil, errors.New("tenant-scoped archival requires tenant-aware acquisition")
+	}
+	// Explicit callers enroll even when a useful job is reused. Ingest attaches
+	// this durable intent later; passive views and repair jobs never call it.
+	defer func() {
+		if resultErr == nil && result != nil && result.Job != nil && archivedBy.Valid {
+			resultErr = q.RecordUserDownloadRequest(ctx, &db.RecordUserDownloadRequestParams{UserID: archivedBy, DownloadJobID: result.Job.ID, TenantID: opts.TenantID})
+		}
+	}()
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return nil, errors.New("url is required")
@@ -78,7 +95,7 @@ func EnqueueURLOpts(ctx context.Context, q *db.Queries, rawURL string, archivedB
 		if normalized, _, err := videoid.NormalizeSourceURL(rawURL); err == nil {
 			rawURL = normalized
 		}
-		return enqueueLiveChannelURL(ctx, q, rawURL, archivedBy, opts.ExtraArgs)
+		return enqueueVideoURL(ctx, q, rawURL, archivedBy, opts.ExtraArgs, false, true)
 	}
 
 	if videoid.IsPlaylistOrChannelURL(rawURL) {
@@ -96,16 +113,35 @@ func EnqueueURLOpts(ctx context.Context, q *db.Queries, rawURL string, archivedB
 		rawURL = normalized
 	}
 
-	extraArgs := opts.ExtraArgs
-	if extraArgs == nil {
-		extraArgs = []string{}
+	if job, reused, err := download.TryReuseKickVOD(ctx, q, rawURL); err != nil {
+		return nil, err
+	} else if reused && job != nil {
+		if archivedBy.Valid && job.VideoID.Valid {
+			if err := q.SaveUserVideo(ctx, &db.SaveUserVideoParams{UserID: archivedBy, VideoID: job.VideoID}); err != nil {
+				return nil, err
+			}
+		}
+		return &EnqueueResult{Job: job, Reused: true}, nil
 	}
 
+	// A Kick VOD was already checked against the saved broadcast above.
+	// When that check declines reuse, only an active media download counts.
+	kickVOD := download.IsKickVODURL(rawURL)
 	refresh := false
 	if existing, err := q.SelectVideoBySrc(ctx, &db.SelectVideoBySrcParams{Src: rawURL, TenantID: db.OSSTenant()}); err == nil && existing != nil {
+		if existing.DeletedAt.Valid {
+			// A completed download linked to the tombstone cannot be opened.
+			// Ingest can restore a newer explicit request if cleanup has not claimed it.
+			return enqueueVideoURL(ctx, q, rawURL, archivedBy, opts.ExtraArgs, false, true)
+		}
+		if archivedBy.Valid {
+			if err := q.SaveUserVideo(ctx, &db.SaveUserVideoParams{UserID: archivedBy, VideoID: existing.ID}); err != nil {
+				return nil, err
+			}
+		}
 		// A metadata catalog row is only a placeholder. Archiving it must run a
 		// full media download so ingest upgrades the same deterministic record.
-		refresh = existing.Media != "metadata"
+		refresh = !kickVOD && existing.Media != "metadata"
 		if refresh {
 			job, jobErr := q.GetReusableDownloadJobForVideo(ctx, &db.GetReusableDownloadJobForVideoParams{
 				VideoID:  existing.ID,
@@ -122,11 +158,19 @@ func EnqueueURLOpts(ctx context.Context, q *db.Queries, rawURL string, archivedB
 		return nil, err
 	}
 
+	return enqueueVideoURL(ctx, q, rawURL, archivedBy, opts.ExtraArgs, refresh, kickVOD)
+}
+
+func enqueueVideoURL(ctx context.Context, q *db.Queries, rawURL string, archivedBy pgtype.UUID, extraArgs []string, refresh, activeOnly bool) (*EnqueueResult, error) {
+	if extraArgs == nil {
+		extraArgs = []string{}
+	}
 	enqueued, err := q.EnqueueDownloadJobOnce(ctx, &db.EnqueueDownloadJobOnceParams{
 		URL:        rawURL,
 		ArchivedBy: archivedBy,
 		Refresh:    refresh,
 		ExtraArgs:  extraArgs,
+		ActiveOnly: activeOnly,
 	})
 	if err != nil {
 		return nil, err
@@ -136,48 +180,4 @@ func EnqueueURLOpts(ctx context.Context, q *db.Queries, rawURL string, archivedB
 		return nil, err
 	}
 	return &EnqueueResult{Job: job, Refresh: refresh && !enqueued.Reused, Reused: enqueued.Reused}, nil
-}
-
-// enqueueLiveChannelURL reuses only an active (queued/processing) job for the
-// channel URL. Succeeded jobs are ignored so a later live session can record.
-func enqueueLiveChannelURL(ctx context.Context, q *db.Queries, rawURL string, archivedBy pgtype.UUID, extraArgs []string) (*EnqueueResult, error) {
-	job, err := q.GetReusableDownloadJobForVideo(ctx, &db.GetReusableDownloadJobForVideoParams{
-		VideoID:  pgtype.UUID{}, // NULL — match by canonical channel URL only
-		VideoSrc: rawURL,
-	})
-	if err == nil {
-		if liveChannelJobReusable(job) {
-			return &EnqueueResult{Job: job, Reused: true}, nil
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-
-	if extraArgs == nil {
-		extraArgs = []string{}
-	}
-	job, err = q.EnqueueDownloadJob(ctx, &db.EnqueueDownloadJobParams{
-		URL:        rawURL,
-		ArchivedBy: archivedBy,
-		Refresh:    false,
-		ExtraArgs:  extraArgs,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &EnqueueResult{Job: job}, nil
-}
-
-// liveChannelJobReusable reports whether an existing job may be reused for a
-// live channel URL (active only — not succeeded).
-func liveChannelJobReusable(job *db.DownloadJob) bool {
-	if job == nil {
-		return false
-	}
-	switch job.Status {
-	case "queued", "processing":
-		return true
-	default:
-		return false
-	}
 }

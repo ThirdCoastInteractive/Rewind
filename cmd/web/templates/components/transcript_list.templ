@@ -8,20 +8,34 @@ import (
 )
 
 // TranscriptCue represents a single subtitle cue for templ rendering.
+// PrimarySpeaker is the speaker with the most overlap. AlsoSpeaking is every
+// other overlapping speaker. An empty primary means no turn overlaps the cue.
 type TranscriptCue struct {
-	Start float64
-	End   float64
-	Text  string
+	Start          float64
+	End            float64
+	Text           string
+	Speakers       []SpeakerBadge
+	SpeakerLabel   string
+	SpeakerColor   string
+	PrimarySpeaker string
+	AlsoSpeaking   []string
 }
 
-// TranscriptList renders the full transcript cue list, targeted by SSE.
+// TranscriptList renders the cue rows it is given, targeted by SSE.
+// The transcript handler passes one page, not the whole video.
 // Each cue row carries data attributes for client-side filtering and time sync.
-templ TranscriptList(cues []TranscriptCue) {
-	<div id="transcript-list-inner">
+templ TranscriptList(cues []TranscriptCue, speakerStatus ...string) {
+	<div id="transcript-list-inner" data-transcript-cues>
+		if len(speakerStatus) > 0 {
+			@SpeakerAttributionNotice(speakerStatus[0])
+		}
 		if len(cues) == 0 {
 			<div class="text-xs text-white/40 font-mono">No captions.</div>
 		}
 		for _, cue := range cues {
+			if len(speakerStatus) > 0 && speakerStatus[0] != "succeeded" {
+				{{ cue.Speakers = nil }}
+			}
 			@TranscriptCueRow(cue)
 		}
 	</div>
@@ -31,6 +45,7 @@ templ TranscriptList(cues []TranscriptCue) {
 templ TranscriptCueRow(cue TranscriptCue) {
 	<div
 		class="flex items-start gap-2 text-xs font-mono py-1 transition-all"
+		style={ TranscriptCueStyle(cue) }
 		data-cue-start={ filters.FmtNum(cue.Start) }
 		data-cue-end={ filters.FmtNum(cue.End) }
 		data-cue-text={ cue.Text }
@@ -42,6 +57,25 @@ templ TranscriptCueRow(cue TranscriptCue) {
 		>
 			{ format.Duration(cue.Start) }
 		</button>
+		if cue.PrimarySpeaker != "" {
+			if badge, ok := transcriptPrimaryBadge(cue); ok {
+				<div class="flex flex-wrap gap-1 ml-1" aria-label="Primary speaker">
+					@SpeakerBadges([]SpeakerBadge{badge})
+				</div>
+			} else {
+				<span class="shrink-0" style={ "color:" + transcriptNameColor(cue) }>{ cue.PrimarySpeaker }</span>
+			}
+			if label := TranscriptAlsoSpeakingLabel(cue); label != "" {
+				<span class="shrink-0 text-white/40" aria-label="Also speaking">{ label }</span>
+			}
+		} else if cue.SpeakerLabel != "" && len(cue.Speakers) == 0 {
+			<span class="shrink-0" style={ "color:" + cue.SpeakerColor }>{ cue.SpeakerLabel }</span>
+		}
 		<div class="text-white/80">{ cue.Text }</div>
+		if cue.PrimarySpeaker == "" && len(cue.Speakers) > 0 {
+			<div class="flex flex-wrap gap-1 ml-1" aria-label="Speakers">
+				@SpeakerBadges(cue.Speakers)
+			</div>
+		}
 	</div>
 }

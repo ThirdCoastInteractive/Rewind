@@ -1,4 +1,4 @@
-// Command marketing-preview serves deterministic Rewind Live screens for sales
+// Command marketing-preview serves deterministic Rewind screens for sales
 // pages, docs, and screenshot capture. It intentionally has no database or
 // external service dependencies.
 package main
@@ -23,6 +23,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/stitch"
 	"thirdcoast.systems/rewind/pkg/filters"
 	"thirdcoast.systems/rewind/pkg/videoinfo"
 )
@@ -40,6 +41,7 @@ type Config struct {
 	StaticRoot string
 	MediaPath  string
 	AssetsDir  string
+	OSS        bool
 }
 
 func main() {
@@ -48,6 +50,7 @@ func main() {
 	flag.StringVar(&cfg.StaticRoot, "static-root", envOr("REWIND_STATIC_ROOT", "static"), "directory containing Rewind static assets")
 	flag.StringVar(&cfg.MediaPath, "media", envOr("MARKETING_PREVIEW_MEDIA", ""), "optional local MP4 served by demo playback routes")
 	flag.StringVar(&cfg.AssetsDir, "assets", envOr("MARKETING_PREVIEW_ASSETS", filepath.Join(os.TempDir(), "rewind-marketing-preview-assets")), "directory for generated preview media assets")
+	flag.BoolVar(&cfg.OSS, "oss", false, "show the self-hosted Rewind navigation and copy")
 	flag.Parse()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -70,11 +73,11 @@ func main() {
 	}
 }
 
-func envOr(key, fallback string) string {
+func envOr(key, whenEmpty string) string {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 		return value
 	}
-	return fallback
+	return whenEmpty
 }
 
 type previewServer struct {
@@ -93,18 +96,20 @@ func (s *previewServer) routes() http.Handler {
 	mux.HandleFunc("/videos/", s.videoRoutes)
 	mux.HandleFunc("/stitch", s.stitchLibrary)
 	mux.HandleFunc("/stitch/", s.stitchRoutes)
+	mux.HandleFunc("/review/queue", s.reviewQueue)
+	mux.HandleFunc("/review/"+demoProjectID+"/preview", s.reviewPreview)
 	mux.HandleFunc("/api/", s.api)
-	return noWriteMiddleware(mux)
+	return noWriteMiddleware(mux, s.cfg.OSS)
 }
 
-func noWriteMiddleware(next http.Handler) http.Handler {
+func noWriteMiddleware(next http.Handler, oss bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "marketing preview is read-only", http.StatusMethodNotAllowed)
 			return
 		}
-		r = r.WithContext(previewContext(r.Context()))
+		r = r.WithContext(previewContext(r.Context(), oss))
 		next.ServeHTTP(w, r)
 	})
 }
@@ -118,7 +123,7 @@ func (s *previewServer) page(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *previewServer) recordings(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, templates.Videos(demoVideos(s.now), nil, "", "", "", "demo producer"))
+	s.render(w, r, templates.Videos(demoVideos(s.now), nil, "demo producer", nil))
 }
 
 func (s *previewServer) editor(w http.ResponseWriter, r *http.Request) {
@@ -167,13 +172,45 @@ func (s *previewServer) stitchLibrary(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, templates.StitchLibraryPage(view, "demo producer"))
 }
 
+func (s *previewServer) reviewQueue(w http.ResponseWriter, r *http.Request) {
+	item := &templates.StitchReviewItem{
+		ID: demoProjectID, Title: "Product Launch Highlights", Owner: "demo producer",
+		Href: "/stitch/" + demoProjectID, Revision: demoDocument().Revision,
+		CanLivePreview: true, Total: 1,
+	}
+	if r.URL.Query().Get("export") == "1" {
+		item.VideoURL = "/videos/" + demoVideoID + "/stream"
+	}
+	s.render(w, r, templates.StitchReviewPage("demo producer", templates.StitchReviewView{Item: item}))
+}
+
+func (s *previewServer) reviewPreview(w http.ResponseWriter, r *http.Request) {
+	snapshot := demoDocument()
+	timeline, err := stitch.ProjectTimeline(snapshot.Document, nil)
+	if err != nil {
+		http.Error(w, "invalid preview project", http.StatusInternalServerError)
+		return
+	}
+	live := templates.StitchReviewLive{Revision: snapshot.Revision, Timeline: timeline, Width: snapshot.Document.Width, Height: snapshot.Document.Height}
+	_ = datastar.NewSSE(w, r).PatchElementTempl(
+		templates.StitchReviewLivePlayer(demoProjectID, live),
+		datastar.WithSelectorID(templates.StitchReviewLiveID(demoProjectID, live.Revision)), datastar.WithModeReplace(),
+	)
+}
+
 func (s *previewServer) stitchRoutes(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) != 2 || parts[0] != "stitch" || parts[1] != demoProjectID {
 		http.NotFound(w, r)
 		return
 	}
-	s.render(w, r, templates.StitchWorkspacePage(demoProjectID, "demo producer", false))
+	snapshot := demoDocument()
+	timeline, err := stitch.ProjectTimeline(snapshot.Document, nil)
+	if err != nil {
+		http.Error(w, "invalid preview project", http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, templates.StitchWorkspacePage(demoProjectID, "demo producer", true, snapshot.Revision, snapshot.Document.Width, snapshot.Document.Height, stitch.CaptionStyle{}, "", nil, nil, timeline, "", "{}", snapshot, nil, "", "", "", nil, "demo-operation-key"))
 }
 
 func (s *previewServer) api(w http.ResponseWriter, r *http.Request) {
@@ -190,10 +227,11 @@ func (s *previewServer) api(w http.ResponseWriter, r *http.Request) {
 	case path == "stitch/projects/"+demoProjectID+"/render-jobs":
 		s.json(w, map[string]any{"jobs": []any{}})
 	case path == "stitch/projects/"+demoProjectID+"/events":
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, ": marketing preview\n\n")
+		servePreviewEvents(w, r)
 	case path == "videos/index":
 		s.videosIndex(w, r)
+	case path == "videos/catalog":
+		s.videosCatalog(w, r)
 	case path == "tags":
 		s.tags(w, r)
 	case strings.HasPrefix(path, "videos/"):
@@ -205,6 +243,13 @@ func (s *previewServer) api(w http.ResponseWriter, r *http.Request) {
 		s.videoAPI(w, r, parts[0], strings.Join(parts[1:], "/"))
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func (s *previewServer) videosCatalog(w http.ResponseWriter, r *http.Request) {
+	sse := datastar.NewSSE(w, r)
+	if err := sse.PatchElementTempl(templates.CatalogCandidates(nil)); err != nil {
+		http.Error(w, "catalog fixture render failed", http.StatusInternalServerError)
 	}
 }
 
@@ -342,7 +387,7 @@ func (s *previewServer) patchVideoFragment(w http.ResponseWriter, r *http.Reques
 		)
 	case "transcript/render":
 		return sse.PatchElementTempl(
-			components.TranscriptList([]components.TranscriptCue{{Start: 0, End: 5.2, Text: "Stream everywhere. Archive everything."}, {Start: 5.2, End: 12.4, Text: "Clip the moments that matter in your browser."}, {Start: 12.4, End: 19.8, Text: "This fictional transcript is part of the product tour."}}),
+			components.TranscriptList([]components.TranscriptCue{{Start: 0, End: 5.2, Text: "Stream everywhere. Archive everything."}, {Start: 5.2, End: 12.4, Text: "Clip the moments that matter in your browser."}, {Start: 12.4, End: 19.8, Text: "This fictional transcript is part of the product tour."}}, ""),
 			datastar.WithSelectorID("transcript-list-inner"),
 		)
 	case "markers/render":
@@ -356,7 +401,7 @@ func (s *previewServer) patchVideoFragment(w http.ResponseWriter, r *http.Reques
 			datastar.WithSelector("[data-comments-list]"), datastar.WithModeInner(),
 		)
 	case "jobs":
-		if err := sse.PatchElementTempl(templates.VideoProcessing(demoVideoID, nil, nil, true, 0)); err != nil {
+		if err := sse.PatchElementTempl(templates.VideoProcessing(demoVideoID, nil, nil, templates.GeneratedAssets{HasTranscript: true})); err != nil {
 			return err
 		}
 		return sse.PatchElementTempl(templates.VideoJobsList(nil, map[string][]*db.IngestJob{}), datastar.WithSelectorID("video-jobs-list"), datastar.WithModeInner())
@@ -369,15 +414,15 @@ func (s *previewServer) render(w http.ResponseWriter, r *http.Request, component
 	Render(context.Context, io.Writer) error
 }) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := component.Render(previewContext(r.Context()), w); err != nil {
+	if err := component.Render(r.Context(), w); err != nil {
 		http.Error(w, "render failed: "+err.Error(), http.StatusInternalServerError)
 	}
 }
 
-func previewContext(ctx context.Context) context.Context {
+func previewContext(ctx context.Context, oss bool) context.Context {
 	ctx = context.WithValue(ctx, ctxkeys.AccessLevel, "user")
 	ctx = context.WithValue(ctx, ctxkeys.RegistrationEnabled, false)
-	ctx = context.WithValue(ctx, ctxkeys.LiveProduct, true)
+	ctx = context.WithValue(ctx, ctxkeys.LiveProduct, !oss)
 	ctx = context.WithValue(ctx, ctxkeys.StaticVersion, "marketing-preview")
 	ctx = context.WithValue(ctx, ctxkeys.InterfacePreferences, map[string]any{
 		"theme": "mono", "color_mode": "dark", "reduced_motion": true, "sounds_enabled": false,
@@ -545,6 +590,20 @@ func demoStitchView(now time.Time) templates.StitchLibraryView {
 	return templates.StitchLibraryView{ViewerID: owner, ViewerName: "demo producer", FilterUser: owner, FilterUserName: "demo producer", FolderMode: "all", Projects: projects, Exports: map[string]*db.LatestStitchJobPerProjectRow{projectIDs[0].String(): {ProjectID: pgtype.UUID{Bytes: projectIDs[0], Valid: true}, ID: pgtype.UUID{Bytes: uuid.MustParse("00000000-0000-4000-8000-000000000301"), Valid: true}, Status: db.ExportStatusReady, CreatedAt: pgtype.Timestamptz{Time: now.Add(-2 * time.Hour), Valid: true}}}, CanManage: true}
 }
 
-func demoDocument() map[string]any {
-	return map[string]any{"revision": 7, "description": "Fictional compilation for the Rewind Live product tour.", "tags": []string{"demo", "launch", "rewind-live"}, "document": map[string]any{"id": demoProjectID, "title": "Launch trailer — 60 seconds", "fps": 30, "segments": []map[string]any{{"id": "seg-1", "type": "video", "video_id": demoVideoID, "source_in_us": 12000000, "start_us": 0, "duration_us": 32000000, "title": "Opening and promise"}, {"id": "seg-2", "type": "video", "video_id": demoVideoID, "source_in_us": 78000000, "start_us": 32000000, "duration_us": 28000000, "title": "Studio walkthrough"}}, "captions": []any{}, "overlays": []any{}}}
+func demoDocument() stitch.Snapshot {
+	return stitch.Snapshot{
+		ID:          pgtype.UUID{Bytes: uuid.MustParse(demoProjectID), Valid: true},
+		Revision:    7,
+		Enabled:     true,
+		Description: "Fictional compilation for the Rewind Live product tour.",
+		Tags:        []string{"demo", "launch", "rewind-live"},
+		Document: stitch.Document{
+			Version: stitch.CurrentVersion, Title: "Launch trailer — 60 seconds", FPS: 30, Width: 1920, Height: 1080,
+			Segments: []stitch.Segment{
+				{ID: "seg-1", Type: "video", VideoID: demoVideoID, SourceInUS: 12_000_000, StartUS: 0, DurationUS: 32_000_000, Text: "Opening and promise"},
+				{ID: "seg-2", Type: "video", VideoID: demoVideoID, SourceInUS: 78_000_000, StartUS: 32_000_000, DurationUS: 28_000_000, Text: "Studio walkthrough"},
+			},
+			Captions: []stitch.Caption{}, Overlays: []stitch.Overlay{},
+		},
+	}
 }

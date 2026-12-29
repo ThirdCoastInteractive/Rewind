@@ -53,6 +53,7 @@ SELECT
     COUNT(*)::bigint AS count
 FROM stitch_jobs
 WHERE COALESCE(render_kind, 'export') = 'export'
+  AND (status <> 'ready' OR superseded_at IS NULL)
 GROUP BY status
 UNION ALL
 SELECT

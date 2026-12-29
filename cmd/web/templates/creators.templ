@@ -1,28 +1,82 @@
 package templates
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/analyze"
 	"thirdcoast.systems/rewind/internal/catalog"
+	"thirdcoast.systems/rewind/internal/channelid"
+	"thirdcoast.systems/rewind/internal/creatorlink"
+	"thirdcoast.systems/rewind/internal/creators"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/wiki"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
-templ Creators(list []*db.ListCreatorsRow, bundles []*db.ListCreatorBundlesRow, suggestions []*db.ListPendingCreatorSuggestionsRow, username string) {
+func creatorArchivedVideoCount(count int64) string {
+	if count == 1 {
+		return "1 archived video"
+	}
+	return strconv.FormatInt(count, 10) + " archived videos"
+}
+
+type CreatorEpisode struct{ VideoID, Title, Channel, Link, EpisodeNumber, EpisodeDate string }
+
+// CreatorEpisodeMatch shows the planned action and effective episode number.
+type CreatorEpisodeMatch struct {
+	VideoID string
+	Title   string
+	Status  string
+}
+
+type CreatorEpisodeLink struct {
+	SourceChannels []*db.Channel
+	ChannelID      string
+	TitleRegex     string
+	EpisodeRegex   string
+	Preview        []CreatorEpisodeMatch
+	NewLinks       int
+	Notice         string
+	Error          bool
+	Page           int
+}
+
+// CreatorAnalysisPolicy is the creator analysis form. It is not part of the first paint.
+type CreatorAnalysisPolicy struct {
+	AutoAnalyze bool
+	Transcribe  bool
+	AudioEvents bool
+	Diarize     bool
+	Priority    int32
+	Notice      string
+	Error       bool
+}
+
+templ Creators(list []*db.ListCreatorsRow, bundles []*db.ListCreatorBundlesRow, suggestions []*db.ListPendingCreatorSuggestionsRow, username string, sort string) {
 	@Layout("Creators", username) {
 		@Container("wide") {
 			<div class="mb-4 flex items-end justify-between gap-3 flex-wrap">
 				<div>
 					<h1 class="page-heading text-xl tracking-tight mb-0.5">Creators</h1>
-					<p class="text-xs font-mono text-white/60">People behind one or more archived channels. Bundles group people (a show, a network) without merging them.</p>
+					<p class="text-xs font-sans text-white/60">People behind one or more archived channels. Bundles group creators (a show, a network) without merging them.</p>
 				</div>
-				<div class="flex items-center gap-2">
+				<div class="flex items-center gap-2 flex-wrap">
+					<form method="get" action="/creators" class="flex items-center gap-2">
+						<label class="flex items-center gap-2 text-xs font-sans text-white/60">
+							Sort
+							<select name="sort" aria-label="Sort creators" onchange="this.form.requestSubmit()" class="bg-black border-2 border-white/20 text-white font-sans text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none">
+								<option value="name" selected?={ sort != "storage" }>Name</option>
+								<option value="storage" selected?={ sort == "storage" }>Storage</option>
+							</select>
+						</label>
+					</form>
 					<a href="/creators/bundles/new" class="ghost-btn-sm text-white/70 border-white/30 hover:border-white hover:text-white">
 						New bundle
 					</a>
@@ -53,11 +107,11 @@ templ Creators(list []*db.ListCreatorsRow, bundles []*db.ListCreatorBundlesRow, 
 			if len(suggestions) > 0 {
 				<div class="mb-6">
 					<h2 class="sub-heading mb-2">Suggested groupings</h2>
-					<p class="font-mono text-xs text-white/40 mb-3">Nominations from channel outlinks. Accept to apply, or dismiss.</p>
+					<p class="font-sans text-xs text-white/40 mb-3">Nominations from channel outlinks. Accept to apply, or dismiss.</p>
 					<div class="border-2 border-white/10 divide-y-2 divide-white/10">
 						for _, sug := range suggestions {
 							if sug != nil {
-								@creatorSuggestionRow(sug)
+								<span class="font-sans text-xs text-white/50">Suggested grouping: { sug.ProposedName }</span>
 							}
 						}
 					</div>
@@ -66,8 +120,8 @@ templ Creators(list []*db.ListCreatorsRow, bundles []*db.ListCreatorBundlesRow, 
 			if len(list) == 0 {
 				<div class="border-2 border-white/10 p-6 text-center">
 					<i class="fa-sharp fa-solid fa-user text-3xl text-white/20 mb-2" aria-hidden="true"></i>
-					<p class="font-mono text-sm text-white/50">No creators</p>
-					<p class="font-mono text-xs text-white/30 mt-1">Name a person, then search and link their archived channels</p>
+					<p class="font-sans text-sm text-white/50">No creators</p>
+					<p class="font-sans text-xs text-white/30 mt-1">Name a person, then search and link their archived channels</p>
 				</div>
 			} else {
 				<div class="entity-card-grid">
@@ -78,7 +132,7 @@ templ Creators(list []*db.ListCreatorsRow, bundles []*db.ListCreatorBundlesRow, 
 								if strings.TrimSpace(cr.Notes) != "" {
 									<div class="entity-card-notes">{ cr.Notes }</div>
 								}
-								<div class="entity-card-meta">{ format.Itoa64(cr.ChannelCount) } { channelWord(cr.ChannelCount) }</div>
+								<div class="entity-card-meta">{ format.Itoa64(cr.ChannelCount) } { channelWord(cr.ChannelCount) } · { format.Bytes(cr.TotalSizeBytes) }</div>
 							</a>
 						}
 					}
@@ -88,38 +142,519 @@ templ Creators(list []*db.ListCreatorsRow, bundles []*db.ListCreatorBundlesRow, 
 	}
 }
 
-templ creatorSuggestionRow(sug *db.ListPendingCreatorSuggestionsRow) {
-	<div class="p-3 flex items-start justify-between gap-3 flex-wrap">
-		<div class="min-w-0">
-			<div class="flex items-center gap-2 flex-wrap">
-				<span class="badge">{ suggestionKindLabel(sug.Kind) }</span>
-				<span class="font-mono text-sm text-white">{ sug.ProposedName }</span>
+// CreatorsManagement renders the unified channel identity management screen.
+templ CreatorsManagement(page creators.Page, username string, suggestions []creatorlink.Candidate, selected []creators.Selection, targetID, targetUpdatedAt, creatorName string, combineOpen bool, tab ...string) {
+	@Layout("Creators", username) {
+		<section class="creators-directory" aria-label="Creator directory">
+			<div id="creator-management" data-init={ creatorDirectoryLoadAction(page.Pages) } data-on:creator-directory-refresh="@get('/api/creators/index', {retry: 'never', filterSignals: {include: /^(creatorQuery|creatorKind|creatorSort|creatorPage|creatorTab|selectedSnapshots|targetCreatorID)$/}})" data-signals={ creatorDirectorySignals(creatorManagementSignals(page.Options, page.Total, page.Pages, selected, targetID, targetUpdatedAt, creatorName, combineOpen, creatorDirectoryTab(tab)), len(suggestions)) }>
+				<div class="creator-directory-heading flex flex-wrap items-start justify-between gap-3">
+					<div>
+						<h1>Creators</h1>
+						<p>Browse archived channels and the people behind them.</p>
+					</div>
+					<button
+						type="button"
+						class="ghost-btn-sm"
+						aria-controls="creator-group-tabs"
+						data-attr:aria-expanded="$creatorManaging ? 'true' : 'false'"
+						data-on:click="window.RewindCreatorDirectory.toggleManagement()"
+						data-text="$creatorManaging ? 'Done managing' : 'Manage groups'"
+					>Manage groups</button>
+				</div>
+				<nav id="creator-group-tabs" class="creator-directory-tabs" aria-label="Creator grouping sections" data-show="$creatorManaging" style={ creatorDirectoryPanelStyle(tab, "suggestions") }>
+					<button type="button" data-creator-tab="directory" data-attr:aria-current="$creatorTab === 'directory' ? 'page' : null" data-on:click="window.RewindCreatorDirectory.tab('directory')">Directory</button>
+					<button type="button" data-creator-tab="suggestions" data-attr:aria-current="$creatorTab === 'suggestions' ? 'page' : null" data-on:click="window.RewindCreatorDirectory.tab('suggestions')">Suggestions <span data-text="$creatorSuggestionCount">{ strconv.Itoa(len(suggestions)) }</span></button>
+				</nav>
+				@CreatorManagementFeedback("")
+				<div class="creator-directory-content" style={ creatorDirectoryPanelStyle(tab, "directory") } data-show="$creatorTab === 'directory'">
+					<div class="creator-directory-filters">
+						<div class="creator-directory-controls">
+							<label class="creator-directory-label">
+								Search
+								@components.SearchField("creator-directory-search", "Search channels and creators", "Name, handle, URL, platform", page.Options.Query, templ.Attributes{"data-bind": "creatorQuery", "data-on:input__debounce.250ms": "window.RewindCreatorDirectory.refresh(true)", "class": "creator-directory-search"})
+							</label>
+							<label class="creator-directory-label">
+								Show
+								<select aria-label="Filter channel grouping" data-bind="creatorKind" data-on:change="window.RewindCreatorDirectory.refresh(true)" class="creator-directory-select">
+									<option value="all" selected?={ page.Options.Kind == "all" }>All</option><option value="standalone" selected?={ page.Options.Kind == "standalone" }>Standalone channels</option><option value="grouped" selected?={ page.Options.Kind == "grouped" }>Creator groups</option>
+								</select>
+							</label>
+							<label class="creator-directory-label">
+								Sort
+								<select aria-label="Sort creators" data-bind="creatorSort" data-on:change="window.RewindCreatorDirectory.refresh(true)" class="creator-directory-select">
+									<option value="name" selected?={ page.Options.Sort == "name" }>Name</option><option value="videos" selected?={ page.Options.Sort == "videos" }>Archived videos</option><option value="storage" selected?={ page.Options.Sort == "storage" }>Storage</option>
+								</select>
+							</label>
+						</div>
+						<div class="creator-directory-total"><span data-text="$creatorTotal">{ strconv.Itoa(page.Total) }</span> entries</div>
+					</div>
+					@components.BulkSelection("$selectedCount", templ.Attributes{"id": "creator-management-toolbar", "class": "creator-directory-bulk", "style": "display:none", "data-show": "$creatorManaging && $selectedCount > 0"}) {
+						<button type="button" class="ghost-btn-sm" data-on:click="$combineOpen = !$combineOpen">Combine selected</button>
+						<button type="button" class="ghost-btn-sm" data-on:click="$actionCreatorID = ''; $actionSnapshots = []; @post('/api/creators/separate')">Separate selected channels</button>
+						<button type="button" class="ghost-btn-sm" data-on:click="$actionCreatorID = ''; $actionSnapshots = []; @post('/api/creators/dissolve-selected')">Separate all in selected creator</button>
+					}
+					<div id="creator-management-review-region" class="mb-3" data-effect="if ($creatorManaging && $combineOpen && $creatorReviewPreviewSequence > $handledCreatorReviewPreviewSequence) { requestAnimationFrame(() => { el.scrollIntoView({block: 'center', behavior: 'smooth'}); el.querySelector('[data-combine-target]')?.focus({preventScroll: true}); $handledCreatorReviewPreviewSequence = $creatorReviewPreviewSequence; }); } else if ($creatorManaging && $combineOpen && $focusCreatorReviewSequence > $handledCreatorReviewSequence) { requestAnimationFrame(() => { el.scrollIntoView({block: 'center', behavior: 'smooth'}); el.querySelector('[data-combine-target]')?.focus({preventScroll: true}); $handledCreatorReviewSequence = $focusCreatorReviewSequence; }); }">
+						<div id="creator-management-review-body" class="border-2 border-white/10 p-3" data-show="$creatorManaging && $combineOpen" style="display:none">
+							<div id="creator-combine-editor" class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+								<label class="font-sans text-xs text-white/50">
+									Add selection to existing creator
+									@CreatorManagementGroups(page.Groups, targetID)
+								</label>
+								<label class="font-sans text-xs text-white/50">
+									New creator name
+									<input data-bind="creatorName" data-attr:disabled="$targetCreatorID !== ''" data-on:input="$previewValid = false" class="mt-1 w-full bg-black border-2 border-white/20 px-2 py-1.5 text-sm text-white disabled:opacity-40" placeholder="Creator name"/>
+									<span class="mt-1 block text-xs text-white/35">Choose an existing creator above or enter a new name.</span>
+								</label>
+								<label class="font-sans text-xs text-white/50">Notes <input data-bind="creatorNotes" data-on:input="$previewValid = false" class="mt-1 w-full bg-black border-2 border-white/20 px-2 py-1.5 text-sm text-white" placeholder="Optional context"/></label>
+								<div class="flex items-end"><button type="button" class="btn-primary btn-sm" data-on:click="$creatorReviewRequestSequence++; @post('/api/creators/selection/preview')">Preview grouping</button></div>
+							</div>
+							<div id="creator-management-preview"></div>
+						</div>
+					</div>
+					if page.Pages == 0 {
+						<div id="creator-management-list" class="creator-directory-grid" data-attr:aria-busy="$creatorLoadFailed ? 'false' : 'true'" aria-busy="true"><p role="status" data-text="$creatorLoadFailed ? 'Could not load channels and creators.' : 'Loading channels and creators…'">Loading channels and creators…</p><button type="button" class="ghost-btn-sm" style="display:none" data-show="$creatorLoadFailed" data-on:click="window.RewindCreatorDirectory.refresh(false, 'replace')">Retry</button></div>
+					} else {
+						@CreatorManagementList(page.Entries, selected)
+					}
+					<nav class="creator-directory-pagination" aria-label="Creator pages" style={ creatorDirectoryPaginationStyle(page.Total, page.Pages) } data-show="$creatorTotal > 0 && $creatorPages > 0">
+						<button type="button" class="ghost-btn-sm" data-attr:disabled="$creatorPage <= 1" data-on:click="$creatorPage = Math.max(1, $creatorPage - 1); window.RewindCreatorDirectory.refresh(false)">Previous</button>
+						<span>Page <span data-text="$creatorPage">{ strconv.Itoa(page.Page) }</span> of <span data-text="$creatorPages">{ strconv.Itoa(page.Pages) }</span></span>
+						<button type="button" class="ghost-btn-sm" data-attr:disabled="$creatorPage >= $creatorPages" data-on:click="$creatorPage = Math.min($creatorPages, $creatorPage + 1); window.RewindCreatorDirectory.refresh(false)">Next</button>
+					</nav>
+				</div>
+				<div class="creator-directory-content" style={ creatorDirectoryPanelStyle(tab, "suggestions") } data-show="$creatorTab === 'suggestions'">
+					if page.Pages > 0 && creatorDirectoryTab(tab) == "suggestions" {
+						@CreatorManagementSuggestions(suggestions, page.Groups)
+					} else {
+						<div id="creator-management-suggestions"><p role="status" data-text="$creatorSuggestionFailed ? 'Could not load suggestions.' : 'Suggestions load when this tab is opened.'">Suggestions load when this tab is opened.</p></div>
+					}
+					<div role="status" style="display:none" data-show="$creatorSuggestionFailed">Could not load suggestions. <button type="button" class="ghost-btn-sm" data-on:click="window.RewindCreatorDirectory.refresh(false, 'replace')">Retry suggestions</button></div>
+				</div>
 			</div>
-			if strings.TrimSpace(sug.ChannelNames) != "" {
-				<div class="font-mono text-xs text-white/50 mt-1">{ sug.ChannelNames }</div>
-			}
-			if strings.TrimSpace(sug.Reason) != "" {
-				<div class="font-mono text-xs text-white/40 mt-1">{ sug.Reason }</div>
+		</section>
+	}
+}
+
+templ CreatorManagementSuggestions(suggestions []creatorlink.Candidate, groups []creators.Entry) {
+	@CreatorManagementSuggestionsWithFeedback(suggestions, groups, "")
+}
+
+templ CreatorManagementSuggestionsWithFeedback(suggestions []creatorlink.Candidate, groups []creators.Entry, feedback string) {
+	<div id="creator-management-suggestions" data-signals={ fmt.Sprintf(`{"creatorSuggestionCount":%d}`, len(suggestions)) }>
+		@CreatorManagementSuggestionFeedback(feedback)
+		if len(suggestions) > 0 {
+			<div class="creator-suggestions">
+				<h2>Suggested groupings</h2>
+				<p class="mb-2 font-sans text-xs text-white/40">Merge the exact matched channels into the destination shown on each suggestion.</p>
+				<div class="creator-suggestion-list">
+					for _, sug := range suggestions {
+						@creatorSuggestionRow(sug, groups)
+					}
+				</div>
+			</div>
+		} else {
+			<p class="creator-directory-empty">No suggested groupings to review.</p>
+		}
+	</div>
+}
+
+templ CreatorManagementSuggestionFeedback(message string) {
+	<div id="creator-management-suggestion-feedback" role="status" aria-live="polite" class="mb-2 min-h-5 font-sans text-xs text-white/60">{ message }</div>
+}
+
+templ CreatorManagementList(entries []creators.Entry, selected []creators.Selection) {
+	<div id="creator-management-list" class="creator-directory-grid">
+		for _, entry := range entries {
+			@creatorManagementEntry(entry, selected)
+		}
+		if len(entries) == 0 {
+			<p class="creator-directory-empty">No matching channels or creators.</p>
+		}
+	</div>
+}
+
+templ CreatorManagementGroups(groups []creators.Entry, targetID string) {
+	<select id="creator-management-groups" data-combine-target data-bind="targetCreatorID" data-on:change="$targetUpdatedAt = el.selectedOptions[0]?.dataset.updatedAt || ''; if ($targetCreatorID !== '') { $creatorName = ''; }; $previewValid = false" class="mt-1 w-full bg-black border-2 border-white/20 px-2 py-1.5 text-sm text-white">
+		<option value="">Create a new creator</option>
+		for _, group := range groups {
+			<option value={ group.ID } data-updated-at={ group.UpdatedAt } selected?={ group.ID == targetID }>{ group.Name }</option>
+		}
+	</select>
+}
+
+templ CreatorManagementFeedback(message string) {
+	@components.ActionFeedback("creator-management-feedback", message, false, templ.Attributes{"class": "my-2"})
+}
+
+templ CreatorManagementPreviewEmpty() {
+	<div id="creator-management-preview"></div>
+}
+
+templ CreatorManagementRowFeedback(id, message string) {
+	<div id={ "creator-row-status-" + id } role="status" aria-live="polite" class="font-sans text-xs text-rose-300">{ message }</div>
+}
+
+templ CreatorManagementPreview(preview creators.Preview) {
+	<div id="creator-management-preview" class="mt-3 border-2 border-white/20 p-3" data-show="$previewValid">
+		<h2 class="font-sans text-sm text-white">Review grouping: { preview.TargetName }</h2>
+		<p class="mt-1 font-sans text-xs text-white/50">{ strconv.Itoa(len(preview.Selected)) } selected · { strconv.Itoa(len(preview.Result)) } channels after saving</p>
+		<div class="mt-2 divide-y divide-white/10">
+			for _, ch := range preview.Result {
+				<div class="py-2 break-all font-sans text-xs">
+					<span class="badge">{ creatorChannelPlatformLabel(ch.Platform) }</span> { creatorChannelDisplayName(ch) }
+					if handle := creatorChannelDisplayHandle(ch); handle != "" {
+						<span class="text-white/50">{ handle }</span>
+					}
+					if strings.TrimSpace(ch.URL) != "" {
+						<a class="ml-2 text-white/40 underline" href={ templ.SafeURL(ch.URL) } target="_blank" rel="noreferrer">Source URL</a>
+					}
+				</div>
 			}
 		</div>
-		<div class="flex items-center gap-2 shrink-0">
-			<form method="POST" action={ templ.SafeURL("/creators/suggestions/" + sug.ID.String() + "/accept") }>
-				<button type="submit" class="btn-primary btn-sm">Accept</button>
-			</form>
-			<form method="POST" action={ templ.SafeURL("/creators/suggestions/" + sug.ID.String() + "/dismiss") }>
-				<button type="submit" class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white">Dismiss</button>
-			</form>
+		<button type="button" class="btn-primary btn-sm mt-3" data-show="$previewValid" data-on:click="@post('/api/creators/combine')">Save grouping</button>
+	</div>
+}
+
+templ creatorManagementEntry(entry creators.Entry, selected []creators.Selection) {
+	if entry.Kind == "creator" {
+		<div id={ "creator-management-entry-" + entry.Kind + "-" + entry.ID } class="creator-directory-entry" data-creator-entry>
+			<div class="creator-entry-body">
+				<div class="creator-entry-identity">
+					<label class="creator-entry-check" data-show="$creatorManaging" style="display:none"><input id={ "creator-selection-creator-" + entry.ID } type="checkbox" aria-label={ "Select " + entry.Name } data-creator-selection data-selection-members={ creatorEntrySelectionJSON(entry) } checked?={ creatorEntrySelected(selected, entry) } data-effect="el.checked = $selectedSnapshots.length > 0 && JSON.parse(el.dataset.selectionMembers).every(member => $selectedSnapshots.some(x => x.ID === member.ID))" data-on:change="$selectedSnapshots = $selectedSnapshots.filter(x => !JSON.parse(el.dataset.selectionMembers).some(member => member.ID === x.ID)).concat(el.checked ? JSON.parse(el.dataset.selectionMembers) : []); $selectedCount = $selectedSnapshots.length; $previewValid = false" class="mt-1 h-4 w-4 accent-white"/></label>
+					<div class="min-w-0">
+						<a class="creator-entry-name" href={ templ.SafeURL("/creators/" + entry.ID) }>{ entry.Name }</a>
+						<div class="creator-entry-meta">{ creatorEntryPlatforms(entry) } · { creatorArchivedVideoCount(entry.VideoCount) } <span data-show="$creatorSort === 'storage'">· { format.Bytes(entry.TotalSizeBytes) }</span></div>
+						<details class="creator-entry-management" data-show="$creatorManaging" style="display:none">
+							<summary>Manage</summary>
+							<div class="creator-entry-actions">
+								<form data-on:submit="evt.preventDefault(); $actionCreatorID = el.dataset.creatorId; $actionCreatorUpdatedAt = el.dataset.updatedAt; $rowRenameName = el.querySelector('input').value; @post('/api/creators/rename')" data-creator-id={ entry.ID } data-updated-at={ entry.UpdatedAt } class="flex items-center gap-1">
+									<input aria-label={ "Rename " + entry.Name } class="w-32 bg-black border border-white/20 px-1 py-1 font-sans text-xs" placeholder="Rename"/>
+									<button class="font-sans text-xs underline" type="submit">Save name</button>
+								</form>
+								<button type="button" class="font-sans text-xs underline" data-selection-members={ creatorEntrySelectionJSON(entry) } data-creator-id={ entry.ID } data-on:click="$actionCreatorID = el.dataset.creatorId; $actionSnapshots = JSON.parse(el.dataset.selectionMembers); @post('/api/creators/dissolve-selected')">Separate all</button>
+								@CreatorManagementRowFeedback(entry.ID, "")
+							</div>
+						</details>
+					</div>
+				</div>
+				<details class="creator-entry-members">
+					<summary>Channels ({ strconv.Itoa(len(entry.Channels)) })</summary>
+					<div class="mt-2 border-t border-white/10 pt-2">
+						for _, ch := range entry.Channels {
+							@creatorManagementChannel(ch, selected, false)
+						}
+					</div>
+				</details>
+			</div>
+		</div>
+	} else if entry.Kind == "channel" && len(entry.Channels) > 0 {
+		<div id={ "creator-management-entry-" + entry.Kind + "-" + entry.ID } class="creator-directory-entry" data-creator-entry>
+			@creatorManagementChannel(entry.Channels[0], selected, true)
+		</div>
+	}
+}
+
+templ creatorManagementChannel(ch creators.Channel, selected []creators.Selection, standalone bool) {
+	<div id={ "creator-management-channel-" + ch.ID } class={ creatorManagementChannelClass(standalone) }>
+		<div class="creator-channel-selection" data-show="$creatorManaging" style="display:none">
+			if creatorChannelGroupable(ch) || ch.CreatorID != "" {
+				<label class="creator-entry-check">
+					<input id={ "creator-selection-channel-" + ch.ID } type="checkbox" aria-label={ "Select channel " + creatorChannelDisplayName(ch) } data-creator-selection data-selection-members={ channelSelectionJSON(ch) } checked?={ creatorChannelSelected(selected, ch.ID) } data-effect="el.checked = $selectedSnapshots.some(x => x.ID === JSON.parse(el.dataset.selectionMembers)[0].ID)" data-on:change="$selectedSnapshots = $selectedSnapshots.filter(x => x.ID !== JSON.parse(el.dataset.selectionMembers)[0].ID).concat(el.checked ? JSON.parse(el.dataset.selectionMembers) : []); $selectedCount = $selectedSnapshots.length; $previewValid = false" class="h-4 w-4 accent-white"/>
+				</label>
+			}
+		</div>
+		<div class="creator-channel-identity">
+			<a class="creator-entry-name" href={ templ.SafeURL("/creators/channels/" + ch.ID) }>{ creatorChannelDisplayName(ch) }</a>
+			if handle := creatorChannelDisplayHandle(ch); handle != "" && handle != creatorChannelDisplayName(ch) {
+				<span class="creator-entry-meta">{ handle }</span>
+			}
+			<div class="creator-entry-meta">{ creatorChannelPlatformLabel(ch.Platform) } · { creatorArchivedVideoCount(ch.VideoCount) } <span data-show="$creatorSort === 'storage'">· { format.Bytes(ch.TotalSizeBytes) }</span></div>
+			if strings.TrimSpace(ch.URL) != "" {
+				<a class="creator-entry-source" href={ templ.SafeURL(ch.URL) } target="_blank" rel="noreferrer" title={ ch.URL } aria-label={ "Source URL for " + creatorChannelDisplayName(ch) + " (opens in a new tab)" }>Source URL</a>
+			}
+			if ch.CreatorID != "" {
+				<div class="creator-entry-member-actions" data-show="$creatorManaging" style="display:none">
+					<button type="button" class="font-sans text-xs underline" data-selection-members={ channelSelectionJSON(ch) } data-creator-id={ ch.ID } data-on:click="$actionCreatorID = el.dataset.creatorId; $actionSnapshots = JSON.parse(el.dataset.selectionMembers); @post('/api/creators/separate')">Separate</button>
+				</div>
+			} else if !creatorChannelGroupable(ch) {
+				<p class="creator-entry-meta">Source metadata only</p>
+			}
+			@CreatorManagementRowFeedback(ch.ID, "")
 		</div>
 	</div>
+}
+
+func creatorManagementSignals(opts creators.ListOptions, total int, pages int, selected []creators.Selection, targetID, targetUpdatedAt, creatorName string, combineOpen bool, tab ...string) string {
+	if selected == nil {
+		selected = []creators.Selection{}
+	}
+	b, _ := json.Marshal(map[string]any{"creatorTab": creatorDirectoryTab(tab), "creatorSuggestionCount": 0, "creatorQuery": opts.Query, "creatorKind": opts.Kind, "creatorSort": opts.Sort, "creatorPage": opts.Page, "creatorTotal": total, "creatorPages": pages, "selectedCount": len(selected), "selectedSnapshots": selected, "renameCreatorName": "", "rowRenameName": "", "targetCreatorID": targetID, "targetUpdatedAt": targetUpdatedAt, "creatorName": creatorName, "creatorNotes": "", "actionCreatorID": "", "actionCreatorUpdatedAt": "", "actionSnapshots": []any{}, "combineOpen": combineOpen, "focusCreatorReviewSequence": 0, "handledCreatorReviewSequence": 0, "candidateKey": "", "candidateSnapshots": []creators.Selection{}, "candidateName": "", "candidateTargetCreatorID": "", "candidateTargetUpdatedAt": "", "candidateTargetName": "", "creatorReviewRequestSequence": 0, "creatorReviewPreviewSequence": 0, "handledCreatorReviewPreviewSequence": 0, "previewValid": false, "previewSignature": ""})
+	return string(b)
+}
+
+func channelSelectionJSON(ch creators.Channel) string {
+	b, _ := json.Marshal([]map[string]string{{"ID": ch.ID, "CreatorID": ch.CreatorID, "UpdatedAt": ch.UpdatedAt}})
+	return string(b)
+}
+
+func creatorEntrySelectionJSON(entry creators.Entry) string {
+	items := make([]map[string]string, 0, len(entry.Channels))
+	for _, ch := range entry.Channels {
+		items = append(items, map[string]string{"ID": ch.ID, "CreatorID": ch.CreatorID, "UpdatedAt": ch.UpdatedAt})
+	}
+	b, _ := json.Marshal(items)
+	return string(b)
+}
+
+func creatorChannelSelected(selected []creators.Selection, id string) bool {
+	for _, item := range selected {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func creatorEntrySelected(selected []creators.Selection, entry creators.Entry) bool {
+	if len(entry.Channels) == 0 {
+		return false
+	}
+	for _, ch := range entry.Channels {
+		if !creatorChannelSelected(selected, ch.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func creatorChannelDisplayName(ch creators.Channel) string {
+	presentation := channelid.Present(ch.Platform, ch.Name, ch.Handle, ch.URL)
+	if strings.TrimSpace(presentation.Name) != "" {
+		return strings.TrimSpace(presentation.Name)
+	}
+	if strings.TrimSpace(presentation.Handle) != "" {
+		return strings.TrimSpace(presentation.Handle)
+	}
+	if strings.TrimSpace(presentation.Platform) == "" {
+		return "Unnamed channel"
+	}
+	return "Unnamed " + creatorChannelPlatformLabel(presentation.Platform) + " channel"
+}
+
+func creatorChannelDisplayHandle(ch creators.Channel) string {
+	presentation := channelid.Present(ch.Platform, ch.Name, ch.Handle, ch.URL)
+	if strings.TrimSpace(presentation.Name) == "" {
+		return ""
+	}
+	return strings.TrimSpace(presentation.Handle)
+}
+
+func creatorChannelGroupable(ch creators.Channel) bool {
+	return channelid.Present(ch.Platform, ch.Name, ch.Handle, ch.URL).Groupable
+}
+
+func creatorChannelPlatformLabel(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "youtube":
+		return "YouTube"
+	case "twitter", "x":
+		return "X"
+	case "twitch":
+		return "Twitch"
+	case "rumble":
+		return "Rumble"
+	case "kick":
+		return "Kick"
+	case "vimeo":
+		return "Vimeo"
+	case "instagram":
+		return "Instagram"
+	case "tiktok":
+		return "TikTok"
+	case "odysee":
+		return "Odysee"
+	case "facebook":
+		return "Facebook"
+	case "telegram":
+		return "Telegram"
+	case "bitchute":
+		return "BitChute"
+	case "other":
+		return "Other"
+	default:
+		platform = strings.TrimSpace(platform)
+		if platform == "" {
+			return "Unknown"
+		}
+		return strings.ToUpper(platform[:1]) + platform[1:]
+	}
+}
+
+func creatorManagementChannelClass(standalone bool) string {
+	if standalone {
+		return "creator-channel"
+	}
+	return "creator-channel creator-channel-member"
+}
+
+templ creatorSuggestionRow(sug creatorlink.Candidate, groups []creators.Entry) {
+	{{ target := candidateTarget(sug, groups) }}
+	{{ statusID := CreatorSuggestionStatusID(sug.Key) }}
+	<div class="creator-suggestion">
+		<div class="min-w-0">
+			<div class="flex items-center gap-2 flex-wrap">
+				<span class="badge">{ sug.Reason }</span>
+				<span class="font-sans text-sm text-white">{ sug.Name }</span>
+			</div>
+			if target.ID != "" {
+				<div class="mt-1 font-sans text-xs text-white/60">Merge into <span class="text-white">{ target.Name }</span>.</div>
+				{{ retained := candidateRetainedChannels(sug, target) }}
+				if len(retained) > 0 {
+					<div class="mt-1 font-sans text-xs text-white/50">Keeps existing members: { creatorRetainedMemberLabels(retained) }</div>
+				}
+			} else {
+				<div class="mt-1 font-sans text-xs text-white/60">Merge into a new creator named <span class="text-white">{ sug.Name }</span>.</div>
+			}
+			<div class="mt-1 flex flex-wrap gap-2">
+				for _, ch := range sug.Channels {
+					<span class="break-all font-sans text-xs text-white/50">
+						<span class="badge">{ creatorChannelPlatformLabel(ch.Platform) }</span> { creatorChannelDisplayName(ch) }
+						if handle := creatorChannelDisplayHandle(ch); handle != "" {
+							<span>{ handle }</span>
+						}
+					</span>
+				}
+			</div>
+		</div>
+		<div class="flex flex-wrap items-center justify-end gap-2 shrink-0">
+			<button type="button" class="btn-primary btn-sm" data-indicator:merging data-candidate-key={ sug.Key } data-candidate-name={ sug.Name } data-candidate-creator-id={ sug.CreatorID } data-candidate-target-name={ candidateDestinationName(sug, target) } data-target-updated-at={ target.UpdatedAt } data-candidate-snapshots={ creatorSuggestionSelectionJSON(sug) } data-attr:disabled="$merging" data-on:click="$candidateKey = el.dataset.candidateKey; $candidateSnapshots = JSON.parse(el.dataset.candidateSnapshots); $candidateName = el.dataset.candidateName; $candidateTargetCreatorID = el.dataset.candidateCreatorId; $candidateTargetUpdatedAt = el.dataset.targetUpdatedAt; $candidateTargetName = el.dataset.candidateTargetName; @post('/api/creators/suggestions/merge')">Merge<span data-candidate-key={ sug.Key } data-show="$merging && $candidateKey === el.dataset.candidateKey" class="ml-1">(merging…)</span></button>
+			<button type="button" class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white" data-attr:disabled="$merging" data-candidate-key={ sug.Key } data-candidate-snapshots={ creatorSuggestionSelectionJSON(sug) } data-on:click="$candidateKey = el.dataset.candidateKey; $candidateSnapshots = JSON.parse(el.dataset.candidateSnapshots); @post('/api/creators/suggestions/dismiss')">Dismiss</button>
+			<span id={ statusID } role="status" aria-live="polite" class="w-full basis-full text-right font-sans text-xs text-red-300"></span>
+		</div>
+	</div>
+}
+
+func candidateTarget(candidate creatorlink.Candidate, groups []creators.Entry) creators.Entry {
+	for _, group := range groups {
+		if group.ID == candidate.CreatorID && group.Kind == "creator" {
+			return group
+		}
+	}
+	return creators.Entry{}
+}
+
+func candidateDestinationName(candidate creatorlink.Candidate, target creators.Entry) string {
+	if target.ID != "" {
+		return target.Name
+	}
+	return candidate.Name
+}
+
+func candidateRetainedChannels(candidate creatorlink.Candidate, group creators.Entry) []creators.Channel {
+	ids := make(map[string]bool, len(candidate.Channels))
+	for _, channel := range candidate.Channels {
+		ids[channel.ID] = true
+	}
+	var retained []creators.Channel
+	for _, channel := range group.Channels {
+		if !ids[channel.ID] {
+			retained = append(retained, channel)
+		}
+	}
+	return retained
+}
+
+func creatorRetainedMemberLabels(channels []creators.Channel) string {
+	labels := make([]string, 0, len(channels))
+	for _, channel := range channels {
+		labels = append(labels, creatorChannelDisplayName(channel))
+	}
+	return strings.Join(labels, ", ")
+}
+
+// CreatorSuggestionStatusID returns the stable DOM id used for suggestion feedback.
+func CreatorSuggestionStatusID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "creator-suggestion-status-" + hex.EncodeToString(sum[:8])
+}
+
+// CreatorSuggestionStatus renders the inline status for one exact suggestion.
+templ CreatorSuggestionStatus(key, message string) {
+	<div id={ CreatorSuggestionStatusID(key) } role="status" aria-live="polite" class="w-full basis-full text-right font-sans text-xs text-red-300">{ message }</div>
+}
+
+func creatorSuggestionSelectionJSON(sug creatorlink.Candidate) string {
+	items := make([]map[string]string, 0, len(sug.Channels))
+	for _, ch := range sug.Channels {
+		items = append(items, map[string]string{"ID": ch.ID, "CreatorID": ch.CreatorID, "UpdatedAt": ch.UpdatedAt})
+	}
+	b, _ := json.Marshal(items)
+	return string(b)
+}
+
+func channelIdentityLabel(ch *db.Channel) string {
+	if ch == nil {
+		return "Unknown channel"
+	}
+	presentation := channelid.Present(ch.Platform, ch.Uploader, ch.IdentityKey, ch.CanonicalURL)
+	if strings.TrimSpace(presentation.Name) != "" {
+		return strings.TrimSpace(presentation.Name)
+	}
+	if strings.TrimSpace(presentation.Handle) != "" {
+		return strings.TrimSpace(presentation.Handle)
+	}
+	if strings.TrimSpace(presentation.Platform) == "" {
+		return "Unnamed channel"
+	}
+	return "Unnamed " + creatorChannelPlatformLabel(presentation.Platform) + " channel"
+}
+
+func channelIdentitySnapshotLabel(channel *db.Channel, snapshot creators.Channel) string {
+	if snapshot.ID != "" || snapshot.Name != "" || snapshot.Platform != "" || snapshot.Handle != "" || snapshot.URL != "" {
+		return creatorChannelDisplayName(snapshot)
+	}
+	return channelIdentityLabel(channel)
+}
+
+func channelIdentityMetadata(channel *db.Channel, snapshot creators.Channel) string {
+	var platform, handle string
+	var hasHumanName bool
+	if snapshot.ID != "" || snapshot.Name != "" || snapshot.Platform != "" || snapshot.Handle != "" || snapshot.URL != "" {
+		presentation := channelid.Present(snapshot.Platform, snapshot.Name, snapshot.Handle, snapshot.URL)
+		platform, handle, hasHumanName = presentation.Platform, presentation.Handle, strings.TrimSpace(presentation.Name) != ""
+	} else if channel != nil {
+		presentation := channelid.Present(channel.Platform, channel.Uploader, channel.IdentityKey, channel.CanonicalURL)
+		platform, handle, hasHumanName = presentation.Platform, presentation.Handle, strings.TrimSpace(presentation.Name) != ""
+	}
+	parts := make([]string, 0, 2)
+	if label := creatorChannelPlatformLabel(platform); label != "" {
+		parts = append(parts, label)
+	}
+	if handle != "" {
+		if hasHumanName {
+			parts = append(parts, handle)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func channelIdentitySourceURL(channel *db.Channel, snapshot creators.Channel) string {
+	if value := strings.TrimSpace(snapshot.URL); value != "" {
+		return value
+	}
+	if channel != nil {
+		return strings.TrimSpace(channel.CanonicalURL)
+	}
+	return ""
 }
 
 templ CreatorWizard(username string) {
 	@Layout("New creator", username) {
 		@Container("") {
 			<div class="mb-4">
-				<p class="text-xs font-mono text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a> /</p>
+				<p class="text-xs font-sans text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a> /</p>
 				<h1 class="page-heading text-xl tracking-tight mb-1">New creator</h1>
-				<p class="font-mono text-xs text-white/50">Name the person, then pick the archived channels that belong to them.</p>
+				<p class="font-sans text-xs text-white/50">Name the person, then pick the archived channels that belong to them.</p>
 			</div>
 			<form
 				method="POST"
@@ -129,7 +664,7 @@ templ CreatorWizard(username string) {
 			>
 				<div class="border-2 border-white/10 p-4">
 					<div class="flex items-baseline gap-2 mb-3">
-						<span class="font-mono text-xs text-white/30 tabular-nums">01</span>
+						<span class="font-sans text-xs text-white/30 tabular-nums">01</span>
 						<h2 class="sub-heading mb-0">Who is this person?</h2>
 					</div>
 					<div class="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -161,10 +696,10 @@ templ CreatorWizard(username string) {
 				</div>
 				<div class="border-2 border-white/10 p-4">
 					<div class="flex items-baseline gap-2 mb-1">
-						<span class="font-mono text-xs text-white/30 tabular-nums">02</span>
+						<span class="font-sans text-xs text-white/30 tabular-nums">02</span>
 						<h2 class="sub-heading mb-0">Link their channels</h2>
 					</div>
-					<p class="font-mono text-xs text-white/40 mb-3">Optional. Typing a name suggests matches — you can also search by handle, URL, or platform.</p>
+					<p class="font-sans text-xs text-white/40 mb-3">Optional. Typing a name suggests matches — you can also search by handle, URL, or platform.</p>
 					@ChannelPicker("/api/creators/channel-search")
 				</div>
 				<div class="flex items-center justify-between gap-3 flex-wrap">
@@ -178,12 +713,30 @@ templ CreatorWizard(username string) {
 	}
 }
 
-templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListChannelEdgesForCreatorRow, report analyze.Report, crawls []*db.ListCatalogCrawlsForCreatorRow, bundles []*db.CreatorBundle, vaultPages []wiki.Page, username string) {
+type CreatorHostPerson struct {
+	ID   string
+	Name string
+}
+
+type CreatorHost struct {
+	PersonID string
+	Name     string
+	Role     string
+}
+
+type CreatorHosts struct {
+	Person   CreatorHostPerson
+	Hosts    []CreatorHost
+	Subjects []CreatorHost
+	People   []CreatorHostPerson
+}
+
+templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListChannelEdgesForCreatorRow, report analyze.Report, crawls []*db.ListCatalogCrawlsForCreatorRow, bundles []*db.CreatorBundle, vaultPages []wiki.Page, desk CreatorDesk, hosts CreatorHosts, episodes []CreatorEpisode, episodePage int, episodeMore bool, username string, episodeLink CreatorEpisodeLink, admin bool) {
 	{{ catalog := groupCatalogCrawls(crawls) }}
 	@Layout(creator.Name, username) {
 		@Container("wide") {
 			<header class="creator-hero">
-				<p class="text-xs font-mono text-white/40 mb-1"><a href="/creators" class="hover:text-white/70">Creators</a> <span class="text-white/20">/</span></p>
+				<p class="text-xs font-sans text-white/40 mb-1"><a href="/creators" class="hover:text-white/70">Creators</a> <span class="text-white/20">/</span></p>
 				<div class="creator-hero-top">
 					<div class="min-w-0">
 						<div class="flex items-center gap-3 flex-wrap">
@@ -191,39 +744,13 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 							@creatorStatusBadge(report.Status)
 						</div>
 						if strings.TrimSpace(creator.Notes) != "" {
-							<p class="font-mono text-xs text-white/50 mt-2 max-w-2xl">{ creator.Notes }</p>
+							<p class="font-sans text-xs text-white/50 mt-2 max-w-2xl">{ creator.Notes }</p>
 						}
-						if len(bundles) > 0 {
-							<p class="font-mono text-xs text-white/50 mt-2">
-								Bundles:
-								for i, b := range bundles {
-									if b != nil {
-										if i > 0 {
-											<span class="text-white/30">· </span>
-										}
-										<a href={ templ.SafeURL("/creators/bundles/" + b.ID.String()) } class="hover:text-white/80">{ b.Name }</a>
-									}
-								}
-							</p>
+						if hosts.Person.ID != "" {
+							<p class="font-sans text-xs text-white/50 mt-2">This creator is <a href={ templ.SafeURL("/people#" + hosts.Person.ID) } class="hover:underline">{ hosts.Person.Name }</a></p>
 						}
 					</div>
-					if creatorHasCatalog(channels) {
-						<div class="creator-actions">
-							<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/catalog") }>
-								<button type="submit" class="btn-primary btn-sm">Index catalog</button>
-							</form>
-							<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/catalog") }>
-								<input type="hidden" name="refresh" value="true"/>
-								<button type="submit" class="ghost-btn-sm">Refresh catalog</button>
-							</form>
-						</div>
-					}
 				</div>
-				<form method="GET" action="/videos" class="creator-search">
-					<input type="hidden" name="creator_id" value={ creator.ID.String() }/>
-					<input type="search" name="q" class="form-input" placeholder={ "Search everything said by " + creator.Name + "…" } aria-label={ "Search " + creator.Name }/>
-					<button type="submit" class="btn-primary btn-sm">Search</button>
-				</form>
 				<div class="creator-stats">
 					<div class="creator-stat">
 						<div class="creator-stat-label">Channels</div>
@@ -243,26 +770,122 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 					</div>
 				</div>
 			</header>
+			@CreatorEpisodes(creator.ID.String(), episodes, episodePage, episodeMore, episodeLink.SourceChannels, episodeLink)
+			if admin || creatorHasCatalog(channels) {
+				<details class="mb-6 border border-white/20">
+					<summary class="cursor-pointer px-3 py-2 text-sm">Creator tools</summary>
+					if creatorHasCatalog(channels) {
+						<div class="creator-actions p-3">
+							<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/catalog") }>
+								<button type="submit" class="ghost-btn-sm">Index catalog</button>
+							</form>
+							<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/catalog") }>
+								<input type="hidden" name="refresh" value="true"/>
+								<button type="submit" class="ghost-btn-sm">Refresh catalog</button>
+							</form>
+						</div>
+					}
+					if admin {
+						<div class="p-3">
+							<button type="button" class="ghost-btn-sm" data-on:click={ creatorAnalysisGet(creator.ID.String()) }>Analysis policy</button>
+							<div id="creator-analysis"></div>
+						</div>
+					}
+				</details>
+			}
+			if hosts.Person.ID == "" {
+				<details class="mb-6 border-2 border-white/10">
+					<summary class="px-3 py-2 font-sans text-sm cursor-pointer">
+						if len(hosts.Hosts) == 0 {
+							Hosts: none linked
+						} else {
+							{ fmt.Sprintf("Hosts: %d linked", len(hosts.Hosts)) }
+						}
+						<span class="text-white/40">· </span>
+						if len(hosts.Subjects) == 0 {
+							Subjects: none linked
+						} else {
+							{ fmt.Sprintf("Subjects: %d linked", len(hosts.Subjects)) }
+						}
+						<span class="text-white/40">· Add a host or subject</span>
+					</summary>
+					<div class="border-t-2 border-white/10 p-3">
+						<h3 class="font-sans text-xs text-white/50 mb-2">Hosts</h3>
+						if len(hosts.Hosts) > 0 {
+							<div class="border-2 border-white/10 divide-y-2 divide-white/10 mb-3">
+								for _, host := range hosts.Hosts {
+									<div class="p-3 flex items-center justify-between gap-3">
+										<div class="min-w-0">
+											<a href={ templ.SafeURL("/people#" + host.PersonID) } class="font-sans text-sm text-white hover:underline">{ host.Name }</a>
+											<span class="font-sans text-xs text-white/40 ml-2">{ host.Role }</span>
+										</div>
+										<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/hosts/remove") } class="shrink-0">
+											<input type="hidden" name="person_id" value={ host.PersonID }/>
+											<button type="submit" aria-label={ "Remove " + host.Name + " from hosts" } class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white">Remove</button>
+										</form>
+									</div>
+								}
+							</div>
+						} else {
+							<p class="font-sans text-xs text-white/40 mb-3">Hosts: none linked</p>
+						}
+						<h3 class="font-sans text-xs text-white/50 mb-2">Subjects</h3>
+						if len(hosts.Subjects) > 0 {
+							<div class="border-2 border-white/10 divide-y-2 divide-white/10 mb-3">
+								for _, subject := range hosts.Subjects {
+									<div class="p-3 flex items-center justify-between gap-3">
+										<div class="min-w-0">
+											<a href={ templ.SafeURL("/people#" + subject.PersonID) } class="font-sans text-sm text-white hover:underline">{ subject.Name }</a>
+											<span class="font-sans text-xs text-white/40 ml-2">{ subject.Role }</span>
+										</div>
+										<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/hosts/remove") } class="shrink-0">
+											<input type="hidden" name="person_id" value={ subject.PersonID }/>
+											<button type="submit" aria-label={ "Remove " + subject.Name + " from subjects" } class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white">Remove</button>
+										</form>
+									</div>
+								}
+							</div>
+						} else {
+							<p class="font-sans text-xs text-white/40 mb-3">Subjects: none linked</p>
+						}
+						<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/hosts") }>
+							<p class="font-sans text-xs text-white/40 mb-2">Add a person on <a href="/people" class="hover:underline">People</a>, then attach them here. A personal channel stays that person's creator.</p>
+							<div class="flex items-center gap-2 flex-wrap">
+								<select name="person_id" required class="form-input w-64" aria-label="Person to link">
+									<option value="">Select a person…</option>
+									for _, person := range hosts.People {
+										<option value={ person.ID }>{ personOptionLabel(person.Name, person.ID) }</option>
+									}
+								</select>
+								<select name="role" class="form-input w-32" aria-label="Role for this creator">
+									<option value="host">host</option>
+									<option value="co-host">co-host</option>
+									<option value="guest">guest</option>
+									<option value="subject">subject</option>
+									<option value="regular">regular</option>
+								</select>
+								<button type="submit" class="btn-primary btn-sm">Add person</button>
+							</div>
+						</form>
+					</div>
+				</details>
+			}
 			<div class="creator-layout">
-				<div class="min-w-0">
-					@VaultPanel(vaultPages, wiki.TreeCreator, wiki.SlugFromName(creator.Name))
+				<div class="min-w-0 creator-main">
+					@creatorDesk(desk)
 				</div>
 				<aside class="creator-rail" aria-label="Creator identity">
 					<section class="wiki-box">
 						<h2 class="wiki-box-title">Channels</h2>
 						if len(channels) == 0 {
-							<p class="font-mono text-xs text-white/40">None linked yet. Open “Manage channels” below.</p>
+							<p class="font-sans text-xs text-white/40">No channels are grouped here.</p>
 						} else {
 							<div class="channel-chip-list">
 								for _, ch := range channels {
 									if ch != nil {
 										<div class="channel-chip">
 											<span class="badge shrink-0">{ ch.Platform }</span>
-											if ch.Uploader != "" {
-												<a href={ templ.SafeURL(channelViewURL(ch.Uploader)) } class="font-mono text-xs text-white hover:underline truncate">{ ch.Uploader }</a>
-											} else {
-												<span class="font-mono text-xs text-white/70 truncate">{ ch.IdentityKey }</span>
-											}
+											<a href={ templ.SafeURL("/creators/channels/" + ch.ID.String()) } class="font-sans text-xs text-white hover:underline truncate">{ channelIdentityLabel(ch) }</a>
 										</div>
 									}
 								}
@@ -272,7 +895,7 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 					if len(catalog) > 0 {
 						<section class="wiki-box">
 							<h2 class="wiki-box-title">Catalog</h2>
-							<p class="font-mono text-xs text-white/40 mb-2">{ catalogSummary(catalog) } feeds across { strconv.Itoa(len(catalog)) } { channelWord(int64(len(catalog))) }.</p>
+							<p class="font-sans text-xs text-white/40 mb-2">{ catalogSummary(catalog) } feeds across { strconv.Itoa(len(catalog)) } { channelWord(int64(len(catalog))) }.</p>
 							<div class="catalog-groups">
 								for _, g := range catalog {
 									@catalogChannelGroup(g)
@@ -284,16 +907,33 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 			</div>
 			<details class="fold-section">
 				<summary>
+					<span class="fold-section-title">Vault</span>
+					<span class="fold-section-meta">{ strconv.Itoa(len(vaultPages)) } pages</span>
+				</summary>
+				<div class="fold-section-body p-3">
+					@VaultPanel(vaultPages, wiki.TreeCreator, wiki.SlugFromName(creator.Name))
+				</div>
+			</details>
+			<details class="fold-section">
+				{{ shown := visibleSignals(report.Signals) }}
+				<summary>
 					<span class="fold-section-title">Autopsy</span>
-					<span class="fold-section-meta">{ strconv.Itoa(len(report.Signals)) } signals · { report.Status }</span>
+					if len(shown) == 0 && len(report.Signals) > 0 {
+						<span class="fold-section-meta">not enough to compare</span>
+					} else {
+						<span class="fold-section-meta">{ strconv.Itoa(len(shown)) } signals · { report.Status }</span>
+					}
 				</summary>
 				<div class="fold-section-body">
-					<p class="font-mono text-xs text-white/40 px-3 pt-3">View counts refresh on a schedule; signals improve as metadata updates.</p>
-					if len(report.Signals) == 0 {
-						<p class="font-mono text-xs text-white/40 p-3">No signals yet.</p>
+					if len(shown) == 0 {
+						if len(report.Signals) == 0 {
+							<p class="font-sans text-xs text-white/40 p-3">No signals yet.</p>
+						} else {
+							<p class="font-sans text-xs text-white/40 p-3">Not enough recent uploads to compare yet.</p>
+						}
 					} else {
 						<div class="divide-y-2 divide-white/10">
-							for _, sig := range report.Signals {
+							for _, sig := range shown {
 								@creatorSignalRow(sig)
 							}
 						</div>
@@ -306,9 +946,9 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 					<span class="fold-section-meta">{ strconv.Itoa(len(edges)) } connections</span>
 				</summary>
 				<div class="fold-section-body">
-					<p class="font-mono text-xs text-white/40 px-3 pt-3">Mentions and outlinks from these channels’ titles, descriptions, and comments.</p>
+					<p class="font-sans text-xs text-white/40 px-3 pt-3">Mentions and outlinks from these channels’ titles, descriptions, and comments.</p>
 					if len(edges) == 0 {
-						<p class="font-mono text-xs text-white/40 p-3">No harvested connections yet. Linking a channel here groups identity — the graph fills as ingest scans archived videos.</p>
+						<p class="font-sans text-xs text-white/40 p-3">No harvested connections yet. The graph fills as ingest scans archived videos.</p>
 					} else {
 						<div class="divide-y-2 divide-white/10">
 							for _, e := range edges {
@@ -327,7 +967,7 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 				</summary>
 				<div class="fold-section-body p-3 space-y-4">
 					if len(channels) == 0 {
-						<p class="font-mono text-xs text-white/40">None linked yet. Search below — matches for this name are suggested automatically.</p>
+						<p class="font-sans text-xs text-white/40">None linked yet. Search below — matches for this name are suggested automatically.</p>
 					} else {
 						<div class="border-2 border-white/10 divide-y-2 divide-white/10">
 							for _, ch := range channels {
@@ -337,13 +977,13 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 											<div class="flex items-center gap-2 flex-wrap">
 												<span class="badge">{ ch.Platform }</span>
 												if ch.Uploader != "" {
-													<a href={ templ.SafeURL(channelViewURL(ch.Uploader)) } class="font-mono text-sm text-white hover:underline truncate">{ ch.Uploader }</a>
+													<a href={ templ.SafeURL(channelViewURL(ch.Uploader)) } class="font-sans text-sm text-white hover:underline truncate">{ ch.Uploader }</a>
 												} else {
-													<span class="font-mono text-sm text-white/70 truncate">{ ch.IdentityKey }</span>
+													<span class="font-sans text-sm text-white/70 truncate">{ ch.IdentityKey }</span>
 												}
 											</div>
 											if ch.CanonicalURL != "" {
-												<div class="font-mono text-xs text-white/40 mt-1 truncate">{ ch.CanonicalURL }</div>
+												<div class="font-sans text-xs text-white/40 mt-1 truncate">{ ch.CanonicalURL }</div>
 											}
 										</div>
 										<form method="POST" action={ templ.SafeURL("/creators/" + creator.ID.String() + "/unlink") } class="shrink-0">
@@ -369,7 +1009,7 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 						data-init={ "@get('/api/creators/" + creator.ID.String() + "/channel-search')" }
 					>
 						<h3 class="sub-heading mb-1">Link more channels</h3>
-						<p class="font-mono text-xs text-white/40 mb-3">Search unassigned channels. Suggested matches for this name load first — click to add, then confirm.</p>
+						<p class="font-sans text-xs text-white/40 mb-3">Search unassigned channels. Suggested matches for this name load first — click to add, then confirm.</p>
 						@ChannelPicker("/api/creators/" + creator.ID.String() + "/channel-search")
 						<div class="mt-3 flex justify-end">
 							<button
@@ -385,6 +1025,161 @@ templ CreatorView(creator *db.Creator, channels []*db.Channel, edges []*db.ListC
 			</details>
 		}
 	}
+}
+
+func creatorAnalysisGet(creatorID string) string {
+	return "@get('/creators/" + creatorID + "/analysis', {filterSignals:{include:/^$/}})"
+}
+
+func creatorAnalysisPost(creatorID string) string {
+	return "@post('/creators/" + creatorID + "/analysis', {filterSignals:{include:/^(autoAnalyze|analysisTranscribe|analysisAudioEvents|analysisDiarize|analyzePriority)$/}})"
+}
+
+func creatorAnalysisSignals(policy CreatorAnalysisPolicy) string {
+	raw, _ := json.Marshal(map[string]any{
+		"autoAnalyze":         policy.AutoAnalyze,
+		"analysisTranscribe":  policy.Transcribe,
+		"analysisAudioEvents": policy.AudioEvents,
+		"analysisDiarize":     policy.Diarize,
+		"analyzePriority":     policy.Priority,
+	})
+	return string(raw)
+}
+
+func creatorEpisodeLinkPost(creatorID string, preview bool) string {
+	path := "/creators/" + creatorID + "/episodes/link"
+	if preview {
+		path += "/preview"
+	}
+	return "@post('" + path + "', {filterSignals:{include:/^(episodeTitleRegex|episodeEpisodeRegex|episodeChannelId|episodesPage)$/}})"
+}
+
+func episodeLinkSignals(link CreatorEpisodeLink, channels []*db.Channel) string {
+	channelID := link.ChannelID
+	if channelID == "" && len(channels) == 1 && channels[0] != nil {
+		channelID = channels[0].ID.String()
+	}
+	page := link.Page
+	if page < 1 {
+		page = 1
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"episodeChannelId":    channelID,
+		"episodeTitleRegex":   link.TitleRegex,
+		"episodeEpisodeRegex": link.EpisodeRegex,
+		"episodesPage":        page,
+	})
+	return string(raw)
+}
+
+// CreatorAnalysisForm is the analysis policy editor. Saving it morphs #creator-analysis.
+templ CreatorAnalysisForm(creatorID string, policy CreatorAnalysisPolicy) {
+	<div id="creator-analysis" class="mt-3 border-2 border-white/10 p-3" data-signals={ creatorAnalysisSignals(policy) }>
+		<h2 class="font-sans text-sm mb-1">Analysis policy</h2>
+		<p class="font-sans text-xs text-white/40 mb-3">The next archived file from this creator, or from a video whose show is this creator, uses this policy.</p>
+		if policy.Notice != "" {
+			<p role="status" class={ "font-sans text-xs mb-3 ", templ.KV("text-red-300", policy.Error), templ.KV("text-white/70", !policy.Error) }>{ policy.Notice }</p>
+		}
+		<div class="flex flex-wrap items-center gap-4 mb-3">
+			<label class="flex items-center gap-2 font-sans text-xs text-white/70">
+				<input type="checkbox" class="w-4 h-4 bg-black border-2 border-white/20" data-bind="autoAnalyze"/>
+				Auto-analyze
+			</label>
+			<label class="flex items-center gap-2 font-sans text-xs text-white/70">
+				<input type="checkbox" class="w-4 h-4 bg-black border-2 border-white/20" data-bind="analysisTranscribe"/>
+				transcribe
+			</label>
+			<label class="flex items-center gap-2 font-sans text-xs text-white/70">
+				<input type="checkbox" class="w-4 h-4 bg-black border-2 border-white/20" data-bind="analysisAudioEvents"/>
+				audio_events
+			</label>
+			<label class="flex items-center gap-2 font-sans text-xs text-white/70">
+				<input type="checkbox" class="w-4 h-4 bg-black border-2 border-white/20" data-bind="analysisDiarize"/>
+				diarize
+			</label>
+			<label class="flex items-center gap-2 font-sans text-xs text-white/70">
+				Priority
+				<input type="number" min="1" max="1000" class="form-input w-24" data-bind="analyzePriority"/>
+			</label>
+		</div>
+		<p class="font-sans text-xs text-white/40 mb-3">Priority is 1 to 1000. Lower numbers run first.</p>
+		<button type="button" class="btn-primary btn-sm" data-on:click={ creatorAnalysisPost(creatorID) }>Save</button>
+	</div>
+}
+
+templ CreatorEpisodes(creatorID string, episodes []CreatorEpisode, page int, more bool, channels []*db.Channel, link CreatorEpisodeLink) {
+	<section id="creator-episodes" class="mb-8" data-signals={ episodeLinkSignals(link, channels) }>
+		<h2 class="mb-3 font-sans text-lg font-semibold">Episodes</h2>
+		<div class="mb-4 border-2 border-white/10 p-3">
+			<h3 class="font-sans text-sm mb-1">Link matching titles</h3>
+			<p class="font-sans text-xs text-white/40 mb-3">Go regular expression on one channel. The first capture group in the episode pattern, or otherwise the title pattern, is the episode number. Preview, then link.</p>
+			if link.Notice != "" {
+				<p role="status" class={ "font-sans text-xs mb-3 ", templ.KV("text-red-300", link.Error), templ.KV("text-white/70", !link.Error) }>{ link.Notice }</p>
+			}
+			if len(channels) == 0 {
+				<p class="font-sans text-xs text-white/40">No source channels with archived videos are available.</p>
+			} else {
+				<div class="flex flex-wrap items-center gap-2 mb-3">
+					<select class="form-input w-64" data-bind="episodeChannelId" aria-label="Source channel">
+						<option value="">Choose a source channel</option>
+						for _, ch := range channels {
+							if ch != nil {
+								<option value={ ch.ID.String() }>{ channelIdentityLabel(ch) }</option>
+							}
+						}
+					</select>
+					<input type="text" class="form-input flex-1 min-w-48" data-bind="episodeTitleRegex" placeholder="Title pattern" aria-label="Title pattern"/>
+					<input type="text" class="form-input flex-1 min-w-48" data-bind="episodeEpisodeRegex" placeholder="Episode capture (optional)" aria-label="Episode capture"/>
+					<button type="button" class="ghost-btn-sm" data-on:click={ creatorEpisodeLinkPost(creatorID, true) }>Preview matches</button>
+				</div>
+				if len(link.Preview) > 0 {
+					<p class="font-sans text-xs text-white/60 mb-2">{ fmt.Sprintf("%d titles match", len(link.Preview)) }</p>
+					<ul class="mb-3 max-h-64 overflow-y-auto border border-white/10 divide-y divide-white/10">
+						for i, match := range link.Preview {
+							if i < 100 {
+								<li class="p-2 font-sans text-sm">
+									if match.Status != "" {
+										<span class="tabular-nums text-white/60 mr-2">{ match.Status }</span>
+									}
+									<a class="hover:underline" href={ templ.SafeURL("/videos/" + match.VideoID) }>{ match.Title }</a>
+								</li>
+							}
+						}
+					</ul>
+					if len(link.Preview) > 100 {
+						<p class="font-sans text-xs text-white/40 mb-2">Showing the first 100.</p>
+					}
+					if !link.Error && link.NewLinks > 0 {
+						<button type="button" class="btn-primary btn-sm" data-on:click={ creatorEpisodeLinkPost(creatorID, false) }>Link new matches</button>
+					}
+				}
+			}
+		</div>
+		if len(episodes) == 0 {
+			<p class="font-sans text-sm text-white/50">No linked episodes yet.</p>
+		} else {
+			<div class="overflow-x-auto border border-white/10">
+				<table class="w-full text-left text-sm">
+					<thead class="text-xs uppercase tracking-wide text-white/50"><tr><th class="p-2">#</th><th class="p-2">Episode</th><th class="p-2">Channel</th><th class="p-2">Link</th></tr></thead>
+					<tbody>
+						for _, episode := range episodes {
+							<tr class="border-t border-white/10"><td class="p-2 tabular-nums">{ episode.EpisodeNumber }</td><td class="p-2"><a class="hover:underline" href={ templ.SafeURL("/videos/" + episode.VideoID) }>{ episode.Title }</a></td><td class="p-2 text-white/60">{ episode.Channel }</td><td class="p-2 text-white/60">{ episode.Link }</td></tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+		<nav class="mt-3 flex justify-between text-xs text-white/60" aria-label="Episode pages">
+			if page > 1 {
+				<a href={ templ.SafeURL(fmt.Sprintf("/creators/%s?episodes_page=%d#creator-episodes", creatorID, page-1)) }>Previous</a>
+			} else {
+				<span></span>
+			}
+			if more {
+				<a href={ templ.SafeURL(fmt.Sprintf("/creators/%s?episodes_page=%d#creator-episodes", creatorID, page+1)) }>More episodes</a>
+			}
+		</nav>
+	</section>
 }
 
 type catalogGroup struct {
@@ -408,16 +1203,19 @@ templ catalogChannelGroup(g catalogGroup) {
 		</summary>
 		<div class="catalog-feeds">
 			for _, crawl := range g.Crawls {
-				if crawl != nil {
-					<div class={ "catalog-feed", templ.KV("is-complete", crawl.Status == "complete"), templ.KV("is-stuck", crawl.Status == "failed" || crawl.Status == "retry_wait") }>
-						<div class="catalog-feed-kind">{ crawl.FeedKind }</div>
-						<div class="catalog-feed-status">{ crawl.Status }</div>
-						<div class="catalog-feed-counts">{ fmt.Sprintf("%d seen · %d new", crawl.EntriesSeen, crawl.EntriesAdded) }</div>
-						<div class="mt-2">
-							@catalogCrawlActions(crawl.ID.String(), crawl.Status)
-						</div>
-					</div>
+				if crawl != nil && crawl.Status != "complete" && crawl.Status != "cancelled" {
+					@catalogFeedRow(crawl)
 				}
+			}
+			if g.Complete > 0 {
+				<details>
+					<summary class="font-sans text-sm text-white/50 px-1 py-2">{ fmt.Sprintf("%d feeds done", g.Complete) }</summary>
+					for _, crawl := range g.Crawls {
+						if crawl != nil && (crawl.Status == "complete" || crawl.Status == "cancelled") {
+							@catalogFeedRow(crawl)
+						}
+					}
+				</details>
 			}
 		</div>
 	</details>
@@ -456,9 +1254,9 @@ templ ChannelPicker(searchURL string) {
 			el.innerHTML = list.map(function(s) {
 				const id = String(s.id || '').replace(/[^a-fA-F0-9-]/g, '');
 				const label = (s.platform ? s.platform + ' · ' : '') + (s.label || id);
-				return '<button type="button" class="inline-flex items-center gap-1.5 border-2 border-white/40 bg-white/10 px-2 py-1 font-mono text-xs text-white hover:border-white" data-channel-id="' + id + '">' +
+				return '<button type="button" class="inline-flex items-center gap-1.5 border-2 border-white/40 bg-white/10 px-2 py-1 font-sans text-xs text-white hover:border-white" aria-label="Remove ' + esc(label) + ' from selection" data-channel-id="' + id + '">' +
 					esc(label) +
-					'<span class="text-white/50" aria-hidden="true">×</span></button>';
+					'<i class="fa-sharp fa-solid fa-xmark text-white/50" aria-hidden="true"></i></button>';
 			}).join('');
 			el.querySelectorAll('[data-channel-id]').forEach(function(btn) {
 				btn.addEventListener('click', function() {
@@ -471,24 +1269,17 @@ templ ChannelPicker(searchURL string) {
 	<div id="creator-selected-chips" class="flex flex-wrap gap-2 empty:hidden mb-3" data-effect="window.renderCreatorChips($selected)"></div>
 	<div class="relative mb-3">
 		<label class="form-label mb-1" for="creator-channel-q">Search channels</label>
-		<input
-			id="creator-channel-q"
-			type="search"
-			autocomplete="off"
-			placeholder="Name, handle, URL, or platform…"
-			class="form-input pr-8"
-			data-bind="channelQ"
-			data-indicator:channelSearching
-			data-on:input__debounce.300ms={ "@get('" + searchURL + "')" }
-			data-on:keydown.enter.prevent={ "@get('" + searchURL + "')" }
-		/>
+		@components.SearchField("creator-channel-q", "Search channels", "Name, handle, URL, or platform…", "", templ.Attributes{
+			"autocomplete": "off", "class": "w-full pr-8", "data-bind": "channelQ", "data-indicator:channel-searching": true,
+			"data-on:input__debounce.300ms": "@get('" + searchURL + "')", "data-on:keydown.enter.prevent": "@get('" + searchURL + "')",
+		})
 		<span class="absolute right-3 top-8 text-white/40 pointer-events-none" data-show="$channelSearching">
 			<i class="fa-sharp fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
 		</span>
 	</div>
 	<div id="creator-channel-results">
 		<div class="border-2 border-white/10 p-4">
-			<p class="font-mono text-xs text-white/40">Type to search unassigned channels</p>
+			<p class="font-sans text-xs text-white/40">Type to search unassigned channels</p>
 		</div>
 	</div>
 }
@@ -498,16 +1289,16 @@ templ ChannelSearchResults(hits []*db.SearchUnassignedChannelsRow, query string,
 		if len(hits) == 0 {
 			<div class="border-2 border-white/10 p-4">
 				if strings.TrimSpace(query) == "" {
-					<p class="font-mono text-xs text-white/40">Type a name, handle, or URL to find unassigned channels.</p>
+					<p class="font-sans text-xs text-white/40">Type a name, handle, or URL to find unassigned channels.</p>
 				} else if suggested {
-					<p class="font-mono text-xs text-white/40">No unassigned channels look like “{ query }”. Search by handle or URL.</p>
+					<p class="font-sans text-xs text-white/40">No unassigned channels look like “{ query }”. Search by handle or URL.</p>
 				} else {
-					<p class="font-mono text-xs text-white/40">No unassigned channels match “{ query }”.</p>
+					<p class="font-sans text-xs text-white/40">No unassigned channels match “{ query }”.</p>
 				}
 			</div>
 		} else {
 			<div class="border-2 border-white/10">
-				<div class="px-3 py-2 border-b-2 border-white/10 font-mono text-xs text-white/40">
+				<div class="px-3 py-2 border-b-2 border-white/10 font-sans text-xs text-white/40">
 					if suggested {
 						Suggested matches for “{ query }”
 					} else {
@@ -530,6 +1321,7 @@ templ channelPickerRow(ch *db.SearchUnassignedChannelsRow) {
 	<button
 		type="button"
 		id={ "ch-pick-" + ch.ID.String() }
+		data-attr:aria-pressed={ fmt.Sprintf("$selected.some(s => s.id === %s) ? 'true' : 'false'", jsString(ch.ID.String())) }
 		class="w-full text-left p-3 hover:bg-white/5 flex items-center justify-between gap-3"
 		data-class={ fmt.Sprintf("{'bg-white/10': $selected.some(s => s.id === %s)}", jsString(ch.ID.String())) }
 		data-on:click={ fmt.Sprintf("window.toggleCreatorChannel(%s, %s, %s)", jsString(ch.ID.String()), jsString(channelHitLabel(ch)), jsString(ch.Platform)) }
@@ -539,16 +1331,16 @@ templ channelPickerRow(ch *db.SearchUnassignedChannelsRow) {
 				if ch.Platform != "" {
 					<span class="badge">{ ch.Platform }</span>
 				}
-				<span class="font-mono text-sm text-white truncate">{ channelHitLabel(ch) }</span>
+				<span class="font-sans text-sm text-white truncate">{ channelHitLabel(ch) }</span>
 			</div>
 			if ch.CanonicalURL != "" {
-				<div class="font-mono text-xs text-white/40 mt-1 truncate">{ ch.CanonicalURL }</div>
+				<div class="font-sans text-xs text-white/40 mt-1 truncate">{ ch.CanonicalURL }</div>
 			}
 		</div>
 		<div class="flex items-center gap-2 shrink-0">
-			<span class="font-mono text-xs text-white/40">{ format.Itoa64(ch.VideoCount) } videos</span>
+			<span class="font-sans text-xs text-white/40">{ format.Itoa64(ch.VideoCount) } archived videos</span>
 			<span
-				class="font-mono text-xs text-white/30"
+				class="font-sans text-xs text-white/30"
 				data-show={ fmt.Sprintf("$selected.some(s => s.id === %s)", jsString(ch.ID.String())) }
 			>added</span>
 		</div>
@@ -556,7 +1348,7 @@ templ channelPickerRow(ch *db.SearchUnassignedChannelsRow) {
 }
 
 templ creatorNetworkRow(e *db.ListChannelEdgesForCreatorRow) {
-	<div class="p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-start font-mono text-sm">
+	<div class="p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-start font-sans text-sm">
 		<div class="sm:col-span-3 min-w-0">
 			@networkChannelLink(e.FromUploader, e.FromPlatform)
 		</div>
@@ -593,14 +1385,35 @@ templ creatorStatusBadge(status string) {
 	}
 }
 
+func visibleSignals(signals []analyze.Signal) []analyze.Signal {
+	out := make([]analyze.Signal, 0, len(signals))
+	for _, sig := range signals {
+		if strings.HasPrefix(sig.Text, "insufficient ") {
+			continue
+		}
+		out = append(out, sig)
+	}
+	return out
+}
+
+func hiddenSignals(signals []analyze.Signal) []analyze.Signal {
+	out := make([]analyze.Signal, 0)
+	for _, sig := range signals {
+		if strings.HasPrefix(sig.Text, "insufficient ") {
+			out = append(out, sig)
+		}
+	}
+	return out
+}
+
 templ creatorSignalRow(sig analyze.Signal) {
 	<div class="p-3">
 		<div class="flex items-start gap-2">
 			<span class="badge shrink-0">{ sig.Level }</span>
 			if sig.Format != "" {
-				<span class="font-mono text-xs text-white/40 uppercase tracking-wider shrink-0">{ sig.Format }</span>
+				<span class="font-sans text-xs text-white/40 uppercase tracking-wider shrink-0">{ sig.Format }</span>
 			}
-			<p class="font-mono text-sm text-white/80">{ sig.Text }</p>
+			<p class="font-sans text-sm text-white/80">{ sig.Text }</p>
 		</div>
 	</div>
 }
@@ -736,6 +1549,60 @@ func catalogSummary(groups []catalogGroup) string {
 	return fmt.Sprintf("%d/%d", complete, total)
 }
 
+func catalogStatusLabel(status string) string {
+	switch status {
+	case "retry_wait":
+		return "Waiting to retry"
+	case "running":
+		return "Checking"
+	case "queued":
+		return "Queued"
+	case "complete":
+		return "Done"
+	case "failed":
+		return "Failed"
+	case "paused":
+		return "Paused"
+	case "cancelled":
+		return "Stopped"
+	default:
+		return status
+	}
+}
+
+func catalogStatusDetail(crawl *db.ListCatalogCrawlsForCreatorRow) string {
+	if crawl == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if crawl.Status == "failed" || crawl.Status == "retry_wait" {
+		if reason := strings.TrimSpace(crawl.LastError); reason != "" {
+			parts = append(parts, reason)
+		}
+	}
+	if crawl.Status == "retry_wait" && crawl.RetryAt.Valid {
+		parts = append(parts, "Next try "+crawl.RetryAt.Time.UTC().Format("2 Jan 2006, 15:04 UTC"))
+	}
+	if (crawl.Status == "retry_wait" || crawl.Status == "failed") && crawl.Attempts > 0 {
+		parts = append(parts, fmt.Sprintf("attempt %d", crawl.Attempts))
+	}
+	return strings.Join(parts, " · ")
+}
+
+templ catalogFeedRow(crawl *db.ListCatalogCrawlsForCreatorRow) {
+	<div class={ "catalog-feed", templ.KV("is-complete", crawl.Status == "complete"), templ.KV("is-stuck", crawl.Status == "failed" || crawl.Status == "retry_wait") }>
+		<div class="catalog-feed-kind">{ crawl.FeedKind }</div>
+		<div class="catalog-feed-status">{ catalogStatusLabel(crawl.Status) }</div>
+		if catalogStatusDetail(crawl) != "" {
+			<div class="font-sans text-xs text-white/50 mt-1" style="overflow-wrap:anywhere">{ catalogStatusDetail(crawl) }</div>
+		}
+		<div class="catalog-feed-counts">{ fmt.Sprintf("%d seen · %d new", crawl.EntriesSeen, crawl.EntriesAdded) }</div>
+		<div class="mt-2">
+			@catalogCrawlActions(crawl.ID.String(), crawl.Status)
+		</div>
+	</div>
+}
+
 func catalogGroupMeta(g catalogGroup) string {
 	n := len(g.Crawls)
 	switch {
@@ -781,14 +1648,14 @@ templ CreatorBundleWizard(list []*db.ListCreatorsRow, username string) {
 	@Layout("New bundle", username) {
 		@Container("") {
 			<div class="mb-4">
-				<p class="text-xs font-mono text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a> /</p>
+				<p class="text-xs font-sans text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a> /</p>
 				<h1 class="page-heading text-xl tracking-tight mb-1">New bundle</h1>
-				<p class="font-mono text-xs text-white/50">Group people without merging them. Luis and Big Jay stay creators; Gas Digital is the bundle.</p>
+				<p class="font-sans text-xs text-white/50">Group creators without merging them. Luis and Big Jay stay creators; Gas Digital is the bundle.</p>
 			</div>
 			<form method="POST" action="/creators/bundles" class="space-y-4">
 				<div class="border-2 border-white/10 p-4">
 					<div class="flex items-baseline gap-2 mb-3">
-						<span class="font-mono text-xs text-white/30 tabular-nums">01</span>
+						<span class="font-sans text-xs text-white/30 tabular-nums">01</span>
 						<h2 class="sub-heading mb-0">What is this group?</h2>
 					</div>
 					<div class="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -818,12 +1685,12 @@ templ CreatorBundleWizard(list []*db.ListCreatorsRow, username string) {
 				</div>
 				<div class="border-2 border-white/10 p-4">
 					<div class="flex items-baseline gap-2 mb-1">
-						<span class="font-mono text-xs text-white/30 tabular-nums">02</span>
+						<span class="font-sans text-xs text-white/30 tabular-nums">02</span>
 						<h2 class="sub-heading mb-0">Who’s in it?</h2>
 					</div>
-					<p class="font-mono text-xs text-white/40 mb-3">Optional. You can add people later.</p>
+					<p class="font-sans text-xs text-white/40 mb-3">Optional. You can add creators later.</p>
 					if len(list) == 0 {
-						<p class="font-mono text-xs text-white/40">No creators yet. Name the people first, then bundle them.</p>
+						<p class="font-sans text-xs text-white/40">No creators yet. Name the creators first, then bundle them.</p>
 					} else {
 						<div class="divide-y-2 divide-white/10 border-2 border-white/10 max-h-96 overflow-y-auto">
 							for _, cr := range list {
@@ -831,8 +1698,8 @@ templ CreatorBundleWizard(list []*db.ListCreatorsRow, username string) {
 									<label class="flex items-center gap-3 p-3 hover:bg-white/5 cursor-pointer">
 										<input type="checkbox" name="creator_id" value={ cr.ID.String() } class="accent-white"/>
 										<div class="min-w-0">
-											<div class="font-mono text-sm text-white truncate">{ cr.Name }</div>
-											<div class="font-mono text-xs text-white/40">{ format.Itoa64(cr.ChannelCount) } channels</div>
+											<div class="font-sans text-sm text-white truncate">{ cr.Name }</div>
+											<div class="font-sans text-xs text-white/40">{ format.Itoa64(cr.ChannelCount) } channels</div>
 										</div>
 									</label>
 								}
@@ -853,13 +1720,13 @@ templ CreatorBundleView(bundle *db.CreatorBundle, members []*db.Creator, all []*
 	@Layout(bundle.Name, username) {
 		@Container("wide") {
 			<div class="mb-4">
-				<p class="text-xs font-mono text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a> /</p>
+				<p class="text-xs font-sans text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a> /</p>
 				<div class="flex items-center gap-3 flex-wrap">
 					<h1 class="page-heading text-xl tracking-tight mb-0">{ bundle.Name }</h1>
 					<span class="badge">bundle</span>
 				</div>
 				if strings.TrimSpace(bundle.Notes) != "" {
-					<p class="font-mono text-xs text-white/50 mt-1">{ bundle.Notes }</p>
+					<p class="font-sans text-xs text-white/50 mt-1">{ bundle.Notes }</p>
 				}
 				<div class="flex items-center gap-2 mt-3 flex-wrap">
 					<a href={ templ.SafeURL("/network?bundle=" + bundle.ID.String()) } class="ghost-btn-sm text-white/70 border-white/30 hover:border-white hover:text-white">
@@ -870,7 +1737,7 @@ templ CreatorBundleView(bundle *db.CreatorBundle, members []*db.Creator, all []*
 			<div class="mb-6">
 				<h2 class="sub-heading mb-2">Creators</h2>
 				if len(members) == 0 {
-					<p class="font-mono text-xs text-white/40 mb-3">None yet. Add people below — they stay separate creators.</p>
+					<p class="font-sans text-xs text-white/40 mb-3">None yet. Add creators below — they stay separate creators.</p>
 				} else {
 					<div class="entity-card-grid mb-4">
 						for _, cr := range members {
@@ -879,7 +1746,7 @@ templ CreatorBundleView(bundle *db.CreatorBundle, members []*db.Creator, all []*
 									<a href={ templ.SafeURL("/creators/" + cr.ID.String()) } class="entity-card-title hover:underline">{ cr.Name }</a>
 									<form method="POST" action={ templ.SafeURL("/creators/bundles/" + bundle.ID.String() + "/remove") } class="shrink-0">
 										<input type="hidden" name="creator_id" value={ cr.ID.String() }/>
-										<button type="submit" class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white">Remove</button>
+										<button type="submit" aria-label={ "Remove " + cr.Name + " from bundle" } class="ghost-btn-sm text-white/50 border-white/20 hover:border-white hover:text-white">Remove</button>
 									</form>
 								</div>
 							}
@@ -888,9 +1755,9 @@ templ CreatorBundleView(bundle *db.CreatorBundle, members []*db.Creator, all []*
 				}
 				<form method="POST" action={ templ.SafeURL("/creators/bundles/" + bundle.ID.String() + "/add") } class="border-2 border-white/10 p-4">
 					<h3 class="sub-heading mb-1">Add a creator</h3>
-					<p class="font-mono text-xs text-white/40 mb-3">Bundles group people. They do not merge channels or identity.</p>
+					<p class="font-sans text-xs text-white/40 mb-3">Bundles group creators. They do not merge channels or identity.</p>
 					<div class="flex items-center gap-2 flex-wrap">
-						<select name="creator_id" required class="form-input w-64">
+						<select name="creator_id" required class="form-input w-64" aria-label="Creator to add to bundle">
 							<option value="">Select a creator…</option>
 							for _, cr := range all {
 								if cr != nil && !creatorInBundle(cr.ID.String(), members) {
@@ -898,10 +1765,62 @@ templ CreatorBundleView(bundle *db.CreatorBundle, members []*db.Creator, all []*
 								}
 							}
 						</select>
-						<button type="submit" class="btn-primary btn-sm">Add</button>
+						<button type="submit" class="btn-primary btn-sm">Add to bundle</button>
 					</div>
 				</form>
 			</div>
 		}
 	}
+}
+
+func creatorDirectoryTab(tabs []string) string {
+	if len(tabs) > 0 && tabs[0] == "suggestions" {
+		return "suggestions"
+	}
+	return "directory"
+}
+
+func creatorEntryPlatforms(entry creators.Entry) string {
+	seen := map[string]bool{}
+	var labels []string
+	for _, channel := range entry.Channels {
+		label := creatorChannelPlatformLabel(channel.Platform)
+		if !seen[label] {
+			seen[label] = true
+			labels = append(labels, label)
+		}
+	}
+	return strings.Join(labels, " · ")
+}
+
+func creatorDirectoryPanelStyle(tabs []string, panel string) string {
+	if creatorDirectoryTab(tabs) != panel {
+		return "display: none"
+	}
+	return ""
+}
+func creatorDirectorySignals(base string, suggestionCount int) string {
+	var signals map[string]any
+	_ = json.Unmarshal([]byte(base), &signals)
+	signals["creatorSuggestionCount"] = suggestionCount
+	signals["creatorManaging"] = signals["creatorTab"] == "suggestions"
+	signals["creatorLoaded"] = signals["creatorPages"].(float64) > 0
+	signals["creatorLoadFailed"] = false
+	signals["creatorSuggestionFailed"] = false
+	data, _ := json.Marshal(signals)
+	return string(data)
+}
+
+func creatorDirectoryLoadAction(pages int) string {
+	if pages > 0 {
+		return "void 0"
+	}
+	return "requestAnimationFrame(() => { if (el.isConnected) window.RewindCreatorDirectory.refresh(false, 'replace'); });"
+}
+
+func creatorDirectoryPaginationStyle(total, pages int) string {
+	if total == 0 || pages == 0 {
+		return "display: none"
+	}
+	return ""
 }

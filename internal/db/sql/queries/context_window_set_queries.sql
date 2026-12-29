@@ -7,6 +7,7 @@ INSERT INTO context_window_sets (
     transcript_hash,
     model_digest,
     prompt_version,
+    input_hash,
     status,
     metrics
 )
@@ -15,10 +16,11 @@ VALUES (
     sqlc.arg(transcript_hash),
     sqlc.arg(model_digest),
     sqlc.arg(prompt_version),
+    sqlc.arg(input_hash),
     sqlc.arg(status),
     COALESCE(sqlc.arg(metrics)::jsonb, '{}'::jsonb)
 )
-ON CONFLICT (video_id, transcript_hash, model_digest, prompt_version)
+ON CONFLICT (video_id, transcript_hash, model_digest, prompt_version, input_hash)
 DO UPDATE SET
     status = CASE WHEN context_window_sets.status = 'succeeded' THEN context_window_sets.status ELSE EXCLUDED.status END,
     metrics = CASE WHEN context_window_sets.status = 'succeeded' THEN context_window_sets.metrics ELSE EXCLUDED.metrics END,
@@ -33,7 +35,8 @@ SELECT * FROM context_window_sets
 WHERE video_id = sqlc.arg(video_id)
   AND transcript_hash = sqlc.arg(transcript_hash)
   AND model_digest = sqlc.arg(model_digest)
-  AND prompt_version = sqlc.arg(prompt_version);
+  AND prompt_version = sqlc.arg(prompt_version)
+  AND input_hash = sqlc.arg(input_hash);
 
 -- name: ListContextWindowSetsForVideo :many
 SELECT * FROM context_window_sets
@@ -81,7 +84,8 @@ ON CONFLICT (set_id,ordinal) DO UPDATE SET start_ts=EXCLUDED.start_ts,end_ts=EXC
  topics=EXCLUDED.topics,entities=EXCLUDED.entities,search=EXCLUDED.search,transcript_version=EXCLUDED.transcript_version,
  cue_start=EXCLUDED.cue_start,cue_end=EXCLUDED.cue_end,transcript_cue_evidence=EXCLUDED.transcript_cue_evidence,generated_start_ts=EXCLUDED.generated_start_ts,generated_end_ts=EXCLUDED.generated_end_ts,confidence=EXCLUDED.confidence,boundary_quality=EXCLUDED.boundary_quality,source_query=EXCLUDED.source_query,
  override_title=EXCLUDED.override_title,override_summary=EXCLUDED.override_summary,override_bounds=EXCLUDED.override_bounds,stale=false,updated_at=now(),
- kind=EXCLUDED.kind,parent_id=EXCLUDED.parent_id,hook=EXCLUDED.hook
+ kind=EXCLUDED.kind,parent_id=EXCLUDED.parent_id,hook=EXCLUDED.hook,
+ topic_resolved_at=NULL
 RETURNING *;
 
 -- MarkGeneratedWindowsStale flags previous generated rows (optionally keeping a set).
@@ -115,3 +119,21 @@ SET start_ts = sqlc.arg(start_ts),
 WHERE id = sqlc.arg(id)
   AND override_bounds = FALSE
   AND stale = FALSE;
+
+-- UpdateRefinedShortBounds publishes a validated generated short refinement.
+-- Parent containment is checked again in SQL at the publication boundary.
+-- name: UpdateRefinedShortBounds :execrows
+UPDATE context_windows s
+SET start_ts=sqlc.arg(start_ts), end_ts=sqlc.arg(end_ts),
+    boundary_quality=sqlc.arg(boundary_quality), boundary_reason=sqlc.arg(boundary_reason), updated_at=now()
+FROM context_windows p
+WHERE s.id=sqlc.arg(id) AND s.kind='short' AND s.origin='generated' AND s.stale=FALSE
+  AND s.override_bounds=FALSE AND s.parent_id=p.id
+  AND sqlc.arg(start_ts)>=p.start_ts AND sqlc.arg(end_ts)<=p.end_ts
+  AND sqlc.arg(end_ts)>sqlc.arg(start_ts);
+
+-- SetShortRefinementReason records a rejected edge proposal without changing bounds.
+-- name: SetShortRefinementReason :execrows
+UPDATE context_windows
+SET boundary_reason=sqlc.arg(boundary_reason), updated_at=now()
+WHERE id=sqlc.arg(id) AND kind='short' AND origin='generated' AND stale=FALSE AND override_bounds=FALSE;

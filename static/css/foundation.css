@@ -1,0 +1,42 @@
+/* Shared foundations; pages retain their own layout and density. */
+:root { --rw-font-sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; --rw-font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+html { font-family:var(--rw-font-sans); }
+body { line-height:1.5; }
+button,input,select,textarea { font:inherit; }
+code,pre,kbd,samp,[data-timecode] { font-family:var(--rw-font-mono); }
+:where(a,button,input,select,textarea,summary):focus-visible { outline:2px solid var(--rw-accent); outline-offset:3px; }
+/* Keep keyboard focus on the playhead. The full strip remains a touch target. */
+:is(#live-seek, [data-thumb-scrub], [data-demo-thumb-scrub]) {
+  height: 1.75rem;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  background: linear-gradient(#ffffff40, #ffffff40) center / 100% .375rem no-repeat;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+:is(.seek-slider, #live-seek, [data-thumb-scrub], [data-demo-thumb-scrub]):focus { outline: none; }
+:is(.seek-slider, #live-seek, [data-thumb-scrub], [data-demo-thumb-scrub]):focus-visible {
+  --playhead-focus: 0 0 0 2px var(--rw-accent, white);
+}
+:is(.seek-slider, #live-seek, [data-thumb-scrub], [data-demo-thumb-scrub])::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 2px;
+  height: 1.125rem;
+  background: white;
+  box-shadow: var(--playhead-focus, none);
+}
+:is(.seek-slider, #live-seek, [data-thumb-scrub], [data-demo-thumb-scrub])::-moz-range-thumb {
+  width: 2px;
+  height: 1.125rem;
+  border: 0;
+  border-radius: 0;
+  background: white;
+  box-shadow: var(--playhead-focus, none);
+}
+:where(button,input,select,textarea):disabled { cursor:not-allowed; opacity:.6; }
+.rw-panel { border:1px solid var(--rw-line); border-radius:var(--rw-radius); }
+.rw-button { min-height:2.75rem; border:1px solid var(--rw-line); border-radius:var(--rw-radius); }
+.rw-field :is(input,select,textarea) { border:1px solid var(--rw-line); border-radius:var(--rw-radius); background:var(--rw-field); color:var(--rw-ink); }
+.rw-field :is(input,select) { min-height:2.75rem; }
+.rw-badge { border:1px solid var(--rw-line); color:var(--rw-muted); }

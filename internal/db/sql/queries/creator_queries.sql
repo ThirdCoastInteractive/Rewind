@@ -3,28 +3,17 @@
 INSERT INTO creators (name, notes, search)
 VALUES (sqlc.arg(name), COALESCE(sqlc.narg(notes), ''), setweight(to_tsvector('simple', sqlc.arg(name)), 'A'))
 RETURNING *;
-
--- ListCreators returns every creator with how many channels are linked.
--- name: ListCreators :many
-SELECT c.*, COUNT(ch.id)::bigint AS channel_count
-FROM creators c LEFT JOIN channels ch ON ch.creator_id = c.id
-GROUP BY c.id ORDER BY c.name;
-
--- GetCreator fetches one creator by id.
--- name: GetCreator :one
-SELECT * FROM creators WHERE id = sqlc.arg(id);
-
 -- SetChannelCreator assigns (or clears, when creator_id is NULL) a channel's creator.
 -- name: SetChannelCreator :exec
 UPDATE channels SET creator_id = sqlc.narg(creator_id), updated_at = NOW() WHERE id = sqlc.arg(id);
 
 -- ListChannelsByCreator returns the channels that belong to a creator.
 -- name: ListChannelsByCreator :many
-SELECT * FROM channels WHERE creator_id = sqlc.arg(creator_id) ORDER BY platform, uploader;
+SELECT * FROM channels WHERE creator_id = sqlc.arg(creator_id) AND deleted_at IS NULL ORDER BY platform, uploader;
 
 -- ListUnassignedChannels returns channels that are not yet linked to a creator.
 -- name: ListUnassignedChannels :many
-SELECT * FROM channels WHERE creator_id IS NULL ORDER BY uploader LIMIT 200;
+SELECT * FROM channels WHERE creator_id IS NULL AND deleted_at IS NULL ORDER BY uploader LIMIT 200;
 
 -- SearchUnassignedChannels ranks unlinked channels by name/url match.
 -- Empty query returns no rows — callers pass a creator name for suggestions.
@@ -35,10 +24,10 @@ SELECT
     c.identity_key,
     c.uploader,
     c.canonical_url,
-    (SELECT COUNT(*) FROM videos v WHERE v.channel_row_id = c.id)::bigint AS video_count,
+    (SELECT COUNT(*) FROM videos v WHERE v.channel_row_id = c.id AND v.media <> 'metadata' AND v.deleted_at IS NULL)::bigint AS video_count,
     similarity(c.uploader, sqlc.arg(query))::float4 AS score
 FROM channels c
-WHERE c.creator_id IS NULL
+WHERE c.creator_id IS NULL AND c.deleted_at IS NULL
   AND btrim(sqlc.arg(query)::text) <> ''
   AND (
     c.uploader ILIKE '%' || sqlc.arg(query) || '%'
@@ -69,10 +58,9 @@ SET creator_id = NULL,
 WHERE id = sqlc.arg(id)
   AND creator_id = sqlc.arg(creator_id);
 
--- GetCreatorByNameCI finds a creator by case-insensitive name.
+-- GetCreatorByNameCI finds an active creator by case-insensitive name.
 -- name: GetCreatorByNameCI :one
-SELECT * FROM creators WHERE lower(name) = lower(sqlc.arg(name)) LIMIT 1;
-
+SELECT * FROM creators WHERE archived_at IS NULL AND lower(name) = lower(sqlc.arg(name)) LIMIT 1;
 -- CreateCreatorBundle inserts a named grouping of creators (e.g. Gas Digital).
 -- name: CreateCreatorBundle :one
 INSERT INTO creator_bundles (name, notes, search)
@@ -227,3 +215,17 @@ SET status = sqlc.arg(status),
     updated_at = NOW()
 WHERE id = sqlc.arg(id)
   AND status = 'pending';
+
+-- GetCreatorExportCensor reports whether a show creator censors exports.
+-- name: GetCreatorExportCensor :one
+SELECT export_censor FROM creators WHERE id = sqlc.arg(id);
+
+-- name: AllSourcesAllowUncensored :one
+SELECT COALESCE(bool_and(c.export_censor IS FALSE), false)::boolean
+FROM unnest(sqlc.arg(video_ids)::uuid[]) AS source(video_id)
+LEFT JOIN videos v ON v.id = source.video_id
+-- Same precedence as effective_video_shows, anchored to the requested
+-- videos so the channel fallback cannot expand to the entire catalog.
+LEFT JOIN video_shows e ON e.video_id = v.id
+LEFT JOIN channels ch ON e.video_id IS NULL AND ch.id = v.channel_row_id
+LEFT JOIN creators c ON c.id = COALESCE(e.show_creator_id, ch.creator_id, v.show_creator_id);

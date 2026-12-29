@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,14 +16,23 @@ import (
 	"thirdcoast.systems/rewind/internal/analyze"
 	"thirdcoast.systems/rewind/internal/archival"
 	"thirdcoast.systems/rewind/internal/channelid"
+	"thirdcoast.systems/rewind/internal/clipready"
 	"thirdcoast.systems/rewind/internal/creatorlink"
+	"thirdcoast.systems/rewind/internal/creators"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/osint"
 	"thirdcoast.systems/rewind/internal/videoid"
+	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
 type filterArgs struct {
 	Filter string `json:"filter,omitempty" jsonschema:"Optional name substring"`
+}
+
+type listCreatorsArgs struct {
+	Filter string `json:"filter,omitempty" jsonschema:"Optional creator name substring, case-insensitive"`
+	Page   int    `json:"page,omitempty" jsonschema:"1-based page number. Default 1."`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Page size from 1 to 50. Default 50."`
 }
 
 type channelArgs struct {
@@ -34,8 +44,15 @@ type urlArgs struct {
 	Label string `json:"label,omitempty" jsonschema:"Optional watch label"`
 }
 
+type enqueueDownloadArgs struct {
+	URL           string `json:"url" jsonschema:"Channel, playlist, or video URL"`
+	Label         string `json:"label,omitempty" jsonschema:"Optional watch label"`
+	LiveFromStart bool   `json:"live_from_start,omitempty" jsonschema:"Request capture from the start when live DVR is available."`
+	WaitForVideo  int    `json:"wait_for_video,omitempty" jsonschema:"Retry interval in seconds while waiting for an offline live stream. The worker stays occupied until capture starts or the job is cancelled. Omit for a single attempt."`
+}
+
 type indexURLArgs struct {
-	URL string `json:"url" jsonschema:"YouTube video, playlist, channel, channel search, or results URL"`
+	URL string `json:"url" jsonschema:"Video, playlist, or channel URL. YouTube and Rumble channel tabs are supported."`
 }
 
 type unfollowArgs struct {
@@ -44,13 +61,54 @@ type unfollowArgs struct {
 }
 
 type creatorNameArgs struct {
-	Name  string `json:"name" jsonschema:"Creator display name"`
-	Notes string `json:"notes,omitempty"`
+	Name             string                `json:"name" jsonschema:"Creator display name"`
+	Notes            string                `json:"notes,omitempty"`
+	CreatorID        string                `json:"creator_id,omitempty" jsonschema:"Existing creator UUID to receive the selected channels"`
+	TargetUpdatedAt  string                `json:"target_updated_at,omitempty" jsonschema:"Expected current target creator timestamp"`
+	ChannelIDs       []string              `json:"channel_ids,omitempty" jsonschema:"Existing channel row UUIDs to combine"`
+	ExpectedChannels []creatorSnapshotArgs `json:"expected_channels,omitempty" jsonschema:"Current snapshots for every selected channel"`
 }
 
 type linkCreatorArgs struct {
-	ChannelID string `json:"channel_id" jsonschema:"Channel row UUID"`
-	CreatorID string `json:"creator_id" jsonschema:"Creator UUID"`
+	ChannelID        string                `json:"channel_id" jsonschema:"Existing channel row UUID"`
+	CreatorID        string                `json:"creator_id" jsonschema:"Existing creator UUID"`
+	TargetUpdatedAt  string                `json:"target_updated_at" jsonschema:"Expected current target creator timestamp"`
+	ExpectedChannels []creatorSnapshotArgs `json:"expected_channels" jsonschema:"Current snapshot for the selected channel"`
+}
+
+type creatorSnapshotArgs struct {
+	ID        string `json:"id" jsonschema:"Channel row UUID"`
+	CreatorID string `json:"creator_id,omitempty" jsonschema:"Current creator UUID, empty when unassigned"`
+	UpdatedAt string `json:"updated_at" jsonschema:"Current channel updated_at timestamp"`
+}
+
+type creatorSeparateArgs struct {
+	ChannelID        string                `json:"channel_id,omitempty" jsonschema:"Optional single channel row UUID"`
+	ExpectedChannels []creatorSnapshotArgs `json:"expected_channels" jsonschema:"Current snapshots for every channel to separate"`
+}
+
+type creatorRenameArgs struct {
+	CreatorID       string `json:"creator_id" jsonschema:"Creator UUID"`
+	Name            string `json:"name" jsonschema:"New creator display name"`
+	ExpectedUpdated string `json:"expected_updated_at" jsonschema:"Expected current creator timestamp"`
+}
+
+type creatorChannelsArgs struct {
+	CreatorID         string   `json:"creator_id" jsonschema:"Creator UUID"`
+	ChannelIDs        []string `json:"channel_ids" jsonschema:"Channel UUIDs to add or remove"`
+	ExpectedUpdatedAt string   `json:"expected_updated_at,omitempty" jsonschema:"Optional creator updated_at read from get_creator"`
+	Move              bool     `json:"move,omitempty" jsonschema:"Allow channels to move from another creator"`
+	DryRun            bool     `json:"dry_run,omitempty" jsonschema:"Preview without writing changes"`
+}
+
+type creatorDissolveArgs struct {
+	CreatorID        string                `json:"creator_id" jsonschema:"Creator UUID"`
+	ExpectedChannels []creatorSnapshotArgs `json:"expected_channels" jsonschema:"Complete current channel membership snapshots"`
+}
+
+type creatorSuggestionArgs struct {
+	CandidateKey     string                `json:"candidate_key" jsonschema:"Exact channel-set candidate key"`
+	ExpectedChannels []creatorSnapshotArgs `json:"expected_channels" jsonschema:"Current snapshots for every candidate channel"`
 }
 
 type tagArgs struct {
@@ -70,6 +128,15 @@ type channelPageArgs struct {
 	Kind   string `json:"kind,omitempty" jsonschema:"Optional edge kind: outlink, mention, commented"`
 	Limit  int32  `json:"limit,omitempty" jsonschema:"Max rows, default 20"`
 	Offset int32  `json:"offset,omitempty"`
+}
+
+type listChannelVideoArgs struct {
+	ReadyToClip *bool  `json:"ready_to_clip,omitempty" jsonschema:"Filter by playable media with complete word timings, ready transcript and context, creator-required analyses and face data. Offset counts matching rows."`
+	ID          string `json:"id" jsonschema:"Channel UUID, exact name, exact handle (Kick handles count), or uploader"`
+	Limit       int32  `json:"limit,omitempty" jsonschema:"Max rows, default 20"`
+	Offset      int32  `json:"offset,omitempty"`
+	DateFrom    string `json:"date_from,omitempty" jsonschema:"Inclusive upload date YYYY-MM-DD. Omit when empty."`
+	DateTo      string `json:"date_to,omitempty" jsonschema:"Inclusive upload date YYYY-MM-DD. Omit when empty."`
 }
 
 func getRelated(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *idArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -204,19 +271,17 @@ func getChannelGraph(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.C
 
 func listChannels(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *filterArgs) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *filterArgs) (*mcpsdk.CallToolResult, any, error) {
-		rows, err := dbc.Queries(ctx).ListChannels(ctx, nullable(args.Filter))
+		rows, err := creators.New(dbc).Channels(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		out := make([]citation, 0, len(rows))
+		filter := strings.ToLower(strings.TrimSpace(args.Filter))
+		out := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
-			out = append(out, citation{
-				Kind:     "channel",
-				Title:    r.Uploader,
-				Uploader: r.Uploader,
-				URI:      "rewind://channel/" + url.PathEscape(r.Uploader),
-				WebPath:  channelWebPath(r.Uploader),
-			})
+			if filter != "" && !strings.Contains(strings.ToLower(r.Name+" "+r.Platform+" "+r.Handle+" "+r.URL), filter) {
+				continue
+			}
+			out = append(out, channelSnapshotJSON(r))
 		}
 		return jsonResult(out)
 	}
@@ -237,25 +302,49 @@ func getChannel(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallTo
 	}
 }
 
-func listCreators(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *filterArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *filterArgs) (*mcpsdk.CallToolResult, any, error) {
-		rows, err := dbc.Queries(ctx).ListCreators(ctx)
+func listCreators(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *listCreatorsArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *listCreatorsArgs) (*mcpsdk.CallToolResult, any, error) {
+		if args == nil {
+			args = &listCreatorsArgs{}
+		}
+		pageNum := args.Page
+		if pageNum < 1 {
+			pageNum = 1
+		}
+		limit := args.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 50 {
+			limit = 50
+		}
+		page, err := creators.New(dbc).List(ctx, creators.ListOptions{Query: args.Filter, Kind: "all", Sort: "name", Page: pageNum, PageSize: limit})
 		if err != nil {
 			return nil, nil, err
 		}
-		filter := strings.ToLower(strings.TrimSpace(args.Filter))
-		out := make([]map[string]any, 0, len(rows))
-		for _, r := range rows {
-			if r == nil {
-				continue
+		out := make([]map[string]any, 0, len(page.Entries))
+		for _, entry := range page.Entries {
+			item := map[string]any{"kind": entry.Kind, "id": entry.ID, "name": entry.Name, "updated_at": entry.UpdatedAt, "video_count": entry.VideoCount, "total_duration_seconds": entry.TotalDurationSeconds, "total_size_bytes": entry.TotalSizeBytes}
+			channels := make([]map[string]any, 0, len(entry.Channels))
+			for _, ch := range entry.Channels {
+				channels = append(channels, channelSnapshotJSON(ch))
 			}
-			if filter != "" && !strings.Contains(strings.ToLower(r.Name), filter) {
-				continue
-			}
-			out = append(out, creatorListJSON(r))
+			item["channels"] = channels
+			out = append(out, item)
 		}
-		return jsonResult(out)
+		return jsonResult(map[string]any{"entries": out, "total": page.Total, "page": page.Page, "pages": page.Pages, "has_more": page.Page < page.Pages})
 	}
+}
+
+func channelSnapshotJSON(ch creators.Channel) map[string]any {
+	return map[string]any{"id": ch.ID, "creator_id": ch.CreatorID, "name": ch.Name, "platform": ch.Platform, "handle": ch.Handle, "url": ch.URL, "updated_at": ch.UpdatedAt, "video_count": ch.VideoCount, "total_duration_seconds": ch.TotalDurationSeconds, "total_size_bytes": ch.TotalSizeBytes}
+}
+
+func channelSnapshotsJSON(channels []creators.Channel) []map[string]any {
+	out := make([]map[string]any, 0, len(channels))
+	for _, channel := range channels {
+		out = append(out, channelSnapshotJSON(channel))
+	}
+	return out
 }
 
 func getCreator(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *idArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -278,6 +367,9 @@ func getCreator(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallTo
 			channels = append(channels, channelRowJSON(ch))
 		}
 		out := creatorJSON(cr)
+		out["auto_analyze"] = cr.AutoAnalyze
+		out["analyze_priority"] = cr.AnalyzePriority
+		out["analyses"] = cr.Analyses
 		out["channels"] = channels
 		out["wiki"] = wikiSummaryFor(ctx, cr.ID, pgtype.UUID{}, wikiSlug(cr.Name))
 		return jsonResult(out)
@@ -409,12 +501,22 @@ func indexChannelDescriptions(dbc *db.DatabaseConnection) func(context.Context, 
 	}
 }
 
-func listChannelVideos(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *channelPageArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *channelPageArgs) (*mcpsdk.CallToolResult, any, error) {
+func listChannelVideos(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *listChannelVideoArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *listChannelVideoArgs) (*mcpsdk.CallToolResult, any, error) {
+		if args == nil {
+			return nil, nil, errChannelRequired
+		}
 		q := dbc.Queries(ctx)
-		resolved, err := lookupChannel(ctx, q, args.ID)
+		dateFrom, dateTo, err := parseUploadDateBounds(args.DateFrom, args.DateTo)
 		if err != nil {
 			return nil, nil, err
+		}
+		resolved, matches, uploaderCI, err := resolveChannelForList(ctx, q, args.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(matches) > 0 {
+			return jsonResult(map[string]any{"matches": matches})
 		}
 		if args.Limit <= 0 || args.Limit > 50 {
 			args.Limit = 20
@@ -425,29 +527,63 @@ func listChannelVideos(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk
 		params := &db.ListChannelVideosParams{
 			PageOffset: args.Offset,
 			PageLimit:  args.Limit,
+			DateFrom:   dateFrom,
+			DateTo:     dateTo,
+			UploaderCi: uploaderCI,
 		}
 		if resolved.Row != nil {
 			params.ChannelRowID = resolved.Row.ID
 		} else {
 			params.Uploader = nullable(resolved.uploader())
 		}
-		rows, err := q.ListChannelVideos(ctx, params)
+		rows, reports, err := channelVideosByReadiness(ctx, q, *params, args.ReadyToClip)
 		if err != nil {
 			return nil, nil, err
 		}
+		videoIDs := make([]pgtype.UUID, 0, len(rows))
+		for _, r := range rows {
+			videoIDs = append(videoIDs, r.ID)
+		}
+		showRows, err := q.ListEffectiveShowsForVideos(ctx, videoIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		showsByVideo := map[pgtype.UUID][]map[string]any{}
+		for _, show := range showRows {
+			item := map[string]any{"id": uuidString(show.ShowCreatorID), "name": show.ShowName, "source": show.Source}
+			if show.EpisodeNumber != nil {
+				item["episode_number"] = *show.EpisodeNumber
+			}
+			if show.EpisodeDate.Valid {
+				item["episode_date"] = show.EpisodeDate.Time.Format("2006-01-02")
+			}
+			showsByVideo[show.VideoID] = append(showsByVideo[show.VideoID], item)
+		}
 		out := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
+			readiness := reports[r.ID]
 			item := map[string]any{
-				"kind":     "video",
-				"id":       uuidString(r.ID),
-				"uri":      "rewind://video/" + uuidString(r.ID),
-				"web_path": "/videos/" + uuidString(r.ID),
-				"title":    r.Title,
-				"uploader": r.Uploader,
-				"format":   r.Format,
-				"media":    r.Media,
-				"src":      r.Src,
+				"transcript_status":       readiness.TranscriptStatus,
+				"word_timings_complete":   readiness.WordTimingsComplete,
+				"context_windows_ready":   readiness.ContextWindowsReady,
+				"context_coverage_pct":    readiness.ContextCoveragePct,
+				"face_data_available":     readiness.FaceDataAvailable,
+				"ready_to_clip":           readiness.ReadyToClip,
+				"kind":                    "video",
+				"id":                      uuidString(r.ID),
+				"uri":                     "rewind://video/" + uuidString(r.ID),
+				"web_path":                "/videos/" + uuidString(r.ID),
+				"title":                   r.Title,
+				"uploader":                r.Uploader,
+				"format":                  r.Format,
+				"media":                   r.Media,
+				"src":                     r.Src,
+				"ready_for_clipping":      readiness.ReadyForClipping,
+				"duration_seconds":        r.DurationSeconds,
+				"transcript_coverage_pct": readiness.TranscriptCoveragePct,
+				"shows":                   showsByVideo[r.ID],
 			}
+			item["upload_date"] = formatUploadDate(r.UploadDate)
 			if r.UploadDate.Valid {
 				item["published"] = r.UploadDate.Time.Format("2006-01-02")
 			}
@@ -459,11 +595,59 @@ func listChannelVideos(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk
 			}
 			out = append(out, item)
 		}
+		counts, err := channelVideoCounts(ctx, q, resolved)
+		if err != nil {
+			return nil, nil, err
+		}
 		return jsonResult(map[string]any{
-			"channel": resolved.uploader(),
-			"offset":  args.Offset,
-			"videos":  out,
+			"channel":         resolved.uploader(),
+			"offset":          args.Offset,
+			"videos":          out,
+			"total_videos":    counts.TotalVideos,
+			"playable_videos": counts.PlayableVideos,
 		})
+	}
+}
+
+// Filter before applying offset and limit. SQL skips sources that cannot be
+// ready. Assess checks live coverage, valid word times and creator gates.
+func channelVideosByReadiness(ctx context.Context, q *db.Queries, p db.ListChannelVideosParams, ready *bool) ([]*db.ListChannelVideosRow, map[pgtype.UUID]clipready.Readiness, error) {
+	limit := int(p.PageLimit)
+	var skip int32
+	if ready != nil {
+		p.RequireClipData = *ready
+		skip, p.PageOffset = p.PageOffset, 0
+		p.PageLimit = 50
+	}
+	rows := make([]*db.ListChannelVideosRow, 0, limit)
+	reports := make(map[pgtype.UUID]clipready.Readiness, limit)
+	for {
+		batch, err := q.ListChannelVideos(ctx, &p)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range batch {
+			report, err := clipready.Assess(ctx, q, r.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ready != nil && report.ReadyToClip != *ready {
+				continue
+			}
+			if skip > 0 {
+				skip--
+				continue
+			}
+			reports[r.ID] = report
+			rows = append(rows, r)
+			if len(rows) == limit {
+				return rows, reports, nil
+			}
+		}
+		if len(batch) < int(p.PageLimit) {
+			return rows, reports, nil
+		}
+		p.PageOffset += p.PageLimit
 	}
 }
 
@@ -532,69 +716,100 @@ func compareChannels(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.C
 
 func listCreatorSuggestions(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *struct{}) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ *struct{}) (*mcpsdk.CallToolResult, any, error) {
-		rows, err := dbc.Queries(ctx).ListPendingCreatorSuggestions(ctx)
+		rows, err := creatorlink.List(ctx, dbc)
 		if err != nil {
 			return nil, nil, err
 		}
 		out := make([]map[string]any, 0, len(rows))
-		for _, r := range rows {
-			if r == nil {
-				continue
-			}
-			item := map[string]any{
-				"id":            uuidString(r.ID),
-				"kind":          r.Kind,
-				"proposed_name": r.ProposedName,
-				"reason":        r.Reason,
-				"evidence":      r.Evidence,
-				"status":        r.Status,
-				"channel_names": r.ChannelNames,
-			}
-			if r.CreatorID.Valid {
-				item["creator_id"] = uuidString(r.CreatorID)
-			}
-			out = append(out, item)
+		for _, candidate := range rows {
+			out = append(out, exactCandidateJSON(candidate))
 		}
 		return jsonResult(out)
 	}
 }
 
-func acceptCreatorSuggestion(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *idArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *idArgs) (*mcpsdk.CallToolResult, any, error) {
-		if err := requireWrite(ctx); err != nil {
-			return nil, nil, err
+func exactCandidateJSON(candidate creatorlink.Candidate) map[string]any {
+	return map[string]any{"key": candidate.Key, "name": candidate.Name, "reason": candidate.Reason, "creator_id": candidate.CreatorID, "channels": channelSnapshotsJSON(candidate.Channels)}
+}
+
+func validateExpectedChannels(expected []creatorSnapshotArgs) ([]creators.Selection, error) {
+	if len(expected) == 0 {
+		return nil, fmt.Errorf("expected_channels is required")
+	}
+	seen := map[string]bool{}
+	selections := make([]creators.Selection, 0, len(expected))
+	for _, snapshot := range expected {
+		id := strings.ToLower(strings.TrimSpace(snapshot.ID))
+		if _, err := parseUUID(id); err != nil {
+			return nil, fmt.Errorf("expected_channels contains an invalid channel UUID")
 		}
-		id, err := parseUUID(args.ID)
+		if seen[id] {
+			return nil, fmt.Errorf("expected_channels contains duplicate channel %s", id)
+		}
+		seen[id] = true
+		creatorID := strings.ToLower(strings.TrimSpace(snapshot.CreatorID))
+		if creatorID != "" {
+			if _, err := parseUUID(creatorID); err != nil {
+				return nil, fmt.Errorf("expected_channels contains an invalid creator UUID")
+			}
+		}
+		if strings.TrimSpace(snapshot.UpdatedAt) == "" {
+			return nil, fmt.Errorf("expected_channels requires updated_at for every channel")
+		}
+		selections = append(selections, creators.Selection{ID: id, CreatorID: creatorID, UpdatedAt: snapshot.UpdatedAt})
+	}
+	return selections, nil
+}
+
+func expectedMatchesChannels(expected []creators.Selection, channels []creators.Channel) bool {
+	if len(expected) != len(channels) {
+		return false
+	}
+	byID := make(map[string]creators.Channel, len(channels))
+	for _, ch := range channels {
+		byID[ch.ID] = ch
+	}
+	for _, sel := range expected {
+		ch, ok := byID[sel.ID]
+		if !ok || ch.CreatorID != sel.CreatorID || ch.UpdatedAt != sel.UpdatedAt {
+			return false
+		}
+	}
+	return true
+}
+
+func acceptCreatorSuggestion(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *creatorSuggestionArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *creatorSuggestionArgs) (*mcpsdk.CallToolResult, any, error) {
+		selections, err := validateExpectedChannels(args.ExpectedChannels)
 		if err != nil {
 			return nil, nil, err
 		}
-		creatorID, err := creatorlink.Accept(ctx, dbc.Queries(ctx), id)
+		candidates, err := creatorlink.List(ctx, dbc)
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(map[string]any{
-			"status":     "accepted",
-			"creator_id": uuidString(creatorID),
-		})
+		for _, candidate := range candidates {
+			if candidate.Key == args.CandidateKey && expectedMatchesChannels(selections, candidate.Channels) {
+				return jsonResult(map[string]any{"status": "review_required", "candidate": exactCandidateJSON(candidate), "review_url": "/creators?candidate=" + url.QueryEscape(candidate.Key)})
+			}
+		}
+		return nil, nil, creatorlink.ErrExactCandidateChanged
 	}
 }
 
-func dismissCreatorSuggestion(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *idArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *idArgs) (*mcpsdk.CallToolResult, any, error) {
+func dismissCreatorSuggestion(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *creatorSuggestionArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *creatorSuggestionArgs) (*mcpsdk.CallToolResult, any, error) {
 		if err := requireWrite(ctx); err != nil {
 			return nil, nil, err
 		}
-		id, err := parseUUID(args.ID)
+		selections, err := validateExpectedChannels(args.ExpectedChannels)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := creatorlink.Dismiss(ctx, dbc.Queries(ctx), id); err != nil {
+		if err := creatorlink.DismissExact(ctx, dbc, args.CandidateKey, selections); err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(map[string]any{
-			"status": "dismissed",
-			"id":     args.ID,
-		})
+		return jsonResult(map[string]any{"status": "dismissed", "candidate_key": args.CandidateKey})
 	}
 }
 
@@ -726,28 +941,13 @@ func followStatusRank(status string) int {
 
 func suggestChannelLinks(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *struct{}) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ *struct{}) (*mcpsdk.CallToolResult, any, error) {
-		rows, err := dbc.Queries(ctx).ListUnassignedChannels(ctx)
+		rows, err := creatorlink.List(ctx, dbc)
 		if err != nil {
 			return nil, nil, err
 		}
-		type pair struct {
-			A      map[string]any `json:"a"`
-			B      map[string]any `json:"b"`
-			Reason string         `json:"reason"`
-		}
-		out := make([]pair, 0)
-		for i := 0; i < len(rows); i++ {
-			for j := i + 1; j < len(rows); j++ {
-				reason, ok := similarUploaderReason(rows[i].Uploader, rows[j].Uploader)
-				if !ok {
-					continue
-				}
-				out = append(out, pair{
-					A:      channelRowJSON(rows[i]),
-					B:      channelRowJSON(rows[j]),
-					Reason: reason,
-				})
-			}
+		out := make([]map[string]any, 0, len(rows))
+		for _, candidate := range rows {
+			out = append(out, exactCandidateJSON(candidate))
 		}
 		return jsonResult(out)
 	}
@@ -837,6 +1037,53 @@ func listMarkers(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallT
 	}
 }
 
+type flaggedMomentArgs struct {
+	VideoID string `json:"video_id,omitempty" jsonschema:"Optional source video UUID"`
+	Limit   int32  `json:"limit,omitempty" jsonschema:"Page size from 1 to 100. Default 25."`
+	Offset  int32  `json:"offset,omitempty" jsonschema:"Number of flags to skip. Default 0."`
+}
+
+func listFlaggedMoments(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *flaggedMomentArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *flaggedMomentArgs) (*mcpsdk.CallToolResult, any, error) {
+		videoID, err := optionalUUID(args.VideoID)
+		if err != nil {
+			return nil, nil, err
+		}
+		tenant, scoped, err := workspaceTenant(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !scoped {
+			if plugin.LiveIngest() != nil {
+				return nil, nil, fmt.Errorf("workspace required")
+			}
+			tenant = db.OSSTenant()
+		}
+		limit := args.Limit
+		if limit == 0 {
+			limit = 25
+		}
+		if limit < 1 || limit > 100 || args.Offset < 0 {
+			return nil, nil, fmt.Errorf("limit must be 1–100 and offset must be nonnegative")
+		}
+		rows, err := dbc.Queries(ctx).ListFlaggedMoments(ctx, &db.ListFlaggedMomentsParams{
+			FlagRef: db.WatchFlagRef, TenantID: tenant, VideoID: videoID, PageLimit: limit, PageOffset: args.Offset,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		type flaggedMoment struct {
+			citation
+			VideoTitle string `json:"video_title"`
+		}
+		out := make([]flaggedMoment, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, flaggedMoment{markerCitation(&row.Marker), row.VideoTitle})
+		}
+		return jsonResult(out)
+	}
+}
+
 func listFollows(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *struct{}) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ *struct{}) (*mcpsdk.CallToolResult, any, error) {
 		rows, err := dbc.Queries(ctx).ListWatchedChannels(ctx)
@@ -866,13 +1113,16 @@ func listFollows(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallT
 	}
 }
 
-func enqueueDownload(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *urlArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *urlArgs) (*mcpsdk.CallToolResult, any, error) {
+func enqueueDownload(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *enqueueDownloadArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *enqueueDownloadArgs) (*mcpsdk.CallToolResult, any, error) {
 		if err := requireWrite(ctx); err != nil {
 			return nil, nil, err
 		}
 		tok := tokenFrom(ctx)
-		res, err := archival.EnqueueURL(ctx, dbc.Queries(ctx), args.URL, tok.UserID)
+		extraArgs := archival.LiveExtraArgs(args.LiveFromStart, args.WaitForVideo, "")
+		res, err := archival.EnqueueURLOpts(ctx, dbc.Queries(ctx), args.URL, tok.UserID, archival.EnqueueOptions{
+			ExtraArgs: extraArgs,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -880,7 +1130,7 @@ func enqueueDownload(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.C
 	}
 }
 
-const indexURLNextAction = "This indexes titles and English YouTube captions only; it does not download media. Poll get_index_status(job_id), not get_transcription_status. After complete, use find_clip_candidates or search_library. Catalog-only rows cannot play until enqueue_download."
+const indexURLNextAction = "This indexes titles and English captions only; it does not download media. Poll get_index_status(job_id), not get_transcription_status. After complete, use find_clip_candidates or search_library. Catalog-only rows cannot play until enqueue_download."
 
 func indexURL(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *indexURLArgs) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *indexURLArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1115,14 +1365,47 @@ func createCreator(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.Cal
 		if name == "" {
 			return nil, nil, fmt.Errorf("name is required")
 		}
-		cr, err := dbc.Queries(ctx).CreateCreator(ctx, &db.CreateCreatorParams{
-			Name:  name,
-			Notes: strings.TrimSpace(args.Notes),
-		})
+		if strings.TrimSpace(args.CreatorID) != "" {
+			return nil, nil, fmt.Errorf("creator_id is not accepted when creating a new creator")
+		}
+		var selections []creators.Selection
+		var err error
+		if len(args.ExpectedChannels) > 0 {
+			selections, err = validateExpectedChannels(args.ExpectedChannels)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(creatorJSON(cr))
+		ids := make([]string, 0, len(args.ChannelIDs))
+		seen := map[string]bool{}
+		for _, raw := range args.ChannelIDs {
+			id := strings.ToLower(strings.TrimSpace(raw))
+			if _, err := parseUUID(id); err != nil {
+				return nil, nil, fmt.Errorf("channel_ids contains an invalid channel UUID")
+			}
+			if seen[id] {
+				return nil, nil, fmt.Errorf("channel_ids contains duplicate channel %s", id)
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) != len(selections) {
+			return nil, nil, fmt.Errorf("channel_ids must exactly match expected_channels")
+		}
+		selectionIDs := map[string]bool{}
+		for _, sel := range selections {
+			selectionIDs[sel.ID] = true
+		}
+		for _, id := range ids {
+			if !selectionIDs[id] {
+				return nil, nil, fmt.Errorf("channel_ids must exactly match expected_channels")
+			}
+		}
+		creatorID, err := creators.New(dbc).Combine(ctx, creators.CombineInput{Channels: selections, Name: name, Notes: strings.TrimSpace(args.Notes)})
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]any{"ok": true, "creator_id": creatorID, "name": name, "channel_ids": ids})
 	}
 }
 
@@ -1139,10 +1422,17 @@ func linkChannelToCreator(dbc *db.DatabaseConnection) func(context.Context, *mcp
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid creator_id")
 		}
-		if err := dbc.Queries(ctx).SetChannelCreator(ctx, &db.SetChannelCreatorParams{
-			CreatorID: crID,
-			ID:        chID,
-		}); err != nil {
+		selections, err := validateExpectedChannels(args.ExpectedChannels)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(selections) != 1 || selections[0].ID != uuidString(chID) {
+			return nil, nil, fmt.Errorf("expected_channels must contain exactly channel_id")
+		}
+		if strings.TrimSpace(args.TargetUpdatedAt) == "" {
+			return nil, nil, fmt.Errorf("target_updated_at is required")
+		}
+		if _, err = creators.New(dbc).Combine(ctx, creators.CombineInput{Channels: selections, CreatorID: uuidString(crID), TargetUpdatedAt: args.TargetUpdatedAt}); err != nil {
 			return nil, nil, err
 		}
 		return jsonResult(map[string]any{
@@ -1153,23 +1443,87 @@ func linkChannelToCreator(dbc *db.DatabaseConnection) func(context.Context, *mcp
 	}
 }
 
-func unlinkChannel(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *idArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *idArgs) (*mcpsdk.CallToolResult, any, error) {
+func unlinkChannel(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *creatorSeparateArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *creatorSeparateArgs) (*mcpsdk.CallToolResult, any, error) {
 		if err := requireWrite(ctx); err != nil {
 			return nil, nil, err
 		}
-		chID, err := parseUUID(args.ID)
+		selections, err := validateExpectedChannels(args.ExpectedChannels)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := dbc.Queries(ctx).SetChannelCreator(ctx, &db.SetChannelCreatorParams{
-			CreatorID: pgtype.UUID{},
-			ID:        chID,
-		}); err != nil {
+		if args.ChannelID != "" {
+			chID, err := parseUUID(args.ChannelID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(selections) != 1 || selections[0].ID != uuidString(chID) {
+				return nil, nil, fmt.Errorf("expected_channels must contain exactly channel_id")
+			}
+		}
+		if err := creators.New(dbc).Separate(ctx, selections); err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(map[string]any{"ok": true, "channel_id": uuidString(chID)})
+		ids := make([]string, 0, len(selections))
+		for _, sel := range selections {
+			ids = append(ids, sel.ID)
+		}
+		return jsonResult(map[string]any{"ok": true, "channel_ids": ids})
 	}
+}
+
+func renameCreator(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *creatorRenameArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *creatorRenameArgs) (*mcpsdk.CallToolResult, any, error) {
+		if err := requireWrite(ctx); err != nil {
+			return nil, nil, err
+		}
+		if err := creators.New(dbc).Rename(ctx, args.CreatorID, args.Name, args.ExpectedUpdated); err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]any{"ok": true, "creator_id": args.CreatorID, "name": strings.TrimSpace(args.Name)})
+	}
+}
+
+func changeCreatorChannels(dbc *db.DatabaseConnection, add bool) func(context.Context, *mcpsdk.CallToolRequest, *creatorChannelsArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *creatorChannelsArgs) (*mcpsdk.CallToolResult, any, error) {
+		if err := requireWrite(ctx); err != nil {
+			return nil, nil, err
+		}
+		if args == nil {
+			return nil, nil, fmt.Errorf("creator and channel ids are required")
+		}
+		result, err := creators.New(dbc).ChangeChannels(ctx, args.CreatorID, args.ChannelIDs, add, args.Move, args.DryRun, args.ExpectedUpdatedAt)
+		if err != nil {
+			return nil, nil, err
+		}
+		result["dry_run"] = args.DryRun
+		return jsonResult(result)
+	}
+}
+
+func dissolveCreator(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *creatorDissolveArgs) (*mcpsdk.CallToolResult, any, error) {
+	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *creatorDissolveArgs) (*mcpsdk.CallToolResult, any, error) {
+		if err := requireWrite(ctx); err != nil {
+			return nil, nil, err
+		}
+		selections, err := validateExpectedChannels(args.ExpectedChannels)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, sel := range selections {
+			if sel.CreatorID != strings.ToLower(strings.TrimSpace(args.CreatorID)) {
+				return nil, nil, fmt.Errorf("expected_channels must be the complete target creator membership")
+			}
+		}
+		if err := creators.New(dbc).Dissolve(ctx, args.CreatorID, selections); err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]any{"ok": true, "creator_id": args.CreatorID})
+	}
+}
+
+func separateChannels(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *creatorSeparateArgs) (*mcpsdk.CallToolResult, any, error) {
+	return unlinkChannel(dbc)
 }
 
 func addTag(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *tagArgs) (*mcpsdk.CallToolResult, any, error) {
@@ -1280,7 +1634,7 @@ func proposeRundownPrompt(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcp
 	b.WriteString("1. Search with search_transcripts and/or search_visual_moments. Similarity scores are not labels.\n")
 	b.WriteString("2. Inspect matching cues (get_transcript) and images (get_video_frames or get_video_contact_sheet) before describing them.\n")
 	b.WriteString("3. Propose an ordered rundown with propose_show_note_patch. Do not approve it; wait_show_note_events until a human accepts.\n")
-	b.WriteString("4. Only after acceptance, call create_compilation with the current plan revision. Do not render without an explicit request.\n")
+	b.WriteString("4. Only after acceptance, and only when a stitch was requested, call create_clip for each accepted beat and create_stitch_project with those clip ids. Render with stitch_export only after an explicit request.\n")
 	return &mcpsdk.GetPromptResult{
 		Description: "Search, inspect, propose, wait for review, then compile.",
 		Messages: []*mcpsdk.PromptMessage{{
@@ -1311,15 +1665,16 @@ func clipCitations(clips []*db.Clip) []citation {
 		vid := uuidString(c.VideoID)
 		st, en := c.StartTs, c.EndTs
 		out = append(out, citation{
-			Kind:    "clip",
-			ID:      uuidString(c.ID),
-			URI:     "rewind://video/" + vid,
-			WebPath: fmt.Sprintf("/videos/%s?t=%.0f", vid, c.StartTs),
-			Title:   c.Title,
-			Quote:   c.Description,
-			Start:   &st,
-			End:     &en,
-			VideoID: vid,
+			Kind:      "clip",
+			ID:        uuidString(c.ID),
+			CreatedBy: c.CreatedByAgent,
+			URI:       "rewind://video/" + vid,
+			WebPath:   fmt.Sprintf("/videos/%s?t=%.0f", vid, c.StartTs),
+			Title:     c.Title,
+			Quote:     c.Description,
+			Start:     &st,
+			End:       &en,
+			VideoID:   vid,
 		})
 	}
 	return out
@@ -1331,30 +1686,44 @@ func markerCitations(markers []*db.Marker) []citation {
 		if m == nil {
 			continue
 		}
-		vid := uuidString(m.VideoID)
-		st := m.Timestamp
-		c := citation{
-			Kind:    "marker",
-			ID:      uuidString(m.ID),
-			URI:     "rewind://video/" + vid,
-			WebPath: fmt.Sprintf("/videos/%s?t=%.0f", vid, m.Timestamp),
-			Title:   m.Title,
-			Quote:   m.Description,
-			Start:   &st,
-			VideoID: vid,
-		}
-		if m.Duration != nil {
-			en := m.Timestamp + *m.Duration
-			c.End = &en
-		}
-		out = append(out, c)
+		out = append(out, markerCitation(m))
 	}
 	return out
+}
+
+func markerCitation(m *db.Marker) citation {
+	vid := uuidString(m.VideoID)
+	c := citation{
+		Kind:             "marker",
+		ID:               uuidString(m.ID),
+		URI:              "rewind://video/" + vid,
+		WebPath:          "/videos/" + vid + "?t=" + strconv.FormatFloat(m.Timestamp, 'f', -1, 64),
+		Title:            m.Title,
+		Quote:            m.Description,
+		Start:            &m.Timestamp,
+		VideoID:          vid,
+		FlaggedForReview: m.Source == "user" && m.SourceRef == db.WatchFlagRef,
+	}
+	if m.Duration != nil {
+		en := m.Timestamp + *m.Duration
+		c.End = &en
+	}
+	return c
 }
 
 type resolvedChannel struct {
 	Row      *db.Channel
 	Overview *db.GetChannelOverviewRow
+}
+
+func channelVideoCounts(ctx context.Context, q *db.Queries, resolved *resolvedChannel) (*db.GetChannelVideoCountsRow, error) {
+	params := &db.GetChannelVideoCountsParams{}
+	if resolved != nil && resolved.Row != nil && resolved.Row.ID.Valid {
+		params.ChannelRowID = resolved.Row.ID
+	} else if resolved != nil {
+		params.Uploader = nullable(resolved.uploader())
+	}
+	return q.GetChannelVideoCounts(ctx, params)
 }
 
 func (r *resolvedChannel) uploader() string {
@@ -1437,6 +1806,12 @@ func channelAnalysisJSON(ctx context.Context, q *db.Queries, resolved *resolvedC
 		}
 		out["edges"] = edges
 	}
+	counts, err := channelVideoCounts(ctx, q, resolved)
+	if err != nil {
+		return nil, err
+	}
+	out["total_videos"] = counts.TotalVideos
+	out["playable_videos"] = counts.PlayableVideos
 	if ov := resolved.Overview; ov != nil {
 		out["video_count"] = ov.VideoCount
 		out["total_duration_seconds"] = ov.TotalDurationSeconds
@@ -1572,12 +1947,13 @@ func creatorJSON(cr *db.Creator) map[string]any {
 	}
 	id := uuidString(cr.ID)
 	return map[string]any{
-		"kind":  "creator",
-		"id":    id,
-		"uri":   "rewind://creator/" + id,
-		"title": cr.Name,
-		"name":  cr.Name,
-		"notes": cr.Notes,
+		"kind":       "creator",
+		"id":         id,
+		"uri":        "rewind://creator/" + id,
+		"title":      cr.Name,
+		"name":       cr.Name,
+		"notes":      cr.Notes,
+		"updated_at": cr.UpdatedAt.Time.UTC().Format(time.RFC3339Nano),
 	}
 }
 
@@ -1649,25 +2025,6 @@ func analyzeVideoFromPage(r *db.ListVideosPaginatedRow, platform string) analyze
 		v.LikeCount = *r.LikeCount
 	}
 	return v
-}
-
-func similarUploaderReason(a, b string) (string, bool) {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return "", false
-	}
-	if strings.EqualFold(a, b) {
-		return "same uploader name", true
-	}
-	al, bl := strings.ToLower(a), strings.ToLower(b)
-	if strings.Contains(al, bl) {
-		return fmt.Sprintf("%q contains %q", a, b), true
-	}
-	if strings.Contains(bl, al) {
-		return fmt.Sprintf("%q contains %q", b, a), true
-	}
-	return "", false
 }
 
 func tagSlug(name string) string {

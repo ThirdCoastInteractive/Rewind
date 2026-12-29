@@ -1,3 +1,4 @@
+import { attachDVR, detachDVR } from './lib/live-dvr.js';
 import { listen as pageListen, pageTimeout, pageFrame, pageFetch, PageMutationObserver, PageResizeObserver, onPageCleanup } from './lib/page-scope.js';
 import {
   clamp, isFiniteNumber, clampNumber, parseAspectRatio,
@@ -12,6 +13,7 @@ import { FilterPreviewEngine } from './lib/filter-preview-engine.js';
 import { autoInitFilterDials } from './lib/filter-dial.js';
 import { AudioToolsEngine } from './lib/audio-tools-engine.js';
 import { WaveformRenderer } from './lib/waveform-renderer.js';
+import { dragGhostRange, shiftHeld, silenceSnapActive, SILENCE_SNAP_RADIUS } from './lib/silence-snap.js';
 import { TransportMixin } from './lib/transport.js';
 import { CropOverlay } from './lib/crop-overlay.js';
 import { ClipBank } from './lib/clip-bank.js';
@@ -24,6 +26,7 @@ import { WindowNavMixin } from './lib/window-nav.js';
 import { DragHandlerMixin } from './lib/drag-handlers.js';
 import { AttachMixin } from './lib/attach.js';
 import { MulticamEngine } from './lib/multicam.js';
+import { bindCensorPanel, fetchCensorSpans } from './lib/censor-client.js';
 
 (() => {
   class CutPageEditor {
@@ -48,6 +51,13 @@ import { MulticamEngine } from './lib/multicam.js';
       this.btnZoomIn = document.querySelector('[data-cut-zoom-in]');
       this.btnZoomOut = document.querySelector('[data-cut-zoom-out]');
       this.btnToggleFilmstrip = document.querySelector('[data-cut-toggle-filmstrip]');
+      this.snapStatusEl = document.querySelector('[data-cut-snap-status]');
+      this.snapLiveEl = document.querySelector('[data-cut-snap-live]');
+      this.snapToggleEl = document.querySelector('[data-cut-silence-toggle]');
+      this.snapShiftEl = document.querySelector('[data-cut-mod="shift"]');
+      this.silenceSnapEnabled = localStorage.getItem('cut-editor-silence-snap') === 'true';
+      this.snapShiftHeld = false;
+      this.dragGhost = null;
       this.btnSetIn = document.querySelector('[data-cut-set-in]');
       this.btnSetOut = document.querySelector('[data-cut-set-out]');
       this.btnSaveClip = document.querySelector('[data-cut-save-clip]');
@@ -132,6 +142,7 @@ import { MulticamEngine } from './lib/multicam.js';
       this.suppressNextOverviewClick = false;
       this.suppressNextWorkClick = false;
 
+      this.censorSpans = [];
       // Timeline renderer (class, see lib/timeline-render.js)
       this.timeline = new Timeline(this);
 
@@ -149,6 +160,7 @@ import { MulticamEngine } from './lib/multicam.js';
       };
 
       this.attach();
+      this.initCensor();
       this.load();
     }
 
@@ -212,7 +224,10 @@ import { MulticamEngine } from './lib/multicam.js';
 
       // Document-level drag handlers (work-pan, overview-pan, clip trim,
       // overview drag, work selection drag) - see lib/drag-handlers.js
-      pageListen(document, 'mousemove', (e) => this.handleDocumentMouseMove(e));
+      pageListen(document, 'mousemove', (e) => {
+        this.syncSnapModifiers(e);
+        this.handleDocumentMouseMove(e);
+      });
       pageListen(document, 'mouseup', () => this.handleDocumentMouseUp());
 
       // Buttons (set in/out, create, loop, transport, etc.)
@@ -220,7 +235,45 @@ import { MulticamEngine } from './lib/multicam.js';
       this._attachContextWindowButtons();
 
       // Keyboard shortcuts (delegated to Controls class - see lib/keyboard.js)
-      pageListen(document, 'keydown', (e) => this.controls.handleKeyDown(e));
+      pageListen(document, 'keydown', (e) => {
+        this.syncSnapModifiers(e);
+        this.controls.handleKeyDown(e);
+      });
+      pageListen(document, 'keyup', (e) => this.syncSnapModifiers(e));
+      pageListen(window, 'blur', () => this.syncSnapModifiers(null));
+      this.syncSnapModifiers(null);
+    }
+
+    /** Effective silence snap: the Snap button, inverted while Shift is held. */
+    silenceSnapOn(state) {
+      return silenceSnapActive(this.silenceSnapEnabled, state ?? { shift: this.snapShiftHeld });
+    }
+
+    /** Quiet-gap centers drawn while silence snap is effectively on. */
+    snapCandidateTimes() {
+      if (!this.silenceSnapOn()) return [];
+      return this.waveformRenderer?.snapCandidateTimes?.() ?? [];
+    }
+
+    /** Light the Snap button and Shift chip from the sticky toggle XOR Shift. */
+    syncSnapModifiers(state) {
+      const shift = shiftHeld(state);
+      this.snapShiftHeld = shift;
+      const on = silenceSnapActive(this.silenceSnapEnabled, { shift });
+      const key = `${this.silenceSnapEnabled}:${on}:${shift}`;
+      if (key === this._snapFeedbackKey) return;
+      const had = this._snapFeedbackKey != null;
+      this._snapFeedbackKey = key;
+      this.snapToggleEl?.classList.toggle('is-on', on);
+      this.snapToggleEl?.classList.toggle('is-invert', shift);
+      this.snapToggleEl?.setAttribute('aria-pressed', on ? 'true' : 'false');
+      this.snapShiftEl?.classList.toggle('is-on', shift);
+      const snapWord = on ? 'Silence snap on.' : 'Silence snap off.';
+      const label = shift ? `${snapWord} Shift held.` : snapWord;
+      this.snapStatusEl?.setAttribute('aria-label', label);
+      if (this.snapLiveEl) this.snapLiveEl.textContent = label;
+      if (!on) this.dragGhost = null;
+      if (had) this.render();
     }
 
     // Transport methods (seekRelative, transportGoToStart, transportGoToEnd,
@@ -370,7 +423,7 @@ import { MulticamEngine } from './lib/multicam.js';
       if (this.contextTitleEl) this.contextTitleEl.value = item.title;
       if (this.btnContextUpdate) this.btnContextUpdate.disabled = false;
       if (this.btnContextDelete) this.btnContextDelete.disabled = false;
-      if (this.video) this.video.currentTime = item.start;
+      if (this.video) this.seekMedia(item.start);
       this.setWorkWindow(item.start, item.end);
       this.renderContextWindowList();
     }
@@ -435,22 +488,47 @@ import { MulticamEngine } from './lib/multicam.js';
       return this.waveformRenderer.loadAssets();
     }
 
+    frameTime(rawTime) {
+      if (!isFiniteNumber(rawTime)) return rawTime;
+      let t = rawTime;
+      const fps = isFiniteNumber(this.videoFps) && this.videoFps > 0 ? this.videoFps : 0;
+      if (fps > 0) t = Math.round(t * fps) / fps;
+      return clamp(t, 0, this.duration || t);
+    }
+
     snapTime(rawTime, evt) {
       if (!isFiniteNumber(rawTime)) return rawTime;
-      if (evt && evt.altKey) return rawTime;
+      if (evt) this.syncSnapModifiers(evt);
+      const framed = this.frameTime(rawTime);
+      if (!this.silenceSnapOn(evt)) return framed;
+      const quiet = this.waveformRenderer.nearestSnapCandidate(framed, SILENCE_SNAP_RADIUS);
+      if (!isFiniteNumber(quiet)) return framed;
+      return this.frameTime(quiet);
+    }
 
-      let t = rawTime;
-      const zeroCross = this.findNearestZeroCrossingTime(t, 5);
-      if (isFiniteNumber(zeroCross)) {
-        t = zeroCross;
-      }
+    /** Raw pointer time and the silence-snapped time for one timeline event. */
+    pointerTimes(evt, el, start, end) {
+      const raw = this.frameTime(timeFromEvent(el, evt, start, end));
+      return { raw, snapped: this.snapTime(raw, evt) };
+    }
 
-      const fps = isFiniteNumber(this.videoFps) && this.videoFps > 0 ? this.videoFps : 0;
-      if (fps > 0) {
-        t = Math.round(t * fps) / fps;
-      }
+    /** Remember the unsnapped range while a drag is being held by silence snap. */
+    noteDragGhost(rawStart, rawEnd, rawEdge) {
+      const range = dragGhostRange(
+        this.silenceSnapOn(),
+        rawStart,
+        rawEnd,
+        this.inPoint,
+        this.outPoint,
+        1 / Math.max(this.videoFps || 30, 1),
+      );
+      this.dragGhost = range ? { start: range.start, end: range.end, edge: rawEdge } : null;
+    }
 
-      return clamp(t, 0, this.duration || t);
+    toggleSilenceSnap() {
+      this.silenceSnapEnabled = !this.silenceSnapEnabled;
+      localStorage.setItem('cut-editor-silence-snap', this.silenceSnapEnabled ? 'true' : 'false');
+      this.syncSnapModifiers({ shift: this.snapShiftHeld });
     }
 
     findNearestZeroCrossingTime(time, windowSeconds) {
@@ -484,6 +562,34 @@ import { MulticamEngine } from './lib/multicam.js';
     // Selection playback methods (renderLoopButton, renderPlaySelectionButton,
     // toggleLoop, togglePlaySelection, playSelection, handleSelectionPlaybackTick)
     // are provided by TransportMixin - see lib/transport.js
+
+    initCensor() {
+      bindCensorPanel(this.root, cfg => this.refreshCensorSpans(cfg));
+    }
+
+    async refreshCensorSpans(cfg) {
+      const request = this.censorRequest = Symbol();
+      const count = this.root.querySelector('[data-censor-count]');
+      this.censorSpans = [];
+      if (count) count.textContent = cfg.enabled ? 'Finding matches…' : '';
+      this.render();
+      if (!cfg.enabled) return;
+      try {
+        const res = await fetchCensorSpans(this.videoID, cfg);
+        if (request !== this.censorRequest) return;
+        this.censorSpans = res.spans;
+        if (count) {
+          count.textContent = res.transcript
+            ? res.spans.length + (res.spans.length === 1 ? ' match' : ' matches') + ' on the timeline.'
+            : 'No transcript for this video.';
+        }
+        this.render();
+      } catch {
+        if (request === this.censorRequest && count) {
+          count.textContent = 'Could not load matches. Turn markers off and back on to retry.';
+        }
+      }
+    }
 
     render() {
       this.ensureDefaultWorkWindow();
@@ -547,8 +653,11 @@ import { MulticamEngine } from './lib/multicam.js';
 
     /** Reset drag state to idle. Called at the end of every gesture. */
     resetDrag() {
+      const hadGhost = !!this.dragGhost;
       this.drag = { type: 'none' };
+      this.dragGhost = null;
       clearDragCursor();
+      if (hadGhost) this.render();
     }
 
     // --- Signal bridge methods (called from DataStar data-effect / data-on-signal-patch) ---
@@ -570,6 +679,11 @@ import { MulticamEngine } from './lib/multicam.js';
 
     /** Autosave bridge: schedule a save when _clipDirty becomes true. */
     onAutosaveCheck(dirty, autoSave, clipId) {
+      if (this.selectedClipReadOnly()) {
+        clearTimeout(this._formAutoSaveTimer);
+        this._formAutoSaveTimer = null;
+        return;
+      }
       if (dirty && autoSave && clipId) {
         if (!this._formAutoSaveTimer) {
           this._formAutoSaveTimer = pageTimeout(() => {
@@ -594,6 +708,28 @@ import { MulticamEngine } from './lib/multicam.js';
     const root = document.querySelector('[data-cut-page][data-video-id]');
     if (!root) return;
     const editor = new CutPageEditor(root);
+    const media = editor.video;
+    const source = media?.querySelector('source');
+    if (source?.type === 'application/vnd.apple.mpegurl') {
+      media.addEventListener('durationchange', () => {
+        if (!Number.isFinite(media.duration) || media.duration <= 0 || !editor.duration) return;
+        if (editor.overviewEnd === editor.duration) editor.overviewEnd = media.duration;
+        editor.duration = media.duration;
+        editor.render();
+      });
+      const token = {};
+      onPageCleanup(() => detachDVR(token));
+      const fallback = () => {
+        if (token.disposed) return;
+        const at = media.currentTime;
+        detachDVR(token);
+        media.removeAttribute('src');
+        source.type = 'video/mp4';
+        media.addEventListener('loadedmetadata', () => { media.currentTime = at; }, {once:true});
+        media.load();
+      };
+      attachDVR(media, token, media.currentTime || 0, fallback).catch(fallback);
+    }
     // Make cutEditor globally accessible for template onclick handlers
     window.cutEditor = editor;
     onPageCleanup(() => {

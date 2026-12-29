@@ -38,7 +38,7 @@ func HandleSettingsKeybindingsPage(sm *auth.SessionManager, dbc *db.DatabaseConn
 }
 
 // Helper functions
-func renderSettingsPage(c echo.Context, sm *auth.SessionManager, dbc *db.DatabaseConnection, encMgr *encryption.Manager, sc *db.SettingsCache, userUUID pgtype.UUID, username string, cookiesValue string, message string, mcpToken string) error {
+func renderSettingsPage(c echo.Context, sm *auth.SessionManager, dbc *db.DatabaseConnection, encMgr *encryption.Manager, sc *db.SettingsCache, userUUID pgtype.UUID, username string, cookiesValue string, message string, mcpToken string, webhookSecret string) error {
 	ctx := c.Request().Context()
 	user, err := dbc.Queries(ctx).SelectUserByID(ctx, userUUID)
 	if err == nil && user != nil && user.Role == "admin" {
@@ -52,7 +52,8 @@ func renderSettingsPage(c echo.Context, sm *auth.SessionManager, dbc *db.Databas
 		slog.Error("failed to list api tokens", "error", err)
 		tokens = nil
 	}
-	return templates.Settings(cookiesValue, message, true, username, mcpToken, tokens).Render(ctx, c.Response())
+	hooks := settingsWebhookRows(c, dbc.Queries(ctx), userUUID)
+	return templates.Settings(cookiesValue, message, true, username, mcpToken, tokens, hooks, webhookSecret).Render(ctx, c.Response())
 }
 
 func generateCookiesFile(encMgr *encryption.Manager, cookies []*db.GetUserCookiesRow) string {

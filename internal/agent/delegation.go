@@ -67,6 +67,23 @@ func SubmitDelegated(ctx context.Context, dbc *db.DatabaseConnection, user pgtyp
 	if err = q.SaveDelegatedMessage(ctx, &db.SaveDelegatedMessageParams{UserID: user, MessageID: messageID, RequestHash: fingerprint, RunID: run.ID}); err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(messageID, "clipping:") {
+		parts := strings.SplitN(messageID, ":", 3)
+		if len(parts) != 3 || parts[2] == "" {
+			return nil, fmt.Errorf("missing assignment key")
+		}
+		var job pgtype.UUID
+		if job.Scan(parts[1]) != nil || !job.Valid {
+			return nil, fmt.Errorf("invalid assignment")
+		}
+		linked, err := q.LinkEditorialRun(ctx, &db.LinkEditorialRunParams{JobID: job, RunID: run.ID, OwnerID: user})
+		if err != nil {
+			return nil, err
+		}
+		if linked != 1 {
+			return nil, fmt.Errorf("assignment unavailable")
+		}
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
 	}

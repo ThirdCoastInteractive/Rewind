@@ -242,7 +242,7 @@ func KeybindingError(message string) templ.Component {
 			templ_7745c5c3_Var8 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		var templ_7745c5c3_Var9 = []any{"text-xs font-mono border-2 border-white/20 bg-black px-3 py-2",
+		var templ_7745c5c3_Var9 = []any{"text-xs font-sans border-2 border-white/20 bg-black px-3 py-2",
 			templ.KV("hidden", message == ""),
 		}
 		templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_Buffer, templ_7745c5c3_Var9...)
@@ -317,7 +317,7 @@ func KeybindingRow(row KeybindingRowModel) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "\" class=\"flex flex-wrap items-center gap-3\"><label class=\"w-48 text-xs font-mono uppercase tracking-wider text-white/70\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "\" class=\"flex flex-wrap items-center gap-3\"><label class=\"w-48 text-xs font-sans uppercase tracking-wider text-white/70\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -356,7 +356,7 @@ func KeybindingRow(row KeybindingRowModel) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "\" class=\"w-32 px-2 py-1 bg-black border-2 border-white/20 text-center font-mono text-xs cursor-pointer focus:border-white/60\" data-on:keydown__prevent=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "\" class=\"w-32 px-2 py-1 bg-black border-2 border-white/20 text-center font-sans text-xs cursor-pointer focus:border-white/60\" data-on:keydown__prevent=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -374,7 +374,7 @@ func KeybindingRow(row KeybindingRowModel) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		if row.HasCustom {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<button type=\"button\" class=\"text-xs font-mono uppercase tracking-wider text-white/40 hover:text-white\" data-on:click=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<button type=\"button\" class=\"text-xs font-sans uppercase tracking-wider text-white/40 hover:text-white\" data-on:click=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -392,7 +392,7 @@ func KeybindingRow(row KeybindingRowModel) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<div class=\"text-xs font-mono text-white/30\">Default: ")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<div class=\"text-xs font-sans text-white/30\">Default: ")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

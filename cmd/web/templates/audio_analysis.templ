@@ -1,0 +1,372 @@
+package templates
+
+import (
+	"fmt"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/pkg/utils/format"
+)
+
+// WatchAudioAnalysis renders speaker turns and detected laughter/applause for a video.
+templ WatchAudioAnalysis(view AudioAnalysisView) {
+	{{ reactionEvents := audioReactionEvents(view.Events) }}
+	<div
+		id="video-audio-analysis"
+		class="min-h-0"
+		data-video-id={ view.VideoID }
+		data-signals__ifmissing="{audioSection: 'speakers', identityEditorOpen: false, identityDetailsOpen: false}"
+		data-signals={ audioAnalysisSignals(view) }
+		{ audioAnalysisPollAttrs(view)... }
+		aria-live="polite"
+	>
+		if len(view.SpeakerStats) > 0 || len(view.EventStats) > 0 || view.Tone.Ready || (view.Duration > 0 && len(view.Lanes) > 0) {
+			<div class="audio-desk space-y-3 border-b border-white/10 pb-3">
+				<div class="audio-desk-top">
+					if len(view.SpeakerStats) > 0 {
+						<section class="audio-desk-card" aria-label="Speaker talk time">
+							<h3 class="text-sm font-bold">Speakers</h3>
+							<p class="text-xs text-muted mb-2">Talk time</p>
+							for _, speaker := range view.SpeakerStats {
+								<div class="audio-speaker-row">
+									<span class="truncate text-xs" style={ "color:" + speaker.Color } title={ speaker.Name }>{ speaker.Name }</span>
+									<span class="audio-speaker-track" aria-hidden="true"><span style={ fmt.Sprintf("width:%d%%;background:%s", speaker.Width, speaker.Color) }></span></span>
+									<span class="text-xs text-muted text-right">{ speaker.Talk }</span>
+								</div>
+							}
+							<p class="text-xs text-muted mt-2">Names come from voice matches. Rename a speaker in the list below.</p>
+						</section>
+					}
+					if len(view.EventStats) > 0 {
+						<section class="audio-desk-card" aria-label="Sound event counts">
+							<h3 class="text-sm font-bold">Sound events</h3>
+							<p class="text-xs text-muted mb-2">Stored laughter and applause</p>
+							<div class="flex gap-6">
+								for _, event := range view.EventStats {
+									<div>
+										<div class="text-xs" style={ "color:" + event.Color }>{ event.Label }</div>
+										<div class="text-2xl font-bold">{ fmt.Sprintf("%d", event.Count) }</div>
+									</div>
+								}
+							</div>
+						</section>
+					} else if view.AudioStatus == "succeeded" && view.AudioError == "" {
+						<section class="audio-desk-card" aria-label="Sound event counts">
+							<h3 class="text-sm font-bold">Sound events</h3>
+							<p class="text-xs text-muted mt-2">No laughter or applause above the detector threshold.</p>
+						</section>
+					}
+					if view.Tone.Ready || view.SentimentNote != "" {
+						<section class="audio-desk-card" aria-label="Speech sentiment">
+							<h3 class="text-sm font-bold">Sentiment</h3>
+							if view.Tone.Ready {
+								<div class="text-lg font-bold mt-1">{ view.Tone.Label }</div>
+								<p class="text-xs text-muted">{ fmt.Sprintf("%d%% positive · %d%% neutral · %d%% negative", view.Tone.Positive, view.Tone.Neutral, view.Tone.Negative) }</p>
+								<p class="text-xs text-muted">Share of stored speech-score time. Not a per-minute series.</p>
+								if view.SentimentNote != "" {
+									<p class="text-xs text-muted">{ view.SentimentNote }</p>
+								}
+								<div class="audio-tone-bar" aria-hidden="true">
+									<span style={ fmt.Sprintf("width:%d%%;background:#3dd68c", view.Tone.Positive) }></span>
+									<span style={ fmt.Sprintf("width:%d%%;background:rgba(255,255,255,.35)", view.Tone.Neutral) }></span>
+									<span style={ fmt.Sprintf("width:%d%%;background:#f07178", view.Tone.Negative) }></span>
+								</div>
+							} else {
+								<p class="text-xs text-muted mt-2">{ view.SentimentNote }</p>
+							}
+						</section>
+					}
+				</div>
+				if view.Duration > 0 && len(view.Lanes) > 0 {
+					<div class="space-y-1" aria-label="Analysis timeline">
+						<p class="text-xs text-muted">Timeline · click a mark to seek, or click the track. Marks use stored start and end times.</p>
+						<div
+							class="audio-timeline"
+							data-analysis-timeline
+							data-duration={ fmt.Sprintf("%.3f", view.Duration) }
+							style="--playhead:0"
+						>
+							<div class="audio-playhead" data-analysis-playhead aria-hidden="true">
+								<span class="audio-playhead-time" data-analysis-playhead-time>0:00</span>
+							</div>
+							<div class="audio-lane">
+								<span></span>
+								<div class="audio-track flex justify-between text-xs text-muted" data-analysis-track>
+									for _, tick := range AudioRuler(view.Duration) {
+										<span>{ tick }</span>
+									}
+								</div>
+							</div>
+							for _, lane := range view.Lanes {
+								<div class="audio-lane">
+									<span class="truncate text-xs" style={ audioLabelStyle(lane.Color) } title={ lane.Label }>{ lane.Label }</span>
+									<div class="audio-track relative h-4 min-w-0 bg-white/10" data-analysis-track>
+										for _, mark := range lane.Segments {
+											<button type="button" class="absolute top-0 h-full border-0 p-0" style={ mark.Style } data-context-seek={ fmt.Sprintf("%.3f", mark.Start) } data-analysis-speaker={ mark.Speaker } title={ mark.Title } aria-label={ mark.Title }></button>
+										}
+									</div>
+								</div>
+							}
+						</div>
+					</div>
+				}
+				if len(view.Moments) > 0 {
+					<section class="audio-desk-card" aria-label="Moments">
+						<h3 class="text-sm font-bold">Moments</h3>
+						<p class="text-xs text-muted mb-1">Ranked from stored laughter, applause, and speech scores.</p>
+						for _, moment := range view.Moments {
+							<div class="audio-moment">
+								<span class="text-xs" style={ "color:" + moment.Color }>{ moment.Title }</span>
+								<button type="button" class="text-xs text-muted hover:text-white hover:underline" data-context-seek={ fmt.Sprintf("%.3f", moment.Start) }>{ moment.When }</button>
+								<span class="text-xs text-muted min-w-0 truncate">{ moment.Detail }</span>
+							</div>
+						}
+					</section>
+				}
+			</div>
+		}
+		<div class="audio-analysis-sections min-h-0">
+			<nav class="audio-analysis-tabs sticky top-0 z-10 flex gap-2 border-b border-white/20 py-2" aria-label="Audio analysis sections">
+				<button type="button" class="ghost-btn-sm flex-1 justify-center" data-on:click="$audioSection = 'speakers'" data-attr:aria-pressed="$audioSection === 'speakers'" data-class="{'border-white/60': $audioSection === 'speakers'}">Speakers ({ fmt.Sprintf("%d", view.SpeakerCount) })</button>
+				<button type="button" class="ghost-btn-sm flex-1 justify-center" data-on:click="$audioSection = 'events'" data-attr:aria-pressed="$audioSection === 'events'" data-class="{'border-white/60': $audioSection === 'events'}">Sound events ({ fmt.Sprintf("%d", len(reactionEvents)) }) <span class={ audioAnalysisStatusClass(view.AudioStatus) }>{ audioAnalysisStatusLabel(view.AudioStatus) }</span></button>
+			</nav>
+			<section class="space-y-3 py-2" aria-labelledby="audio-speakers-heading" data-show="$audioSection === 'speakers'">
+				<header class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+					<div>
+						<h3 id="audio-speakers-heading" class="font-bold text-sm">Speakers</h3>
+						<p class="text-xs text-muted">{ fmt.Sprintf("%d labels · %d turns", view.SpeakerCount, view.TurnCount) }</p>
+					</div>
+					<div class="flex flex-wrap items-center gap-2">
+						if view.SpeakerModel != "" {
+							<span class="text-xs font-sans text-muted">{ view.SpeakerModel }</span>
+						}
+						<span class={ audioAnalysisStatusClass(view.SpeakerStatus) }>{ audioAnalysisStatusLabel(view.SpeakerStatus) }</span>
+					</div>
+				</header>
+				if audioAnalysisHasIssue(view.SpeakerStatus) {
+					<p class="text-xs text-muted" role="status">{ audioAnalysisIssue(view.SpeakerStatus, view.SpeakerError, "No speaker analysis results yet.") }</p>
+				} else if view.SpeakerStatus == "succeeded" {
+					if view.SpeakerError != "" {
+						<p class="text-xs text-red-200" role="alert">{ view.SpeakerError }</p>
+					} else if view.TurnCount == 0 && len(view.HiddenSpeakers) == 0 {
+						<p class="text-xs text-muted" role="status">No speaker turns detected.</p>
+					} else {
+						<div class="space-y-2">
+							<div id="audio-speaker-labels" class="space-y-2">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex flex-wrap gap-2" aria-label="Speaker labels">
+										for _, label := range view.SpeakerLabels {
+											<div class="flex items-center gap-1">
+												if badge, ok := view.Identities[label]; ok {
+													@components.SpeakerBadges([]components.SpeakerBadge{speakerChip(view, label, badge)})
+												} else {
+													<span class="border border-white/20 px-2 py-1 text-xs font-sans text-muted">{ audioSpeakerLabel(label) }</span>
+												}
+												if view.CanEdit {
+													<button type="button" class="ghost-btn-sm" data-attr:disabled="$identityDirty" data-on:click={ audioIdentityOpen(view.VideoID, label) } aria-label={ "Rename " + view.speakerLabel(label) }>Rename</button>
+												}
+												if view.CanManageSpeakerVisibility {
+													<button type="button" class="ghost-btn-sm" data-attr:disabled="$speakerVisibilitySaving || $identityDirty || $voiceEligibilityDirty" data-indicator:speaker-visibility-saving data-on:click={ audioSpeakerVisibilityAction(view.VideoID, label, view.VisibilitySourceFingerprint, view.VisibilityTurnHash, true) } aria-label={ "Hide " + view.speakerLabel(label) + " from summary and timeline" }>Hide</button>
+												}
+											</div>
+										}
+									</div>
+									<label class="flex flex-col gap-1 text-xs text-muted">
+										<span>Filter turns</span>
+										<select class="border border-white/20 bg-black px-2 py-1 text-xs font-sans text-white" data-bind="audioSpeaker" data-attr:disabled="$identityDirty || $voiceEligibilityDirty" data-on:change={ audioAnalysisFilter(view.VideoID) }>
+											<option value="" selected?={ view.SelectedSpeaker == "" }>All speakers</option>
+											for _, label := range view.SpeakerLabels {
+												<option value={ label } selected?={ label == view.SelectedSpeaker }>{ view.speakerLabel(label) }</option>
+											}
+										</select>
+									</label>
+									if view.CanEdit {
+										<div class="flex flex-wrap items-center gap-2">
+											<button type="button" class="ghost-btn-sm" data-attr:disabled="$identityDirty" data-indicator:voice-matching data-on:click={ audioVoiceMatch(view.VideoID) }>Match voices</button>
+											if len(view.SpeakerLabels) > 1 {
+												<form id="audio-speaker-merge" method="post" action={ templ.SafeURL("/api/videos/" + view.VideoID + "/speakers/merge") } class="flex flex-wrap items-center gap-2" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#audio-speaker-merge',filterSignals:{include:/^$/},retry:'never'})">
+													<label class="flex items-center gap-1 text-xs text-muted">
+														<select name="from" aria-label="Speaker to clear" class="border border-white/20 bg-black px-2 py-1 text-xs font-sans text-white">
+															for i, label := range view.SpeakerLabels {
+																<option value={ label } selected?={ i == 0 }>{ view.speakerLabel(label) }</option>
+															}
+														</select>
+														<span>into</span>
+														<select name="into" aria-label="Speaker that stays" class="border border-white/20 bg-black px-2 py-1 text-xs font-sans text-white">
+															for i, label := range view.SpeakerLabels {
+																<option value={ label } selected?={ i == 1 }>{ view.speakerLabel(label) }</option>
+															}
+														</select>
+													</label>
+													<button type="submit" class="ghost-btn-sm" data-attr:disabled="$identityDirty || $voiceEligibilityDirty" data-indicator:speaker-merging>Merge into…</button>
+													@audioSpeakerActionScope(view)
+												</form>
+											}
+											<form id="audio-speaker-rediarize" method="post" action={ templ.SafeURL("/api/videos/" + view.VideoID + "/speakers/rediarize") } class="flex flex-wrap items-center gap-2" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#audio-speaker-rediarize',filterSignals:{include:/^$/},retry:'never'})">
+												<label class="flex items-center gap-1 text-xs text-muted">
+													<span>Up to</span>
+													<input name="max_speakers" type="number" min="1" max="20" inputmode="numeric" placeholder="20" aria-label="Speaker cap from 1 to 20" class="w-16 border border-white/20 bg-black px-2 py-1 text-xs text-white"/>
+												</label>
+												<button type="submit" class="ghost-btn-sm" data-attr:disabled="$identityDirty || $voiceEligibilityDirty" data-indicator:speaker-rediarize>Run speakers again</button>
+												@audioSpeakerActionScope(view)
+											</form>
+										</div>
+									}
+								</div>
+							</div>
+							if view.CanManageSpeakerVisibility && len(view.HiddenSpeakers) > 0 {
+								<div class="border-t border-white/10 pt-2">
+									<button type="button" class="ghost-btn-sm" data-on:click="$audioHiddenOpen = !$audioHiddenOpen" data-attr:aria-expanded="$audioHiddenOpen ? 'true' : 'false'">Show hidden ({ fmt.Sprintf("%d", len(view.HiddenSpeakers)) })</button>
+									<div class="mt-2 flex flex-wrap gap-2" data-show="$audioHiddenOpen">
+										for _, label := range view.HiddenSpeakers {
+											<div class="flex items-center gap-2 border border-white/10 px-2 py-1">
+												<span class="text-xs text-muted">{ view.speakerLabel(label) }</span>
+												<button type="button" class="ghost-btn-sm" data-attr:disabled="$speakerVisibilitySaving || $identityDirty || $voiceEligibilityDirty" data-indicator:speaker-visibility-saving data-on:click={ audioSpeakerVisibilityAction(view.VideoID, label, view.VisibilitySourceFingerprint, view.VisibilityTurnHash, false) }>Restore</button>
+											</div>
+										}
+									</div>
+								</div>
+							}
+							<p class="text-xs text-emerald-200" role="status" data-show="$voiceMatchQueued">Voice matching queued. Results will appear after processing. <button type="button" class="underline" data-on:click="window.RewindSections.select(document.querySelector('[data-section-workspace=watch]'), 'processing'); document.getElementById('watch-tab-processing').scrollIntoView({behavior: 'instant', block: 'start'})">View processing</button>.</p>
+							<p class="text-xs text-emerald-200" role="status" data-show="$voiceProfileNotice != ''" data-text="$voiceProfileNotice"></p>
+							<p class="text-xs text-red-200" role="alert" data-show="$voiceProfileError != ''" data-text="$voiceProfileError">{ view.VoiceProfileError }</p>
+							<p class="text-xs text-red-200" role="alert" data-show="$speakerIdentityError != ''" data-text="$speakerIdentityError">{ view.IdentityError }</p>
+							<p class="text-xs text-red-200" role="alert" data-show="$audioVisibilityError != ''" data-text="$audioVisibilityError">{ view.VisibilityError }</p>
+							if view.CanEdit && len(view.SpeakerLabels) > 0 {
+								<section class="audio-identity-editor space-y-2 border-b border-white/10 pb-3" aria-label="Speaker identity mapping" data-show="$identityEditorOpen">
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<p class="text-xs text-muted">Rename { view.speakerLabel(view.IdentitySpeaker) }</p>
+										<button type="button" class="ghost-btn-sm" data-attr:disabled="$identityDirty" data-on:click="$identityEditorOpen = false; $identityDetailsOpen = false; $voiceEligibilityDirty = false">Close</button>
+									</div>
+									<label class="flex flex-col gap-1 text-xs text-muted">
+										<span>Display name</span>
+										<input class="w-full border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="identityDisplayName" data-on:input="$identityDirty = true" maxlength="120" placeholder={ view.speakerLabel(view.IdentitySpeaker) }/>
+									</label>
+									<div class="flex flex-wrap items-center gap-2">
+										<button type="button" class="btn-primary btn-sm" data-indicator:identity-saving data-on:click={ audioIdentitySave(view.VideoID) }>Save</button>
+										<button type="button" class="ghost-btn-sm" data-on:click={ audioIdentitySelect(view.VideoID) }>Discard</button>
+										<button type="button" class="ghost-btn-sm" data-on:click="$identityDetailsOpen = !$identityDetailsOpen" data-attr:aria-expanded="$identityDetailsOpen ? 'true' : 'false'">More identity options</button>
+									</div>
+									<div class="grid gap-2 sm:grid-cols-2" data-show="$identityDetailsOpen">
+										<label class="flex flex-col gap-1 text-xs text-muted">
+											<span>Person</span>
+											<select class="border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="identityPersonID" data-on:change={ audioIdentityPersonChange(view.VideoID) }>
+												<option value="">No person link</option>
+												for _, option := range view.PersonOptions {
+													<option value={ option.ID } selected?={ option.ID == view.IdentityPersonID } data-wiki-tree={ option.WikiTree } data-wiki-slug={ option.WikiSlug } data-color={ option.Color }>{ personOptionLabel(option.Name, option.ID) }</option>
+												}
+											</select>
+										</label>
+										<div data-show="$identityPersonID !== ''">
+											@components.PersonColorPicker(view.PersonColorSwatches, "identityPersonColor", "$identityDirty = true")
+										</div>
+										<label class="flex flex-col gap-1 text-xs text-muted">
+											<span>Find wiki page</span>
+											@components.SearchField("audio-identity-wiki-search", "Find wiki page", "Search wiki pages", "", templ.Attributes{"data-bind": "identityWikiQuery", "data-on:input__debounce.250ms": audioIdentityWikiSearch(view.VideoID)})
+										</label>
+										<label class="flex flex-col gap-1 text-xs text-muted">
+											<span>Wiki page</span>
+											@SpeakerIdentityWikiOptions(view.WikiOptions, view.IdentityWikiTree, view.IdentityWikiSlug)
+										</label>
+									</div>
+									@speakerVoiceControls(view)
+									<input type="hidden" data-bind="identityWikiTree"/>
+									<input type="hidden" data-bind="identityWikiSlug"/>
+								</section>
+							}
+							<div class="divide-y divide-white/10">
+								for _, turn := range view.SpeakerTurns {
+									<article class="flex flex-wrap items-center justify-between gap-2 px-1 py-2 text-xs">
+										<button type="button" class="font-sans text-muted hover:text-white hover:underline" data-context-seek={ fmt.Sprintf("%.3f", turn.Start) } title="Seek to speaker turn">
+											{ format.Duration(turn.Start) } – { format.Duration(turn.End) }
+										</button>
+										if turn.Identity.DisplayName != "" || turn.Identity.CreatorURL != "" || turn.Identity.WikiURL != "" {
+											@components.SpeakerBadges([]components.SpeakerBadge{turn.Identity})
+										} else {
+											<span class="font-sans text-muted">{ audioSpeakerLabel(turn.Speaker) }</span>
+										}
+										if turn.Text != "" {
+											<p class="w-full whitespace-pre-wrap text-xs text-white/80">{ turn.Text }</p>
+										}
+									</article>
+								}
+							</div>
+							if view.PageCount > 1 {
+								<nav class="flex items-center justify-between border-t border-white/10 pt-2" aria-label="Speaker turn pages">
+									<button type="button" class="btn-ghost btn-sm disabled:opacity-40" data-attr:disabled="$identityDirty || $voiceEligibilityDirty || $audioPage <= 1" disabled?={ view.Page <= 1 } data-on:click={ audioAnalysisPage(view.VideoID, view.Page-1) }>Previous</button>
+									<span class="text-xs font-sans text-muted">Page { fmt.Sprintf("%d of %d", view.Page, view.PageCount) }</span>
+									<button type="button" class="btn-ghost btn-sm disabled:opacity-40" data-attr:disabled={ fmt.Sprintf("$identityDirty || $voiceEligibilityDirty || $audioPage >= %d", view.PageCount) } disabled?={ view.Page >= view.PageCount } data-on:click={ audioAnalysisPage(view.VideoID, view.Page+1) }>Next</button>
+								</nav>
+							}
+						</div>
+					}
+				} else {
+					<p class="text-xs text-muted" role="status">Speaker analysis status is unavailable.</p>
+				}
+			</section>
+			<section class="space-y-3 py-2" aria-labelledby="audio-events-heading" data-show="$audioSection === 'events'">
+				<header class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+					<div>
+						<h3 id="audio-events-heading" class="font-bold text-sm">Sound events</h3>
+						<p class="text-xs text-muted">Laughter and applause</p>
+					</div>
+					<div class="flex flex-wrap items-center gap-2">
+						if view.AudioModel != "" {
+							<span class="text-xs font-sans text-muted">{ audioDetectorLabel(view.AudioModel) }</span>
+						}
+						<span class={ audioAnalysisStatusClass(view.AudioStatus) }>{ audioAnalysisStatusLabel(view.AudioStatus) }</span>
+					</div>
+				</header>
+				if audioAnalysisHasIssue(view.AudioStatus) {
+					<p class="text-xs text-muted" role="status">{ audioAnalysisIssue(view.AudioStatus, view.AudioError, "No audio event analysis results yet.") }</p>
+				} else if view.AudioStatus == "succeeded" {
+					if view.AudioError != "" {
+						<p class="text-xs text-red-200" role="alert">{ view.AudioError }</p>
+					} else {
+						<p class="text-xs font-sans text-muted">Coverage { format.Duration(view.CoverageStart) } – { format.Duration(view.CoverageEnd) }</p>
+						if len(reactionEvents) == 0 {
+							<p class="text-xs text-muted" role="status">No laughter or applause above detector threshold.</p>
+						} else {
+							<div class="divide-y divide-white/10">
+								for _, event := range reactionEvents {
+									<article class="flex flex-wrap items-center justify-between gap-2 px-1 py-2 text-xs">
+										<button type="button" class="text-left hover:underline" data-context-seek={ fmt.Sprintf("%.3f", event.Start) } title="Seek to sound event">
+											<span class="font-sans text-muted">{ audioEventLabel(event.Kind) }</span>
+											<span class="ml-2 font-sans text-muted">{ format.Duration(event.Start) } – { format.Duration(event.End) }</span>
+										</button>
+										<span class="font-sans text-xs text-muted">Peak score { audioScore(event.ScorePeak) } · mean { audioScore(event.ScoreMean) }</span>
+									</article>
+								}
+							</div>
+						}
+					}
+				} else {
+					<p class="text-xs text-muted" role="status">Sound-event analysis status is unavailable.</p>
+				}
+			</section>
+		</div>
+	</div>
+}
+
+// SpeakerIdentityWikiOptions renders the bounded set of available wiki-page matches.
+templ SpeakerIdentityWikiOptions(options []AudioWikiOption, selectedTree string, selectedSlug string) {
+	@speakerIdentityWikiSelect("speaker-identity-wiki-options", options, selectedTree, selectedSlug)
+}
+
+// SpeakerIdentityDialogWikiOptions renders wiki matches for the transcript speaker dialog.
+templ SpeakerIdentityDialogWikiOptions(options []AudioWikiOption, selectedTree string, selectedSlug string) {
+	@speakerIdentityWikiSelect("speaker-identity-dialog-wiki", options, selectedTree, selectedSlug)
+}
+
+templ audioSpeakerActionScope(view AudioAnalysisView) {
+	<input type="hidden" name="speaker" value={ view.SelectedSpeaker } data-bind="audioSpeaker"/>
+	<input type="hidden" name="page" value={ fmt.Sprintf("%d", view.Page) }/>
+	<input type="hidden" name="identity_speaker" value={ view.IdentitySpeaker } data-bind="identitySpeaker"/>
+}
+
+templ speakerIdentityWikiSelect(id string, options []AudioWikiOption, selectedTree string, selectedSlug string) {
+	<select id={ id } class="border border-white/20 bg-black px-2 py-1 text-xs text-white" data-bind="identityWikiSelection" data-on:change="$identityWikiTree = evt.target.value.split('|')[0]; $identityWikiSlug = evt.target.value.split('|').slice(1).join('|'); $identityDirty = true">
+		<option value="|" selected?={ selectedTree == "" && selectedSlug == "" }>No wiki link</option>
+		for _, option := range options {
+			<option value={ option.Tree + "|" + option.Slug } selected?={ option.Tree == selectedTree && option.Slug == selectedSlug }>{ option.Title }</option>
+		}
+	</select>
+}

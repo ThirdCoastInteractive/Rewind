@@ -1,3 +1,4 @@
+@import "./creators-directory.css";
 @import "./components.css";
 @import "./animations.css";
 @import "./filter-controls.css";
@@ -6,8 +7,16 @@
 @import "./settings-workspace.css";
 @import "./themes.css";
 @import "./navigation.css";
+@import "./foundation.css";
+@import "./archive-library.css";
+@import "./studio-libraries.css";
+@import "./watch-workspace.css";
+@import "./scenes-workspace.css";
 @import "./wiki.css";
 @import "./investigate.css";
+@import "./processing.css";
+@import "./clipping.css";
+@import "./models.css";
 
 @tailwind base;
 @tailwind components;
@@ -81,9 +90,9 @@
 .show-workspace-editor .cm-gutters { display: none; }
 .show-workspace-editor .cm-activeLine { background: rgb(var(--rw-ink-rgb) / .035); }
 .show-workspace-editor .cm-selectionBackground { background: rgb(59 130 246 / .35) !important; }
-.show-workspace-editor .sn-reference-link { color: rgb(253 230 138) !important; text-decoration: underline; text-decoration-color: rgb(250 204 21 / .55); text-underline-offset: .15em; }
+.show-workspace-editor :is(.sn-reference-link, .sn-reference-link *, .cm-content a) { color: var(--rw-ink) !important; text-decoration: underline; text-decoration-color: var(--rw-muted); text-underline-offset: .15em; }
 .show-workspace-editor .sn-comment-highlight { background: rgb(250 204 21 / .16); border-bottom: 1px solid rgb(250 204 21 / .65); }
-.show-workspace-editor .sn-heading { font-family: Tomorrow, ui-monospace, monospace; font-weight: 700; color: var(--rw-ink); }
+.show-workspace-editor .sn-heading { font-family: var(--rw-font-sans); font-weight: 700; color: var(--rw-ink); }
 .show-workspace-editor .sn-heading-1 { font-size: 1.85rem; line-height: 2.5rem; }
 .show-workspace-editor .sn-heading-2 { font-size: 1.45rem; line-height: 2rem; }
 .show-workspace-editor .sn-heading-3 { font-size: 1.2rem; line-height: 1.75rem; }

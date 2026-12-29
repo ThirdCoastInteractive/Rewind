@@ -1,0 +1,259 @@
+package templates
+
+import (
+	"fmt"
+	"thirdcoast.systems/rewind/internal/db"
+)
+
+// ProcessingConsoleView holds the initial SSR snapshot for /admin/processing.
+type ProcessingConsoleView struct {
+	Username       string
+	Loading        bool
+	CaptionSummary string
+	CaptionCounts  map[string]int64
+	MLJobs         []*db.ListRecentMLJobsRow
+	Health         []*db.MlRuntimeHealth
+	ParkedCounts   map[string]int64
+	IngestJobs     []*db.ListActiveIngestActivityRow
+	MLPaused       bool
+	SweepOn        bool
+}
+
+// ProcessingLibrary stays as an alias for legacy callers.
+templ ProcessingLibrary(view StudioLibraryView) {
+	@StudioLibrary(view)
+}
+
+// ProcessingConsole renders the full live ML & ingest processing console at /admin/processing.
+templ ProcessingConsole(view ProcessingConsoleView) {
+	@Layout("Processing", view.Username) {
+		@Container("") {
+			<div
+				id="processing-workspace"
+				class="proc-shell"
+				data-signals={ fmt.Sprintf("{mlKind: 'all', mlStatus: 'all', mlLane: 'all', mlSearch: '', mlPaused: %t, jobsBusy: false, jobsNotice: '', jobsLastSync: 0, jobsHeartbeat: 0, jobsClock: Date.now(), clearingMl: false}", view.MLPaused) }
+				data-on:datastar-fetch="if (evt.detail.el.closest('#processing-workspace') && !evt.detail.el.matches('#processing-live, #processing-coverage-loader')) { if (evt.detail.type === 'started') { $jobsBusy = true; $jobsNotice = '' }; if (evt.detail.type === 'finished') $jobsBusy = false; if (evt.detail.type === 'error') { $jobsBusy = false; $jobsNotice = 'Could not complete the request. Check your connection and try again.'; if (evt.detail.el.id === 'ml-pause-control') $mlPaused = !$mlPaused } }"
+			>
+				<header class="proc-header">
+					<div>
+						<p class="proc-eyebrow">Admin · Operations</p>
+						<h1 class="page-heading text-3xl">Processing</h1>
+						<p class="proc-subtitle">Track background work, caption coverage and video imports.</p>
+					</div>
+					<div class="proc-header-meta">
+						<a href="/jobs" class="ghost-btn-sm">Downloads</a>
+						<a href="/admin/asset-health" class="ghost-btn-sm">Asset health</a>
+						<a href={ modelSettingsURL(ctx) } class="ghost-btn-sm">Model settings</a>
+						<div class="proc-live-pill" role="status" data-on-interval__duration.1000ms="$jobsClock = Date.now()">
+							<span class="proc-live-dot" data-class="{'is-live': $jobsLastSync > 0 && $jobsClock - $jobsHeartbeat < 45000}"></span>
+							<span data-text="$jobsLastSync === 0 ? 'Connecting…' : ($jobsClock - $jobsHeartbeat < 45000 ? 'Live' : 'Reconnecting…')">Connecting…</span>
+							<span class="proc-live-time" data-show="$jobsLastSync > 0" data-text="new Date($jobsLastSync).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago', timeZoneName: 'short'})"></span>
+						</div>
+					</div>
+				</header>
+				<div id="processing-live" data-init="@get('/admin/processing/live', {retry: 'always'})"></div>
+				<p role="status" class="proc-notice" data-show="$jobsNotice !== ''" data-text="$jobsNotice"></p>
+				if view.Loading {
+					<p id="processing-overview" role="status">Loading queue status…</p>
+				} else {
+					@ProcessingOverview(view.MLJobs, view.ParkedCounts, view.IngestJobs)
+				}
+				<div id="processing-coverage-loader" data-init="@get('/admin/processing/coverage', {filterSignals:{exclude:/.*/}})" data-on-interval__duration.60s="if (!document.hidden) @get('/admin/processing/coverage', {filterSignals:{exclude:/.*/}})">
+					if view.Loading {
+						<p id="processing-coverage" class="text-muted">Loading archive caption coverage…</p>
+					} else {
+						@ProcessingCoverage(view.CaptionSummary, view.CaptionCounts)
+					}
+				</div>
+				<section aria-label="ML processing queue">
+					if view.Loading {
+						<div id="ml-jobs-list"></div>
+					} else {
+						@MLJobsList(view.MLJobs, view.Health, "", view.SweepOn, view.ParkedCounts)
+					}
+				</section>
+				<section aria-label="Media ingest and asset jobs">
+					if view.Loading {
+						<div id="processing-ingest-list"></div>
+					} else {
+						@ProcessingIngestList(view.IngestJobs)
+					}
+				</section>
+			</div>
+		}
+	}
+}
+
+// ProcessingOverview renders live queue KPIs for /admin/processing.
+templ ProcessingOverview(mlJobs []*db.ListRecentMLJobsRow, parkedCounts map[string]int64, ingestJobs []*db.ListActiveIngestActivityRow) {
+	{{ running, waiting, failed, parked := processingQueueKPIs(mlJobs, parkedCounts) }}
+	<div id="processing-overview" class="space-y-3">
+		<div class="proc-kpi-grid" aria-label="Queue summary">
+			<div class="proc-kpi" data-tone={ processingToneIf(running > 0, "ok") }>
+				<div class="proc-kpi-label">Running</div>
+				<div class="proc-kpi-value">{ fmt.Sprint(running) }</div>
+				<div class="proc-kpi-sub">Active ML workers</div>
+			</div>
+			<div class="proc-kpi" data-tone={ processingToneIf(waiting > 0, "info") }>
+				<div class="proc-kpi-label">Queued &amp; waiting</div>
+				<div class="proc-kpi-value">{ fmt.Sprint(waiting) }</div>
+				<div class="proc-kpi-sub">Ready or cooling down</div>
+			</div>
+			<div class="proc-kpi" data-tone={ processingToneIf(failed > 0, "err") }>
+				<div class="proc-kpi-label">Failed</div>
+				<div class="proc-kpi-value">{ fmt.Sprint(failed) }</div>
+				<div class="proc-kpi-sub">Needs review or retry</div>
+			</div>
+			<div class="proc-kpi" data-tone={ processingToneIf(parked > 0, "warn") }>
+				<div class="proc-kpi-label">Parked</div>
+				<div class="proc-kpi-value">{ fmt.Sprint(parked) }</div>
+				<div class="proc-kpi-sub">Background sweep / held</div>
+			</div>
+			<div class="proc-kpi" data-tone={ processingToneIf(len(ingestJobs) > 0, "info") }>
+				<div class="proc-kpi-label">Ingest &amp; assets</div>
+				<div class="proc-kpi-value">{ fmt.Sprint(len(ingestJobs)) }</div>
+				<div class="proc-kpi-sub">Active or failed</div>
+			</div>
+		</div>
+	</div>
+}
+
+templ ProcessingCoverage(captionSummary string, captionCounts map[string]int64) {
+	<div id="processing-coverage">
+		if captionSummary != "" {
+			{{ readyPct, pendingPct, warnPct, errPct, totalVideos := captionCoverageSegments(captionCounts) }}
+			<div class="proc-coverage" aria-label="Archive caption coverage">
+				<div class="proc-coverage-head">
+					<span class="proc-coverage-title">Archive caption coverage</span>
+					if totalVideos > 0 {
+						<span class="proc-coverage-pct">{ fmt.Sprintf("%.0f%% covered (%d videos)", readyPct, totalVideos) }</span>
+					}
+				</div>
+				if totalVideos > 0 {
+					<div class="proc-coverage-bar" role="presentation">
+						if readyPct > 0 {
+							<span class="proc-coverage-seg-ready" style={ fmt.Sprintf("width:%.2f%%", readyPct) }></span>
+						}
+						if pendingPct > 0 {
+							<span class="proc-coverage-seg-active" style={ fmt.Sprintf("width:%.2f%%", pendingPct) }></span>
+						}
+						if warnPct > 0 {
+							<span class="proc-coverage-seg-warn" style={ fmt.Sprintf("width:%.2f%%", warnPct) }></span>
+						}
+						if errPct > 0 {
+							<span class="proc-coverage-seg-err" style={ fmt.Sprintf("width:%.2f%%", errPct) }></span>
+						}
+					</div>
+				}
+				<p class="proc-coverage-summary">{ captionSummary }</p>
+			</div>
+		}
+	</div>
+}
+
+// ProcessingIngestList renders active and failed ingest_jobs rows for the live console.
+templ ProcessingIngestList(rows []*db.ListActiveIngestActivityRow) {
+	<div id="processing-ingest-list">
+		<div class="proc-section-head">
+			<h2 class="proc-section-title">Ingest &amp; media assets</h2>
+			<span class="proc-section-meta">{ fmt.Sprintf("%d active or failed", len(rows)) }</span>
+		</div>
+		if len(rows) == 0 {
+			<div class="proc-empty">
+				<p>No active or failed ingest or asset jobs.</p>
+			</div>
+		} else {
+			<div class="proc-list">
+				for _, row := range rows {
+					{{ tone := ingestStatusTone(row.Status) }}
+					<article id={ "ingest-activity-" + row.ID.String() } class="proc-job-row" data-job-state={ tone }>
+						<div class="proc-job-main">
+							<div class="proc-job-topline">
+								<a href={ templ.SafeURL(row.SourceURL) } class="proc-job-title">{ row.Title }</a>
+								<span class="proc-kind-tag">Ingest · { row.Scope }</span>
+								<span class="proc-pill" data-tone={ tone }>
+									<span class="proc-pill-dot" aria-hidden="true"></span>
+									{ row.Status }
+								</span>
+							</div>
+							<div class="proc-job-meta">
+								<span>{ fmt.Sprintf("%d attempts", row.Attempts) }</span>
+								if row.UpdatedAt.Valid {
+									<span>updated { row.UpdatedAt.Time.Format("Jan 2, 15:04") }</span>
+								}
+							</div>
+							if row.LastError != "" {
+								<details class="proc-error-details">
+									<summary>{ firstSentence(collapseSpace(row.LastError), 160) }</summary>
+									<pre>{ row.LastError }</pre>
+								</details>
+							}
+						</div>
+						<div class="proc-row-actions">
+							<a href={ templ.SafeURL(row.SourceURL) } class="ghost-btn-sm">Open</a>
+						</div>
+					</article>
+				}
+			</div>
+		}
+	</div>
+}
+
+func processingToneIf(cond bool, tone string) string {
+	if cond {
+		return tone
+	}
+	return ""
+}
+
+func processingQueueKPIs(jobs []*db.ListRecentMLJobsRow, parkedCounts map[string]int64) (running, waiting, failed int, parked int64) {
+	for _, j := range jobs {
+		if !mlJobRowVisible(j) {
+			continue
+		}
+		switch j.Status {
+		case "processing":
+			running++
+		case "queued", "waiting_model", "waiting_assets", "retry_wait":
+			waiting++
+		case "failed":
+			failed++
+		}
+	}
+	for _, n := range parkedCounts {
+		parked += n
+	}
+	return running, waiting, failed, parked
+}
+
+func captionCoverageSegments(counts map[string]int64) (readyPct, pendingPct, warnPct, errPct float64, total int64) {
+	if len(counts) == 0 {
+		return 0, 0, 0, 0, 0
+	}
+	ready := counts["ready"] + counts["no_speech"]
+	pending := counts["pending"]
+	remaining := counts["missing"] + counts["needs_recovery"]
+	held := counts["held"] + counts["stopped"]
+	attn := counts["needs_attention"]
+	total = ready + pending + remaining + held + attn
+	if total <= 0 {
+		return 0, 0, 0, 0, 0
+	}
+	f := float64(total)
+	return 100 * float64(ready) / f, 100 * float64(pending) / f, 100 * float64(held) / f, 100 * float64(attn) / f, total
+}
+
+func ingestStatusTone(status string) string {
+	switch status {
+	case "processing":
+		return "running"
+	case "queued":
+		return "waiting"
+	case "failed":
+		return "failed"
+	case "succeeded":
+		return "done"
+	default:
+		return "paused"
+	}
+}

@@ -4,6 +4,7 @@
 .gitignore
 .claude/
 .codex/
+.codex-tmp/
 .agents/
 .grok/
 .playwright-mcp/
@@ -13,6 +14,9 @@ playwright-report/
 
 # Ignore development files
 .env
+.env.rewind-*
+*.rwb
+rewind.key
 .env.local
 *.swp
 *.swo
@@ -20,6 +24,7 @@ playwright-report/
 
 # Ignore build artifacts
 bin/
+vendor/
 *.exe
 *.dll
 *.so

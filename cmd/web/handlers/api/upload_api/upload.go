@@ -15,6 +15,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/storage"
 )
 
 var allowedExts = map[string]bool{
@@ -24,6 +25,10 @@ var allowedExts = map[string]bool{
 	".ogv": true, ".divx": true, ".asf": true, ".f4v": true, ".rm": true,
 	".rmvb": true,
 }
+
+// spoolRoot holds local uploads until ingest moves them into the archive.
+var spoolRoot = filepath.Join("/downloads", ".upload-spool")
+
 // HandleUpload serves POST /api/upload, accepting a local video file upload and enqueuing it for ingest.
 func HandleUpload(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -42,8 +47,14 @@ func HandleUpload(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			return c.JSON(400, map[string]string{"error": "unsupported file type: " + ext})
 		}
 
+		release, err := storage.ReserveMedia(c.Request().Context(), uint64(file.Size))
+		if err != nil {
+			return c.JSON(507, map[string]string{"error": err.Error()})
+		}
+		var written int64
+		defer func() { release(uint64(written)) }()
 		spoolID := uuid.New().String()
-		spoolDir := filepath.Join("/downloads", ".upload-spool", spoolID)
+		spoolDir := filepath.Join(spoolRoot, spoolID)
 		if err := os.MkdirAll(spoolDir, 0755); err != nil {
 			slog.Error("failed to create upload spool dir", "error", err)
 			return c.JSON(500, map[string]string{"error": "failed to create spool directory"})
@@ -65,7 +76,7 @@ func HandleUpload(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		}
 		defer dst.Close()
 
-		written, err := io.Copy(dst, src)
+		written, err = io.Copy(dst, src)
 		if err != nil {
 			slog.Error("failed to write uploaded file", "error", err)
 			os.RemoveAll(spoolDir)
@@ -75,7 +86,7 @@ func HandleUpload(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 
 		slog.Info("upload received", "filename", file.Filename, "size", written, "spool", spoolDir)
 
-		title := strings.TrimSuffix(file.Filename, filepath.Ext(file.Filename))
+		title := localUploadTitle(file.Filename)
 
 		infoJSON := map[string]any{
 			"id":           spoolID,
@@ -83,7 +94,7 @@ func HandleUpload(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			"extractor":    "local_upload",
 			"webpage_url":  "upload://" + file.Filename,
 			"original_url": "upload://" + file.Filename,
-			"upload_date":  time.Now().Format("20060102"),
+			"upload_date":  localUploadDate(file.Filename, time.Now()),
 		}
 		infoBytes, _ := json.MarshalIndent(infoJSON, "", "  ")
 		infoPath := filepath.Join(spoolDir, spoolID+".info.json")

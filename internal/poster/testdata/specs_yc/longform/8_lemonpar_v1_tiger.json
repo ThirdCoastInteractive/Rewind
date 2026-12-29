@@ -1,0 +1,81 @@
+{
+ "style": "lemonparty",
+ "out": "/workspace/rewind/thumbs/lemonparty-sample/v1_tiger.jpg",
+ "layers": [
+  {
+   "type": "bgblur",
+   "t": 2400
+  },
+  {
+   "type": "frame",
+   "t": 600,
+   "crop": [
+    480,
+    100,
+    1300,
+    1000
+   ],
+   "box": [
+    0,
+    0,
+    640,
+    720
+   ],
+   "focus": [
+    0.5,
+    0.3
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 2400,
+   "crop": [
+    0,
+    150,
+    1920,
+    1080
+   ],
+   "box": [
+    660,
+    330,
+    600,
+    370
+   ],
+   "border": "accent",
+   "border_w": 8
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "TIGER",
+     null
+    ]
+   ],
+   "xy": [
+    960,
+    10
+   ],
+   "size": 200,
+   "anchor": "center",
+   "maxw": 600
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "BAD IDEA",
+     "fill2"
+    ]
+   ],
+   "xy": [
+    960,
+    190
+   ],
+   "size": 140,
+   "anchor": "center",
+   "maxw": 600
+  }
+ ],
+ "video": "2e5534ff-816e-5b30-a2df-c24300328c87"
+}

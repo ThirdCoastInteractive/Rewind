@@ -1,0 +1,111 @@
+package templates
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"thirdcoast.systems/rewind/internal/runtimecfg"
+)
+
+// CensorWordListID is the element DataStar morphs when the word list changes.
+const CensorWordListID = "censor-word-list"
+
+var (
+	censorLexiconLoaderMu sync.Mutex
+	censorLexiconLoader   func(context.Context) (runtimecfg.Snapshot, error)
+)
+
+// SetCensorLexiconLoader supplies the read used when the lexicon section is open.
+// Other instance sections do not call it.
+func SetCensorLexiconLoader(fn func(context.Context) (runtimecfg.Snapshot, error)) {
+	censorLexiconLoaderMu.Lock()
+	censorLexiconLoader = fn
+	censorLexiconLoaderMu.Unlock()
+}
+
+func loadCensorLexicon(ctx context.Context) (runtimecfg.Snapshot, error) {
+	censorLexiconLoaderMu.Lock()
+	fn := censorLexiconLoader
+	censorLexiconLoaderMu.Unlock()
+	if fn == nil {
+		return nil, fmt.Errorf("word list is unavailable")
+	}
+	return fn(ctx)
+}
+
+func censorLexiconFetch() string {
+	return "@get('/admin/settings/lexicon', {filterSignals:{include:/^$/}, retry:'never'})"
+}
+
+func censorLexiconPost(formID string) string {
+	return "@post(el.action, {contentType:'form', selector:'#" + formID + "', filterSignals:{include:/^$/}, retry:'never'})"
+}
+
+templ AdminLexiconSection(section string) {
+	<section id="settings-lexicon" class="settings-section" data-section-panel="lexicon" role="tabpanel" aria-labelledby="instance-tab-lexicon" hidden?={ section != "lexicon" }>
+		<header class="rw-section-heading">
+			<div>
+				<h2>Curse words</h2>
+				<p>Shared words the export filter matches. Type a word to add it or put one back. Type a word to remove it.</p>
+			</div>
+			<span class="rw-badge">Instance</span>
+		</header>
+		<p class="rw-footnote">Set the filter and language levels under Processing & exports. Add an optional word here to cover it individually.</p>
+		if section == "lexicon" {
+			{{ values, loadErr := loadCensorLexicon(ctx) }}
+			if loadErr != nil {
+				@CensorWordList(nil, "The word list could not be loaded.")
+			} else {
+				@CensorWordList(values, "")
+			}
+		} else {
+			<div id={ CensorWordListID } data-section-lazy="lexicon" data-on:rewind-section-reveal={ censorLexiconFetch() }>
+				<p class="text-xs text-white/60">The word list loads when this section is open.</p>
+			</div>
+		}
+	</section>
+}
+
+templ CensorWordList(values runtimecfg.Snapshot, message string) {
+	<div id={ CensorWordListID }>
+		if message != "" {
+			<p role="status" class="rw-notice">{ message }</p>
+		}
+		<form id="censor-lexicon-add" method="post" action="/admin/settings/lexicon" class="rw-actions" data-on:submit__prevent={ censorLexiconPost("censor-lexicon-add") }>
+			<input type="hidden" name="action" value="add"/>
+			<label class="rw-field">
+				Add a word
+				<input name="word" maxlength="64" autocomplete="off" required/>
+			</label>
+			<button class="rw-button" type="submit">Add</button>
+		</form>
+		<form id="censor-lexicon-remove" method="post" action="/admin/settings/lexicon" class="rw-actions" data-on:submit__prevent={ censorLexiconPost("censor-lexicon-remove") }>
+			<input type="hidden" name="action" value="remove"/>
+			<label class="rw-field">
+				Remove a word
+				<input name="word" maxlength="64" autocomplete="off" required/>
+			</label>
+			<button class="rw-button" type="submit">Remove</button>
+		</form>
+		<p class="text-xs">The filter matches these words and common variants. A removed built-in word stays here so it can be put back. An added word is deleted when removed.</p>
+		if values != nil {
+			for _, group := range censorWordGroups(values) {
+				<div style="margin-top: 1rem">
+					<h3 style="font-size: .75rem; font-weight: 600">{ group.Title }</h3>
+					<p class="text-xs">{ group.Note }</p>
+					<ul class="rw-actions" style="margin-top: .5rem" aria-label={ group.Title + " words" }>
+						for _, word := range group.Words {
+							<li style={ censorWordStyle(word) }>
+								{ word.Word }
+								if !word.Active {
+									<span class="text-xs text-white/50">off</span>
+								}
+							</li>
+						}
+					</ul>
+				</div>
+			}
+		}
+	</div>
+}

@@ -34,11 +34,35 @@ func TestCommentRowDossierLink(t *testing.T) {
 	}
 }
 
+func TestInvestigateDeferredShellKeepsControlsVisible(t *testing.T) {
+	html := renderInvestigate(t, templates.Investigate(templates.InvestigateIndexData{Username: "tester", Deferred: true}))
+	for _, want := range []string{"Find commenter", "/investigate/x-replies", "Loading watchlist, flags, and campaigns", "Connection graph and flagged accounts", "investigate-core", "investigate-enrichment"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("deferred shell missing %q", want)
+		}
+	}
+	if strings.Contains(html, "data-investigate-graph=") {
+		t.Fatal("deferred shell should not render graph data before fragment response")
+	}
+	rendered := strings.ReplaceAll(html, "&#39;", "'")
+	const enrichmentGet = "X-Rewind-Fragment':'investigate-enrichment"
+	if !strings.Contains(rendered, enrichmentGet) || !strings.Contains(rendered, "Retry</button>") {
+		t.Fatalf("enrichment retry must stay on the page: %s", rendered)
+	}
+	if strings.Contains(rendered, `data-init="@get('/investigate', {headers:{'X-Rewind-Fragment':'investigate-enrichment'`) {
+		t.Fatal("shell requested enrichment before the desk core loaded")
+	}
+	core := strings.ReplaceAll(renderInvestigate(t, templates.InvestigateCore(templates.InvestigateIndexData{})), "&#39;", "'")
+	if strings.Contains(core, `data-init="@get('/investigate', {headers:{'X-Rewind-Fragment':'investigate-enrichment'`) || !strings.Contains(core, `id="investigate-core"`) {
+		t.Fatalf("desk core should leave graph enrichment to its disclosure: %s", core)
+	}
+}
+
 func TestInvestigateIndex_EmptyStates(t *testing.T) {
 	html := renderInvestigate(t, templates.Investigate(templates.InvestigateIndexData{
 		Username: "tester",
 	}))
-	for _, want := range []string{"No watchlist", "No open flags"} {
+	for _, want := range []string{"No watched accounts", "No open flags"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("expected %q in output", want)
 		}
@@ -51,13 +75,13 @@ func TestInvestigateIndex_EmptyStates(t *testing.T) {
 	if !strings.Contains(html, "observations, not proof") {
 		t.Error("expected observation caveat")
 	}
-	if !strings.Contains(html, "Index X replies") || !strings.Contains(html, "/investigate/x-replies") {
+	if !strings.Contains(html, "Index public X replies") || !strings.Contains(html, "/investigate/x-replies") {
 		t.Error("expected on-demand X reply index form")
 	}
-	if !strings.Contains(html, "data-investigate-graph") || !strings.Contains(html, "investigate-graph.js") {
-		t.Error("expected graph mount and script")
+	if strings.Contains(html, "data-investigate-graph") {
+		t.Error("empty state must not mount an empty graph canvas")
 	}
-	if !strings.Contains(html, "No actors yet") {
+	if !strings.Contains(html, "No connections to show yet") {
 		t.Error("expected empty graph copy")
 	}
 }
@@ -87,7 +111,7 @@ func TestInvestigateIndex_GraphAndCards(t *testing.T) {
 		),
 	}))
 	for _, want := range []string{
-		"entity-card-grid", "Pat", "copy this", "Dismiss",
+		"entity-card-grid", "Pat", "copy this", "Not related",
 		"commenter:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
 		"campaign:cccccccc-cccc-cccc-cccc-cccccccccccc",
 		"investigate-graph.js",
@@ -149,4 +173,3 @@ func TestInvestigateCampaign_CardsAndGraph(t *testing.T) {
 		}
 	}
 }
-

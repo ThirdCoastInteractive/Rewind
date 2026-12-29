@@ -9,6 +9,8 @@ import (
 
 	xtlang "golang.org/x/text/language"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/ingest"
+	"thirdcoast.systems/rewind/internal/transcription"
 	"thirdcoast.systems/rewind/pkg/captions"
 	rewindlang "thirdcoast.systems/rewind/pkg/utils/language"
 )
@@ -37,6 +39,9 @@ func importTranscriptWith(ctx context.Context, q transcriptStore, videoID, lang,
 		return fmt.Errorf("archive: clean vtt: %w", err)
 	}
 	text := captions.PlainText(doc.Cues)
+	if captions.SilenceOnly(doc.Cues) {
+		return captions.ErrSilenceOnly
+	}
 	if strings.TrimSpace(text) == "" {
 		return errors.New("empty transcript after parse")
 	}
@@ -51,12 +56,20 @@ func importTranscriptWith(ctx context.Context, q transcriptStore, videoID, lang,
 	if err != nil {
 		return fmt.Errorf("archive: marshal cues: %w", err)
 	}
-	return q.UpsertVideoTranscript(ctx, &db.UpsertVideoTranscriptParams{
+	if err := q.UpsertVideoTranscript(ctx, &db.UpsertVideoTranscriptParams{
 		VideoID: id,
 		Lang:    rewindlang.Tag(parsed),
 		Format:  "vtt",
 		Text:    text,
 		Raw:     vtt,
 		Cues:    cuesJSON,
-	})
+		Source:  transcription.SourceUpload,
+	}); err != nil {
+		return err
+	}
+	queries, ok := q.(*db.Queries)
+	if !ok {
+		return nil
+	}
+	return ingest.RecordTranscriptCoverage(ctx, queries, id, doc.Cues)
 }

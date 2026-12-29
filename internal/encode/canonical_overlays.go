@@ -22,6 +22,9 @@ func CompileCanonicalOverlays(d stitch.Document) (string, error) {
 		if !o.Visible || o.EndUS <= o.StartUS {
 			continue
 		}
+		if o.Effect != "" {
+			return "", fmt.Errorf("overlay %q: picture effects are rendered by the filter graph", o.ID)
+		}
 		if o.Kind == "image" || o.AssetID != "" {
 			return "", fmt.Errorf("image overlay %q requires asset composition", o.ID)
 		}
@@ -133,18 +136,18 @@ func overlayASSBodies(o stitch.Overlay, width, height int) ([]string, error) {
 	return nil, fmt.Errorf("unsupported overlay kind %q", o.Kind)
 }
 
-func maxFloat(v, fallback float64) float64 {
+func maxFloat(v, whenEmpty float64) float64 {
 	if v > 0 {
 		return v
 	}
-	return fallback
+	return whenEmpty
 }
 
-func maxString(v, fallback string) string {
+func maxString(v, whenEmpty string) string {
 	if v != "" {
 		return v
 	}
-	return fallback
+	return whenEmpty
 }
 
 func clamp(v, lo, hi float64) float64 {

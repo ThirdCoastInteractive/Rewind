@@ -20,4 +20,6 @@ SET revoked_at = NOW()
 WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND revoked_at IS NULL;
 
 -- name: TouchAPIToken :exec
-UPDATE api_tokens SET last_used_at = NOW() WHERE id = sqlc.arg(id);
+UPDATE api_tokens SET last_used_at = NOW()
+WHERE id = sqlc.arg(id) AND revoked_at IS NULL
+  AND (last_used_at IS NULL OR last_used_at <= NOW() - interval '5 minutes');

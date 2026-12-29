@@ -21,8 +21,10 @@ const (
 	DefaultSentimentModel = "twitter-roberta-sentiment"
 	DefaultToxicityModel  = "unbiased-toxic-roberta"
 	PromptVersion         = "cls-v1"
-	Priority              = 450
-	MaxBatch              = 64
+	// Priority is the archive sweep. A file that just landed uses plugin.PriorityFresh
+	// so comment tone and speech tone wait behind that video.
+	Priority = 450
+	MaxBatch = 64
 )
 
 // Client never downloads models; missing weights surface as waiting_model.
@@ -52,11 +54,11 @@ type ModelsResponse struct {
 
 // Item is one classify request/response row.
 type Item struct {
-	ID        string             `json:"id"`
-	Text      string             `json:"text,omitempty"`
-	Sentiment float64            `json:"sentiment"`
-	Toxicity  float64            `json:"toxicity"`
-	Labels    map[string]any     `json:"labels"`
+	ID        string         `json:"id"`
+	Text      string         `json:"text,omitempty"`
+	Sentiment float64        `json:"sentiment"`
+	Toxicity  float64        `json:"toxicity"`
+	Labels    map[string]any `json:"labels"`
 }
 
 // FromEnv creates the configured service client; empty URL disables background scoring.

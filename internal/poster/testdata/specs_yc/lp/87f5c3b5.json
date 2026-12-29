@@ -1,0 +1,173 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/87f5c3b5/thumb_916.jpg",
+ "video": "2e5534ff-816e-5b30-a2df-c24300328c87",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#E00000",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#2ECC40"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#08160A"
+  },
+  {
+   "type": "frame",
+   "t": 2130.0,
+   "crop": [
+    115.2,
+    108.0,
+    1241.8,
+    1026.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 2105.0,
+   "crop": [
+    864.0,
+    197.0,
+    1920.0,
+    809.5
+   ],
+   "box": [
+    40,
+    1300,
+    1000,
+    580
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#2ECC40",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "44 YEARS",
+     "#4CFF3A"
+    ]
+   ],
+   "xy": [
+    540,
+    875
+   ],
+   "size": 230,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "FOR FLOWERS?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    540,
+    1121
+   ],
+   "size": 160,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#2ECC40"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#2ECC40"
+  }
+ ]
+}

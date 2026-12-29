@@ -71,17 +71,28 @@ func Install(ctx context.Context, family string) (Face, error) {
 	return loadFamily(dir)
 }
 
-// Uninstall removes a downloaded family. Bundled faces cannot be removed.
+// Uninstall removes a downloaded Google family or an admin upload.
+// Bundled faces cannot be removed.
 func Uninstall(id string) error {
 	id = slug(id)
-	if id == "tomorrow" || id == "unifraktur-cook" {
+	if bundledUploadID(id) {
 		return fmt.Errorf("cannot remove bundled font")
 	}
-	dir := filepath.Join(googleDir(), id)
-	if _, err := os.Stat(dir); err != nil {
+	removed := false
+	for _, dir := range []string{filepath.Join(uploadedDir(), id), filepath.Join(googleDir(), id)} {
+		st, err := os.Stat(dir)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+		removed = true
+	}
+	if !removed {
 		return fmt.Errorf("font %s is not installed", id)
 	}
-	return os.RemoveAll(dir)
+	return nil
 }
 
 func fetchDetail(ctx context.Context, id string) (fontDetail, error) {

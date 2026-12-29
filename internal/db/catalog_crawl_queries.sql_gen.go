@@ -48,11 +48,22 @@ func (q *Queries) AdvanceCatalogCrawl(ctx context.Context, arg *AdvanceCatalogCr
 }
 
 const claimCatalogCrawl = `-- name: ClaimCatalogCrawl :one
+WITH exhausted AS (
+    UPDATE catalog_crawls
+    SET status='failed', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at=NULL, locked_by='', finished_at=NOW(), updated_at=NOW()
+    WHERE id IN (
+      SELECT id FROM catalog_crawls WHERE status IN ('queued','retry_wait') AND attempts>=5
+      ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+)
 UPDATE catalog_crawls SET status = 'running', locked_at = NOW(), locked_by = $1,
     attempts = attempts + 1, updated_at = NOW()
 WHERE id = (
     SELECT c.id FROM catalog_crawls c
     WHERE c.status IN ('queued', 'retry_wait')
+      AND c.attempts < 5
       AND (c.retry_at IS NULL OR c.retry_at <= NOW())
       AND NOT EXISTS (
         SELECT 1 FROM catalog_crawls active
@@ -67,11 +78,22 @@ RETURNING id, created_at, updated_at, channel_id, requested_by, feed_url, feed_k
 
 // ClaimCatalogCrawl
 //
+//	WITH exhausted AS (
+//	    UPDATE catalog_crawls
+//	    SET status='failed', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        locked_at=NULL, locked_by='', finished_at=NOW(), updated_at=NOW()
+//	    WHERE id IN (
+//	      SELECT id FROM catalog_crawls WHERE status IN ('queued','retry_wait') AND attempts>=5
+//	      ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	    )
+//	    RETURNING id
+//	)
 //	UPDATE catalog_crawls SET status = 'running', locked_at = NOW(), locked_by = $1,
 //	    attempts = attempts + 1, updated_at = NOW()
 //	WHERE id = (
 //	    SELECT c.id FROM catalog_crawls c
 //	    WHERE c.status IN ('queued', 'retry_wait')
+//	      AND c.attempts < 5
 //	      AND (c.retry_at IS NULL OR c.retry_at <= NOW())
 //	      AND NOT EXISTS (
 //	        SELECT 1 FROM catalog_crawls active
@@ -203,6 +225,12 @@ SELECT v.src, v.archived_by, 'queued', 'metadata'
 FROM videos v
 WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = v.id)
   AND v.subtitle_state <> 'unavailable'
+  -- yt-dlp can only fetch captions for a remote page. upload:// and stream://
+  -- have no caption host, and a failed metadata job would be replaced every pass.
+  AND v.src ~* '^https?://'
+  -- Rumble listing pages already stored the public counts. A per-video
+  -- metadata job would only be hunting captions and would refill the queue.
+  AND NOT (v.media = 'metadata' AND v.src ILIKE '%rumble.com/%' AND v.upload_date IS NOT NULL)
   AND NOT EXISTS (
       SELECT 1 FROM download_jobs dj
       WHERE (dj.video_id = v.id OR dj.url = v.src)
@@ -219,6 +247,12 @@ LIMIT $1
 //	FROM videos v
 //	WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = v.id)
 //	  AND v.subtitle_state <> 'unavailable'
+//	  -- yt-dlp can only fetch captions for a remote page. upload:// and stream://
+//	  -- have no caption host, and a failed metadata job would be replaced every pass.
+//	  AND v.src ~* '^https?://'
+//	  -- Rumble listing pages already stored the public counts. A per-video
+//	  -- metadata job would only be hunting captions and would refill the queue.
+//	  AND NOT (v.media = 'metadata' AND v.src ILIKE '%rumble.com/%' AND v.upload_date IS NOT NULL)
 //	  AND NOT EXISTS (
 //	      SELECT 1 FROM download_jobs dj
 //	      WHERE (dj.video_id = v.id OR dj.url = v.src)
@@ -449,6 +483,9 @@ const listVideosNeedingSubtitles = `-- name: ListVideosNeedingSubtitles :many
 SELECT id, src FROM videos
 WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = videos.id)
   AND subtitle_state <> 'unavailable'
+  -- yt-dlp can only fetch captions for a remote page. upload:// and stream://
+  -- stay out of this list; a failed metadata job would be replaced every pass.
+  AND src ~* '^https?://'
 ORDER BY subtitle_checked_at NULLS FIRST, created_at
 LIMIT $1
 `
@@ -463,6 +500,9 @@ type ListVideosNeedingSubtitlesRow struct {
 //	SELECT id, src FROM videos
 //	WHERE NOT EXISTS (SELECT 1 FROM video_transcripts vt WHERE vt.video_id = videos.id)
 //	  AND subtitle_state <> 'unavailable'
+//	  -- yt-dlp can only fetch captions for a remote page. upload:// and stream://
+//	  -- stay out of this list; a failed metadata job would be replaced every pass.
+//	  AND src ~* '^https?://'
 //	ORDER BY subtitle_checked_at NULLS FIRST, created_at
 //	LIMIT $1
 func (q *Queries) ListVideosNeedingSubtitles(ctx context.Context, pageLimit int32) ([]*ListVideosNeedingSubtitlesRow, error) {
@@ -534,6 +574,10 @@ func (q *Queries) SetCatalogCrawlStatus(ctx context.Context, arg *SetCatalogCraw
 const setRunningCatalogCrawlStatus = `-- name: SetRunningCatalogCrawlStatus :exec
 UPDATE catalog_crawls SET status = $1, last_error = $2,
     retry_at = $3, locked_at = NULL, locked_by = '',
+    -- attempts increments on every claim. The failure backoff is exponential
+    -- in that counter, so a successful page clears it. One transient miss
+    -- then waits minutes, not hours, after a long crawl.
+    attempts = CASE WHEN $1::text IN ('queued', 'complete') THEN 0 ELSE attempts END,
     finished_at = CASE WHEN $1::text IN ('complete', 'failed') THEN NOW() ELSE finished_at END,
     updated_at = NOW()
 WHERE id = $4 AND status = 'running'
@@ -551,6 +595,10 @@ type SetRunningCatalogCrawlStatusParams struct {
 //
 //	UPDATE catalog_crawls SET status = $1, last_error = $2,
 //	    retry_at = $3, locked_at = NULL, locked_by = '',
+//	    -- attempts increments on every claim. The failure backoff is exponential
+//	    -- in that counter, so a successful page clears it. One transient miss
+//	    -- then waits minutes, not hours, after a long crawl.
+//	    attempts = CASE WHEN $1::text IN ('queued', 'complete') THEN 0 ELSE attempts END,
 //	    finished_at = CASE WHEN $1::text IN ('complete', 'failed') THEN NOW() ELSE finished_at END,
 //	    updated_at = NOW()
 //	WHERE id = $4 AND status = 'running'
@@ -583,5 +631,145 @@ type SetVideoSubtitleStateParams struct {
 //	WHERE id = $3
 func (q *Queries) SetVideoSubtitleState(ctx context.Context, arg *SetVideoSubtitleStateParams) error {
 	_, err := q.db.Exec(ctx, setVideoSubtitleState, arg.SubtitleState, arg.LastError, arg.ID)
+	return err
+}
+
+const upsertCatalogStat = `-- name: UpsertCatalogStat :exec
+INSERT INTO videos (
+    id, src, archived_by, title, uploader, upload_date, duration_seconds,
+    view_count, like_count, comment_count, media, channel_row_id, format,
+    availability, metadata_refreshed_at, tenant_id, search
+)
+VALUES (
+    $1,
+    $2,
+    $3,
+    $4,
+    $5,
+    CASE
+        WHEN btrim($6::text) ~ '^[0-9]{8}$' THEN to_date($6::text, 'YYYYMMDD')
+        ELSE ($6::text)::date
+    END,
+    $7,
+    $8::bigint,
+    $9::bigint,
+    COALESCE($10::bigint, 0),
+    'metadata',
+    $11,
+    $12,
+    $13,
+    NOW(),
+    $14,
+    video_search_vector($4, $5, ARRAY[]::text[], '')
+)
+ON CONFLICT (id) DO UPDATE SET
+    updated_at = NOW(),
+    title = EXCLUDED.title,
+    uploader = CASE WHEN btrim(EXCLUDED.uploader) <> '' THEN EXCLUDED.uploader ELSE videos.uploader END,
+    upload_date = EXCLUDED.upload_date,
+    duration_seconds = COALESCE(EXCLUDED.duration_seconds, videos.duration_seconds),
+    view_count = CASE WHEN $8::bigint IS NULL THEN videos.view_count ELSE $8::bigint END,
+    like_count = CASE WHEN $9::bigint IS NULL THEN videos.like_count ELSE $9::bigint END,
+    comment_count = CASE WHEN $10::bigint IS NULL THEN videos.comment_count ELSE $10::bigint END,
+    channel_row_id = EXCLUDED.channel_row_id,
+    format = EXCLUDED.format,
+    availability = EXCLUDED.availability,
+    metadata_refreshed_at = NOW(),
+    media = CASE WHEN videos.media = 'file' THEN videos.media ELSE EXCLUDED.media END,
+    search = video_search_vector(
+        EXCLUDED.title,
+        CASE WHEN btrim(EXCLUDED.uploader) <> '' THEN EXCLUDED.uploader ELSE videos.uploader END,
+        videos.tags,
+        videos.description
+    )
+`
+
+type UpsertCatalogStatParams struct {
+	ID              pgtype.UUID `db:"id" json:"ID"`
+	Src             string      `db:"src" json:"Src"`
+	ArchivedBy      pgtype.UUID `db:"archived_by" json:"ArchivedBy"`
+	Title           string      `db:"title" json:"Title"`
+	Uploader        string      `db:"uploader" json:"Uploader"`
+	UploadDate      string      `db:"upload_date" json:"UploadDate"`
+	DurationSeconds *int32      `db:"duration_seconds" json:"DurationSeconds"`
+	ViewCount       *int64      `db:"view_count" json:"ViewCount"`
+	LikeCount       *int64      `db:"like_count" json:"LikeCount"`
+	CommentCount    *int64      `db:"comment_count" json:"CommentCount"`
+	ChannelRowID    pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+	Format          string      `db:"format" json:"Format"`
+	Availability    string      `db:"availability" json:"Availability"`
+	TenantID        pgtype.UUID `db:"tenant_id" json:"TenantID"`
+}
+
+// UpsertCatalogStat stores public counts from a channel listing page.
+// A downloaded file keeps its media, path, thumbnail, and description.
+// Conflict is the video id. That id is the platform identity, and the listing
+// URL often differs from the src already stored for that id. Conflict on
+// (tenant_id, src) then inserts a second row and hits videos_pkey.
+//
+//	INSERT INTO videos (
+//	    id, src, archived_by, title, uploader, upload_date, duration_seconds,
+//	    view_count, like_count, comment_count, media, channel_row_id, format,
+//	    availability, metadata_refreshed_at, tenant_id, search
+//	)
+//	VALUES (
+//	    $1,
+//	    $2,
+//	    $3,
+//	    $4,
+//	    $5,
+//	    CASE
+//	        WHEN btrim($6::text) ~ '^[0-9]{8}$' THEN to_date($6::text, 'YYYYMMDD')
+//	        ELSE ($6::text)::date
+//	    END,
+//	    $7,
+//	    $8::bigint,
+//	    $9::bigint,
+//	    COALESCE($10::bigint, 0),
+//	    'metadata',
+//	    $11,
+//	    $12,
+//	    $13,
+//	    NOW(),
+//	    $14,
+//	    video_search_vector($4, $5, ARRAY[]::text[], '')
+//	)
+//	ON CONFLICT (id) DO UPDATE SET
+//	    updated_at = NOW(),
+//	    title = EXCLUDED.title,
+//	    uploader = CASE WHEN btrim(EXCLUDED.uploader) <> '' THEN EXCLUDED.uploader ELSE videos.uploader END,
+//	    upload_date = EXCLUDED.upload_date,
+//	    duration_seconds = COALESCE(EXCLUDED.duration_seconds, videos.duration_seconds),
+//	    view_count = CASE WHEN $8::bigint IS NULL THEN videos.view_count ELSE $8::bigint END,
+//	    like_count = CASE WHEN $9::bigint IS NULL THEN videos.like_count ELSE $9::bigint END,
+//	    comment_count = CASE WHEN $10::bigint IS NULL THEN videos.comment_count ELSE $10::bigint END,
+//	    channel_row_id = EXCLUDED.channel_row_id,
+//	    format = EXCLUDED.format,
+//	    availability = EXCLUDED.availability,
+//	    metadata_refreshed_at = NOW(),
+//	    media = CASE WHEN videos.media = 'file' THEN videos.media ELSE EXCLUDED.media END,
+//	    search = video_search_vector(
+//	        EXCLUDED.title,
+//	        CASE WHEN btrim(EXCLUDED.uploader) <> '' THEN EXCLUDED.uploader ELSE videos.uploader END,
+//	        videos.tags,
+//	        videos.description
+//	    )
+func (q *Queries) UpsertCatalogStat(ctx context.Context, arg *UpsertCatalogStatParams) error {
+	_, err := q.db.Exec(ctx, upsertCatalogStat,
+		arg.ID,
+		arg.Src,
+		arg.ArchivedBy,
+		arg.Title,
+		arg.Uploader,
+		arg.UploadDate,
+		arg.DurationSeconds,
+		arg.ViewCount,
+		arg.LikeCount,
+		arg.CommentCount,
+		arg.ChannelRowID,
+		arg.Format,
+		arg.Availability,
+		arg.TenantID,
+	)
 	return err
 }

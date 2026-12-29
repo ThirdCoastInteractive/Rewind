@@ -1,0 +1,111 @@
+package templates
+
+import (
+	"fmt"
+	"strconv"
+	"thirdcoast.systems/rewind/internal/stitch"
+	"thirdcoast.systems/rewind/pkg/ffmpeg"
+)
+
+func effectLabel(kind string) string {
+	for _, preset := range ffmpeg.StitchEffectPresets() {
+		if preset.Kind == kind {
+			return preset.Label
+		}
+	}
+	return kind
+}
+
+func hasBeatMarkers(d stitch.Document) bool {
+	for _, m := range d.AudioMarkers {
+		if m.Kind == stitch.MarkerBeat || m.Kind == stitch.MarkerDownbeat {
+			return true
+		}
+	}
+	return false
+}
+
+templ StitchEffects(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	<section id="stitch-effects" class="stitch-list-panel" data-panel="edit" data-attr:hidden="$active_tab !== 'edit' ? 'hidden' : null">
+		<h3 class="stitch-section-heading">Visual effects</h3>
+		if !readOnly && stitch.DocumentEndUS(document) > 0 {
+			<form id="stitch-add-effect" class="stitch-inspector-section" data-on:submit__prevent={ editorFormAction(projectID, "stitch-add-effect") }>
+				@StitchEditorRevisionField(revision)
+				<input type="hidden" name="action" value="upsert_effect"/>
+				<input type="hidden" name="start_us" data-project-playhead value="0"/>
+				<label>
+					Effect
+					<select name="kind">
+						for _, preset := range ffmpeg.StitchEffectPresets() {
+							<option value={ preset.Kind }>{ preset.Label }</option>
+						}
+					</select>
+				</label>
+				if hasBeatMarkers(document) {
+					<label>Start at<select name="parameter"><option value="">Playhead</option><option value="beat">Beat nearest playhead</option></select></label>
+				}
+				<label>Length in frames<input name="length_frames" type="number" min="1" step="1" value="6" required/></label>
+				<button class="stitch-button" type="submit">Apply at playhead</button>
+			</form>
+		}
+		for _, effect := range document.Effects {
+			<div class="stitch-list-item" data-timed-effect={ effect.Kind } data-effect-start={ strconv.FormatInt(effect.StartUS, 10) } data-effect-end={ strconv.FormatInt(effect.EndUS, 10) }>
+				<span>{ effectLabel(effect.Kind) } · { fmt.Sprintf("%.3f–%.3f s", float64(effect.StartUS)/1e6, float64(effect.EndUS)/1e6) }</span>
+				<button type="button" class="stitch-button" data-effect-preview aria-label={ "Preview " + effectLabel(effect.Kind) }>Preview</button>
+				if !readOnly {
+					<form id={ "stitch-remove-effect-" + effect.ID } data-on:submit__prevent={ editorFormAction(projectID, "stitch-remove-effect-"+effect.ID) }>
+						@StitchEditorRevisionField(revision)
+						<input type="hidden" name="action" value="delete_effect"/>
+						<input type="hidden" name="target_id" value={ effect.ID }/>
+						<button class="stitch-button" type="submit" aria-label={ "Remove " + effectLabel(effect.Kind) }>Remove</button>
+					</form>
+				}
+			</div>
+		}
+	</section>
+}
+
+func transitionLabel(kind string) string {
+	switch kind {
+	case "fade":
+		return "Crossfade"
+	case "fade_black":
+		return "Dip to black"
+	case "smoothleft":
+		return "Whip left"
+	case "smoothright":
+		return "Whip right"
+	case "zoomin":
+		return "Zoom in"
+	case "wipeleft":
+		return "Wipe left"
+	case "wiperight":
+		return "Wipe right"
+	case "circleopen":
+		return "Iris open"
+	case "pixelize":
+		return "Pixelize"
+	case "dissolve":
+		return "Dissolve"
+	}
+	return kind
+}
+
+templ stitchCutTransition(projectID string, revision int64, segment stitch.Segment, overlap int64) {
+	<form id={ "stitch-cut-" + segment.ID } class="stitch-inspector-section" data-on:submit__prevent={ editorFormAction(projectID, "stitch-cut-"+segment.ID) }>
+		@StitchEditorRevisionField(revision)
+		<input type="hidden" name="action" value="set_cut_transition"/>
+		<input type="hidden" name="target_id" value={ segment.ID }/>
+		<label>
+			Transition into this clip
+			<select name="kind">
+				<option value="" selected?={ segment.Transition == nil }>Cut</option>
+				for _, kind := range stitch.TransitionKinds() {
+					<option value={ kind } selected?={ segment.Transition != nil && segment.Transition.Kind == kind }>{ transitionLabel(kind) }</option>
+				}
+			</select>
+		</label>
+		<label>Overlap in seconds<input name="end_seconds" type="number" min="0.001" step="0.001" value={ fmt.Sprintf("%.3f", float64(overlap)/1e6) } required/></label>
+		<button type="submit" class="stitch-button">Set transition</button>
+	</form>
+}

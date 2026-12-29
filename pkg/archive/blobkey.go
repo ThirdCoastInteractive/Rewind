@@ -7,7 +7,12 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"thirdcoast.systems/rewind/internal/db"
 )
+
+func sqlcQueries(q any) *db.Queries { return db.Adapt(q) }
+
+func sqlcAssign(dest any, src any) error { return db.Assign(dest, src) }
 
 // VideoBlobKey is videos.video_path for videoID.
 func VideoBlobKey(ctx context.Context, videoID string) (string, error) {
@@ -20,7 +25,16 @@ func VideoBlobKey(ctx context.Context, videoID string) (string, error) {
 		return "", err
 	}
 	var path *string
-	err = dbc.QueryRow(ctx, `SELECT video_path FROM videos WHERE id = $1`, id).Scan(&path)
+	err = func() error {
+		v, err := sqlcQueries(dbc).BlobkeyVideoBlobKeyArgs(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&path, v); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("archive: video not found")
 	}

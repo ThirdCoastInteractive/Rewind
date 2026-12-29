@@ -54,13 +54,20 @@ func (h *Hub) notify(channel string) {
 	}
 }
 
+// Notify wakes local subscribers for a state change without a database notification.
+func (h *Hub) Notify(channel string) {
+	h.notify(channel)
+}
+
 // Start maintains a single LISTEN connection, including reconnect wakeups.
+// stitch_jobs_changed is the insert notify; queue updates also emit stitch_jobs.
 func (h *Hub) Start(ctx context.Context, dbc *db.DatabaseConnection) {
 	h.once.Do(func() {
 		go db.RunListenLoop(ctx, dbc, []string{
 			"visual_changed", "ml_jobs", "show_note_room_events", "show_note_documents",
-			"context_windows_changed", "download_jobs", "stitch_jobs", "compilation_changed",
-			"jobs_ui", "stitch_projects_changed",
+			"context_windows_changed", "download_jobs", "stitch_jobs", "stitch_jobs_changed",
+			"jobs_ui", "stitch_projects_changed", "video_playable", "youtube_uploads_changed",
+			"download_job_cancelled",
 		}, func(n *pgconn.Notification) { h.notify(n.Channel) }, func() { h.notify("") })
 	})
 }

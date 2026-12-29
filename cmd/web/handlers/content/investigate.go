@@ -14,14 +14,21 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/starfederation/datastar-go/datastar"
 	"thirdcoast.systems/rewind/cmd/web/auth"
+	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/comments"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/videoid"
 	"thirdcoast.systems/rewind/pkg/encryption"
+	"thirdcoast.systems/rewind/pkg/utils/commentfmt"
 	"thirdcoast.systems/rewind/pkg/ytdlp"
 )
+
+// visibleChat is the display form of a commenter name or chat line.
+func visibleChat(s string) string {
+	return commentfmt.NormalizeEmotes(s)
+}
 
 // HandleInvestigatePage serves GET /investigate — watchlist, open flags, campaigns, search.
 func HandleInvestigatePage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
@@ -32,7 +39,10 @@ func HandleInvestigatePage(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		}
 		ctx := c.Request().Context()
 
-		if strings.EqualFold(strings.TrimSpace(c.Request().Header.Get("Datastar-Request")), "true") {
+		// The search box GETs this URL as a DataStar fragment. Shell navigation
+		// sends the same Datastar-Request header, and must render the page.
+		navigating, _ := ctx.Value(ctxkeys.PageNavigation).(bool)
+		if !navigating && c.Request().Header.Get("X-Rewind-Fragment") == "" && strings.EqualFold(strings.TrimSpace(c.Request().Header.Get("Datastar-Request")), "true") {
 			var sig struct {
 				Query string `json:"investigateQuery"`
 			}
@@ -42,17 +52,37 @@ func HandleInvestigatePage(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 			return sse.PatchElementTempl(templates.InvestigateSearchResults(hits), datastar.WithSelectorID("investigate-search-results"))
 		}
 
-		data := templates.InvestigateIndexData{
-			Username:  username,
-			Notice:    strings.TrimSpace(c.QueryParam("notice")),
-			Watchlist: loadWatchlist(ctx, dbc, userID),
-			Flags:     loadOpenFlags(ctx, dbc),
-			Campaigns: loadRecentCampaigns(ctx, dbc, 25),
+		fragment := c.Request().Header.Get("X-Rewind-Fragment")
+		data := templates.InvestigateIndexData{Username: username, Notice: strings.TrimSpace(c.QueryParam("notice"))}
+		if fragment == "investigate-enrichment" {
+			data.Watchlist = loadWatchlist(ctx, dbc, userID)
+			data.Flags = loadOpenFlags(ctx, dbc)
+			data.Campaigns = loadRecentCampaigns(ctx, dbc, 25)
+			data.Graph = templates.PruneInvestigateGraph(
+				buildInvestigateGraph(ctx, dbc, data.Watchlist, campaignLinkedFlags(data.Flags), data.Campaigns, data.Flags),
+				90,
+			)
+			data.Commenters = loadCommenterCards(ctx, dbc, data.Flags, data.Watchlist)
+			common.SetSSEHeaders(c)
+			return datastar.NewSSE(c.Response().Writer, c.Request()).PatchElementTempl(
+				templates.InvestigateEnrichment(data),
+				datastar.WithSelectorID("investigate-enrichment"),
+				datastar.WithModeReplace(),
+			)
 		}
-		data.Graph = templates.PruneInvestigateGraph(
-			buildInvestigateGraph(ctx, dbc, data.Watchlist, campaignLinkedFlags(data.Flags), data.Campaigns, data.Flags),
-			90,
-		)
+		if fragment == "investigate-data" {
+			data.Watchlist = loadWatchlist(ctx, dbc, userID)
+			data.Flags = loadOpenFlags(ctx, dbc)
+			data.Campaigns = loadRecentCampaigns(ctx, dbc, 25)
+			common.SetSSEHeaders(c)
+			sse := datastar.NewSSE(c.Response().Writer, c.Request())
+			if err := sse.PatchElementTempl(templates.InvestigateCore(data), datastar.WithSelectorID("investigate-core"), datastar.WithModeReplace()); err != nil {
+				return err
+			}
+			target, _ := json.Marshal(c.Request().URL.RequestURI())
+			return sse.ExecuteScript(fmt.Sprintf("window.RewindFragmentForms?.applied('investigate-data',%s)", target))
+		}
+		data.Deferred = true
 		return templates.Investigate(data).Render(ctx, c.Response())
 	}
 }
@@ -110,16 +140,12 @@ func HandleInvestigateWatch(sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		}
 		note := strings.TrimSpace(c.FormValue("note"))
 		ctx := c.Request().Context()
-		_, err = dbc.Pool.Exec(ctx, `
-			INSERT INTO commenter_watchlist (user_id, commenter_id, note)
-			VALUES ($1, $2, $3)
-			ON CONFLICT (user_id, commenter_id)
-			DO UPDATE SET note = EXCLUDED.note
-		`, userID, id, note)
+		err = sqlcQueries(dbc.Pool).InvestigateHandleInvestigateWatchArgs(ctx, userID, id, note)
 		if err != nil {
 			slog.Error("investigate watch failed", "error", err, "commenter_id", id)
+			return err
 		}
-		return c.Redirect(302, "/investigate/commenters/"+id.String())
+		return respondInvestigateCommenterAction(c, dbc, userID, id)
 	}
 }
 
@@ -135,14 +161,12 @@ func HandleInvestigateUnwatch(sm *auth.SessionManager, dbc *db.DatabaseConnectio
 			return err
 		}
 		ctx := c.Request().Context()
-		_, err = dbc.Pool.Exec(ctx, `
-			DELETE FROM commenter_watchlist
-			WHERE user_id = $1 AND commenter_id = $2
-		`, userID, id)
+		err = sqlcQueries(dbc.Pool).InvestigateHandleInvestigateUnwatchArgs(ctx, userID, id)
 		if err != nil {
 			slog.Error("investigate unwatch failed", "error", err, "commenter_id", id)
+			return err
 		}
-		return c.Redirect(302, "/investigate/commenters/"+id.String())
+		return respondInvestigateCommenterAction(c, dbc, userID, id)
 	}
 }
 
@@ -158,17 +182,27 @@ func HandleInvestigateDismissFlag(sm *auth.SessionManager, dbc *db.DatabaseConne
 			return err
 		}
 		ctx := c.Request().Context()
-		_, err = dbc.Pool.Exec(ctx, `
-			UPDATE osint_flags
-			SET dismissed_at = NOW(), dismissed_by = $2
-			WHERE id = $1 AND dismissed_at IS NULL
-		`, id, userID)
+		err = sqlcQueries(dbc.Pool).InvestigateHandleInvestigateDismissFlagArgs(ctx, id, userID)
 		if err != nil {
 			slog.Error("investigate dismiss flag failed", "error", err, "flag_id", id)
+			return err
 		}
 		redir := strings.TrimSpace(c.FormValue("redirect"))
 		if redir == "" {
 			redir = "/investigate"
+		}
+		if c.Request().Header.Get("X-Rewind-Investigate") == "flag" {
+			flags := loadOpenFlags(ctx, dbc)
+			if strings.HasPrefix(redir, "/investigate/commenters/") {
+				commenter, err := common.ParseUUID(strings.TrimPrefix(redir, "/investigate/commenters/"))
+				if err != nil {
+					return err
+				}
+				flags = loadCommenterFlags(ctx, dbc, commenter)
+			} else {
+				redir = "/investigate"
+			}
+			return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(templates.InvestigateOpenFlags(flags, redir))
 		}
 		return c.Redirect(302, redir)
 	}
@@ -198,23 +232,13 @@ func HandleInvestigateLinkCommenters(sm *auth.SessionManager, dbc *db.DatabaseCo
 			return echo.NewHTTPError(400, "cannot link a commenter to itself")
 		}
 		ctx := c.Request().Context()
-		_, err = dbc.Pool.Exec(ctx, `
-			INSERT INTO commenter_links (a_id, b_id, kind, score, evidence, created_by)
-			VALUES (
-				LEAST($1::uuid, $2::uuid),
-				GREATEST($1::uuid, $2::uuid),
-				'user',
-				1,
-				'{}'::jsonb,
-				$3
-			)
-			ON CONFLICT (a_id, b_id, kind)
-			DO UPDATE SET
-				score = EXCLUDED.score,
-				created_by = COALESCE(EXCLUDED.created_by, commenter_links.created_by)
-		`, id, other, userID)
+		err = sqlcQueries(dbc.Pool).InvestigateHandleInvestigateLinkCommentersArgs(ctx, id, other, userID)
 		if err != nil {
 			slog.Error("investigate link commenters failed", "error", err, "a", id, "b", other)
+			return err
+		}
+		if c.Request().Header.Get("X-Rewind-Investigate") == "link" {
+			return datastar.NewSSE(c.Response(), c.Request()).PatchElements(`<p id="investigate-link-` + id.String() + `-` + other.String() + `" role="status">Same actor assertion saved.</p>`)
 		}
 		return c.Redirect(302, "/investigate/commenters/"+id.String())
 	}
@@ -271,58 +295,293 @@ func netscapeCookies(encMgr *encryption.Manager, cookies []*db.GetUserCookiesRow
 }
 
 func loadWatchlist(ctx context.Context, dbc *db.DatabaseConnection, userID pgtype.UUID) []templates.InvestigateWatchItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT w.commenter_id, w.note, w.created_at,
-		       c.display_name, c.author_id, c.source, c.comment_count, c.last_seen
-		FROM commenter_watchlist w
-		JOIN commenters c ON c.id = w.commenter_id
-		WHERE w.user_id = $1
-		ORDER BY w.created_at DESC
-	`, userID)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadWatchlistArgs(ctx, userID)
 	if err != nil {
 		slog.Error("investigate load watchlist", "error", err)
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.InvestigateWatchItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.InvestigateWatchItem
 		var commenterID pgtype.UUID
 		var createdAt, lastSeen time.Time
-		if err := rows.Scan(&commenterID, &item.Note, &createdAt, &item.DisplayName, &item.AuthorID, &item.Source, &item.CommentCount, &lastSeen); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&commenterID, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Note, sqlcRow.Note); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&createdAt, sqlcRow.CreatedAt); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.DisplayName, sqlcRow.DisplayName); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.AuthorID, sqlcRow.AuthorID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Source, sqlcRow.Source); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.CommentCount, sqlcRow.CommentCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&lastSeen, sqlcRow.LastSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.VideoCount, sqlcRow.Count); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			slog.Error("investigate scan watchlist", "error", err)
 			continue
 		}
 		item.CommenterID = commenterID.String()
+		item.DisplayName = visibleChat(item.DisplayName)
 		item.LastSeen = formatTS(lastSeen)
 		out = append(out, item)
 	}
 	return out
 }
 
+func loadCommenterCards(ctx context.Context, dbc *db.DatabaseConnection, flags []templates.InvestigateFlagItem, watch []templates.InvestigateWatchItem) []templates.InvestigateCommenterCard {
+	kindByID := map[string]string{}
+	var ids []pgtype.UUID
+	for _, f := range flags {
+		if f.CommenterID == "" {
+			continue
+		}
+		if _, seen := kindByID[f.CommenterID]; seen {
+			continue
+		}
+		var id pgtype.UUID
+		if err := id.Scan(f.CommenterID); err != nil || !id.Valid {
+			continue
+		}
+		kindByID[f.CommenterID] = f.Kind
+		ids = append(ids, id)
+		if len(ids) == 40 {
+			break
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	watching := map[string]bool{}
+	for _, w := range watch {
+		watching[w.CommenterID] = true
+	}
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterCardsArgs(ctx, ids)
+	if err != nil {
+		slog.Error("investigate commenter cards", "error", err)
+		return nil
+	}
+	var cards []templates.InvestigateCommenterCard
+	var picked []pgtype.UUID
+	for _, sqlcRow := range rows {
+		var card templates.InvestigateCommenterCard
+		var id pgtype.UUID
+		var firstSeen time.Time
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&card.DisplayName, sqlcRow.DisplayName); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&card.AuthorID, sqlcRow.AuthorID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&card.CommentCount, sqlcRow.CommentCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&firstSeen, sqlcRow.FirstSeen); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			slog.Error("investigate commenter card scan", "error", err)
+			continue
+		}
+		card.ID = id.String()
+		card.DisplayName = visibleChat(card.DisplayName)
+		card.FirstSeen = formatTS(firstSeen)
+		card.FlagKind = kindByID[card.ID]
+		card.Watching = watching[card.ID]
+		cards = append(cards, card)
+		picked = append(picked, id)
+	}
+	if err != nil {
+		slog.Error("investigate commenter cards", "error", err)
+	}
+	if len(cards) == 0 {
+		return nil
+	}
+	fillCommenterCardCounts(ctx, dbc, cards, picked)
+	return cards
+}
+
+func fillCommenterCardCounts(ctx context.Context, dbc *db.DatabaseConnection, cards []templates.InvestigateCommenterCard, ids []pgtype.UUID) {
+	byID := map[string]int{}
+	for i := range cards {
+		byID[cards[i].ID] = i
+		cards[i].Activity = make([]int, 30)
+	}
+	counts, err := sqlcQueries(dbc.Pool).InvestigateFillCommenterCardCountsArgs(ctx, ids)
+	if err != nil {
+		slog.Error("investigate commenter card video counts", "error", err)
+		return
+	}
+	for _, sqlcRow := range counts {
+		var id string
+		var n int64
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&n, sqlcRow.Count); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			continue
+		}
+		if idx, ok := byID[id]; ok {
+			cards[idx].VideoCount = n
+		}
+	}
+	rows, err := sqlcQueries(dbc.Pool).InvestigateFillCommenterCardCounts2Args(ctx, ids)
+	if err != nil {
+		slog.Error("investigate commenter card activity", "error", err)
+		return
+	}
+	for _, sqlcRow := range rows {
+		var id string
+		var ago int
+		var n int64
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&ago, sqlcRow.Column2); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&n, sqlcRow.Count); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			continue
+		}
+		idx, ok := byID[id]
+		if !ok || ago < 0 || ago > 29 {
+			continue
+		}
+		day := 29 - ago
+		cards[idx].Activity[day] = int(n)
+		if cards[idx].Activity[day] > cards[idx].ActivityMax {
+			cards[idx].ActivityMax = cards[idx].Activity[day]
+		}
+	}
+}
+
+func loadCommenterActivity(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID) ([]int, int) {
+	days := make([]int, 30)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterActivityArgs(ctx, id)
+	if err != nil {
+		slog.Error("investigate commenter activity", "error", err)
+		return days, 0
+	}
+	max := 0
+	for _, sqlcRow := range rows {
+		var ago int
+		var n int64
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&ago, sqlcRow.Ago); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&n, sqlcRow.Count); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			slog.Error("investigate commenter activity scan", "error", err)
+			continue
+		}
+		if ago < 0 || ago > 29 {
+			continue
+		}
+		days[29-ago] = int(n)
+		if int(n) > max {
+			max = int(n)
+		}
+	}
+	return days, max
+}
+
 func loadOpenFlags(ctx context.Context, dbc *db.DatabaseConnection) []templates.InvestigateFlagItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT f.id, f.kind, f.commenter_id, f.video_id, f.campaign_id, f.score, f.evidence, f.created_at,
-		       COALESCE(c.display_name, '')
-		FROM osint_flags f
-		LEFT JOIN commenters c ON c.id = f.commenter_id
-		WHERE f.dismissed_at IS NULL
-		ORDER BY f.created_at DESC
-		LIMIT 200
-	`)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadOpenFlags(ctx)
 	if err != nil {
 		slog.Error("investigate load open flags", "error", err)
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.InvestigateFlagItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.InvestigateFlagItem
 		var flagID pgtype.UUID
 		var commenterID, videoID, campaignID pgtype.UUID
 		var evidence []byte
 		var createdAt time.Time
-		if err := rows.Scan(&flagID, &item.Kind, &commenterID, &videoID, &campaignID, &item.Score, &evidence, &createdAt, &item.CommenterName); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&flagID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Kind, sqlcRow.Kind); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&commenterID, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&videoID, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&campaignID, sqlcRow.CampaignID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Score, sqlcRow.Score); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&evidence, sqlcRow.Evidence); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&createdAt, sqlcRow.CreatedAt); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.CommenterName, sqlcRow.DisplayName); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			slog.Error("investigate scan flag", "error", err)
 			continue
 		}
@@ -336,6 +595,7 @@ func loadOpenFlags(ctx context.Context, dbc *db.DatabaseConnection) []templates.
 		if campaignID.Valid {
 			item.CampaignID = campaignID.String()
 		}
+		item.CommenterName = visibleChat(item.CommenterName)
 		item.Evidence = evidenceText(evidence)
 		item.PeerID = sockPeerID(item.CommenterID, evidence)
 		item.CreatedAt = formatTS(createdAt)
@@ -345,29 +605,55 @@ func loadOpenFlags(ctx context.Context, dbc *db.DatabaseConnection) []templates.
 }
 
 func loadRecentCampaigns(ctx context.Context, dbc *db.DatabaseConnection, limit int) []templates.InvestigateCampaignItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT id, kind, normalized_text, first_seen, last_seen,
-		       comment_count, commenter_count, video_count, evidence
-		FROM campaigns
-		ORDER BY last_seen DESC, created_at DESC
-		LIMIT $1
-	`, limit)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadRecentCampaignsArgs(ctx, limit)
 	if err != nil {
 		slog.Error("investigate load campaigns", "error", err)
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.InvestigateCampaignItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.InvestigateCampaignItem
 		var id pgtype.UUID
 		var firstSeen, lastSeen time.Time
 		var evidence []byte
-		if err := rows.Scan(&id, &item.Kind, &item.NormalizedText, &firstSeen, &lastSeen, &item.CommentCount, &item.CommenterCount, &item.VideoCount, &evidence); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Kind, sqlcRow.Kind); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.NormalizedText, sqlcRow.NormalizedText); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&firstSeen, sqlcRow.FirstSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&lastSeen, sqlcRow.LastSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.CommentCount, sqlcRow.CommentCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.CommenterCount, sqlcRow.CommenterCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.VideoCount, sqlcRow.VideoCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&evidence, sqlcRow.Evidence); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			slog.Error("investigate scan campaign", "error", err)
 			continue
 		}
 		item.ID = id.String()
+		item.NormalizedText = visibleChat(item.NormalizedText)
 		item.FirstSeen = formatTS(firstSeen)
 		item.LastSeen = formatTS(lastSeen)
 		item.Evidence = evidenceText(evidence)
@@ -376,34 +662,88 @@ func loadRecentCampaigns(ctx context.Context, dbc *db.DatabaseConnection, limit 
 	return out
 }
 
-func searchCommenters(ctx context.Context, dbc *db.DatabaseConnection, query string) []templates.InvestigateSearchHit {
+// commenterLookup is an indexable search. Name uses the display-name trigram
+// index. Author id is a prefix. Profile URLs match the URL exactly, plus an
+// id parsed out of the path. Leading-wildcard OR across all three columns
+// seq-scanned the commenter table.
+type commenterLookup struct {
+	nameLike string
+	idPrefix string
+	urlExact string
+}
+
+func planCommenterLookup(query string) (commenterLookup, bool) {
 	query = strings.TrimSpace(query)
-	if query == "" {
+	if len([]rune(query)) < 2 {
+		return commenterLookup{}, false
+	}
+	if looksLikeProfileURL(query) {
+		id := pathAuthorID(query)
+		look := commenterLookup{urlExact: query}
+		if len([]rune(id)) >= 2 {
+			look.idPrefix = likeLiteral(id)
+		}
+		return look, look.urlExact != "" || look.idPrefix != ""
+	}
+	lit := likeLiteral(query)
+	return commenterLookup{nameLike: lit, idPrefix: lit}, true
+}
+
+func looksLikeProfileURL(q string) bool {
+	l := strings.ToLower(q)
+	return strings.Contains(l, "://") || strings.Contains(l, "youtube.com") || strings.Contains(l, "youtu.be") || strings.Contains(l, "x.com/") || strings.Contains(l, "twitter.com/")
+}
+
+func pathAuthorID(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	parts := strings.FieldsFunc(u.Path, func(r rune) bool { return r == '/' })
+	if len(parts) == 0 {
+		return ""
+	}
+	for _, p := range parts {
+		if strings.HasPrefix(p, "UC") && len(p) > 8 {
+			return p
+		}
+	}
+	if len(parts) >= 3 && parts[len(parts)-2] == "status" {
+		return strings.TrimPrefix(parts[0], "@")
+	}
+	return strings.TrimPrefix(parts[len(parts)-1], "@")
+}
+
+func likeLiteral(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+func searchCommenters(ctx context.Context, dbc *db.DatabaseConnection, query string) []templates.InvestigateSearchHit {
+	look, ok := planCommenterLookup(query)
+	if !ok {
 		return nil
 	}
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT id, display_name, author_id, author_url, comment_count
-		FROM commenters
-		WHERE display_name ILIKE '%' || $1 || '%'
-		   OR author_id ILIKE '%' || $1 || '%'
-		   OR author_url ILIKE '%' || $1 || '%'
-		ORDER BY comment_count DESC, display_name
-		LIMIT 40
-	`, query)
+	rows, err := dbc.Queries(ctx).LookupCommenters(ctx, &db.LookupCommentersParams{
+		NameLike: look.nameLike,
+		IDPrefix: look.idPrefix,
+		URLExact: look.urlExact,
+	})
 	if err != nil {
 		slog.Error("investigate search commenters", "error", err)
 		return nil
 	}
-	defer rows.Close()
-	var out []templates.InvestigateSearchHit
-	for rows.Next() {
-		var hit templates.InvestigateSearchHit
-		var id pgtype.UUID
-		if err := rows.Scan(&id, &hit.DisplayName, &hit.AuthorID, &hit.AuthorURL, &hit.CommentCount); err != nil {
+	out := make([]templates.InvestigateSearchHit, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || !row.ID.Valid {
 			continue
 		}
-		hit.ID = id.String()
-		out = append(out, hit)
+		out = append(out, templates.InvestigateSearchHit{
+			ID:           row.ID.String(),
+			DisplayName:  visibleChat(row.DisplayName),
+			AuthorID:     row.AuthorID,
+			AuthorURL:    row.AuthorURL,
+			CommentCount: row.CommentCount,
+		})
 	}
 	return out
 }
@@ -411,10 +751,40 @@ func searchCommenters(ctx context.Context, dbc *db.DatabaseConnection, query str
 func loadCommenterDossier(ctx context.Context, dbc *db.DatabaseConnection, userID, id pgtype.UUID) (templates.CommenterDossier, bool) {
 	var d templates.CommenterDossier
 	var firstSeen, lastSeen time.Time
-	err := dbc.Pool.QueryRow(ctx, `
-		SELECT id, source, author_id, author_url, display_name, first_seen, last_seen, comment_count
-		FROM commenters WHERE id = $1
-	`, id).Scan(&id, &d.Source, &d.AuthorID, &d.AuthorURL, &d.DisplayName, &firstSeen, &lastSeen, &d.CommentCount)
+	err := func() error {
+		v, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterDossierArgs(ctx, id)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&id, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.Source, v.Source); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.AuthorID, v.AuthorID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.AuthorURL, v.AuthorURL); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.DisplayName, v.DisplayName); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&firstSeen, v.FirstSeen); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&lastSeen, v.LastSeen); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.CommentCount, v.CommentCount); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err != nil {
 		if err != pgx.ErrNoRows {
 			slog.Error("investigate get commenter", "error", err)
@@ -422,24 +792,52 @@ func loadCommenterDossier(ctx context.Context, dbc *db.DatabaseConnection, userI
 		return d, false
 	}
 	d.ID = id.String()
+	d.DisplayName = visibleChat(d.DisplayName)
 	d.FirstSeen = formatTS(firstSeen)
 	d.LastSeen = formatTS(lastSeen)
 
-	_ = dbc.Pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM commenter_watchlist WHERE user_id = $1 AND commenter_id = $2
-		)
-	`, userID, id).Scan(&d.Watching)
+	_ = func() error {
+		v, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterDossier2Args(ctx, userID, id)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.Watching, v); err != nil {
+			return err
+		}
+		return nil
+	}()
 
 	var meanSent, meanTox *float64
-	_ = dbc.Pool.QueryRow(ctx, `
-		SELECT AVG(s.sentiment)::float8, AVG(s.toxicity)::float8
-		FROM video_comments c
-		JOIN comment_scores s ON s.comment_id = c.id
-		WHERE c.commenter_id = $1
-	`, id).Scan(&meanSent, &meanTox)
+	_ = func() error {
+		v, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterDossier3Args(ctx, id)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&meanSent, v.Column1); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&meanTox, v.Column2); err != nil {
+			return err
+		}
+		return nil
+	}()
 	d.MeanSentiment = meanSent
 	d.MeanToxicity = meanTox
+
+	_ = func() error {
+		v, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterDossier4Args(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.VideoCount, v); err != nil {
+			return err
+		}
+		return nil
+	}()
+	d.Activity, d.ActivityMax = loadCommenterActivity(ctx, dbc, id)
 
 	d.Names = loadCommenterNames(ctx, dbc, id)
 	d.Flags = loadCommenterFlags(ctx, dbc, id)
@@ -454,23 +852,35 @@ func loadCommenterDossier(ctx context.Context, dbc *db.DatabaseConnection, userI
 }
 
 func loadCommenterNames(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID) []templates.CommenterNameHist {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT display_name, first_seen, last_seen, n
-		FROM commenter_names
-		WHERE commenter_id = $1
-		ORDER BY n DESC, last_seen DESC
-	`, id)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterNamesArgs(ctx, id)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.CommenterNameHist
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var n templates.CommenterNameHist
 		var firstSeen, lastSeen time.Time
-		if err := rows.Scan(&n.DisplayName, &firstSeen, &lastSeen, &n.N); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&n.DisplayName, sqlcRow.DisplayName); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&firstSeen, sqlcRow.FirstSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&lastSeen, sqlcRow.LastSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&n.N, sqlcRow.N); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			continue
 		}
+		n.DisplayName = visibleChat(n.DisplayName)
 		n.FirstSeen = formatTS(firstSeen)
 		n.LastSeen = formatTS(lastSeen)
 		out = append(out, n)
@@ -479,23 +889,43 @@ func loadCommenterNames(ctx context.Context, dbc *db.DatabaseConnection, id pgty
 }
 
 func loadCommenterFlags(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID) []templates.InvestigateFlagItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT id, kind, video_id, campaign_id, score, evidence, created_at
-		FROM osint_flags
-		WHERE commenter_id = $1 AND dismissed_at IS NULL
-		ORDER BY created_at DESC
-	`, id)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterFlagsArgs(ctx, id)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.InvestigateFlagItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.InvestigateFlagItem
 		var flagID, videoID, campaignID pgtype.UUID
 		var evidence []byte
 		var createdAt time.Time
-		if err := rows.Scan(&flagID, &item.Kind, &videoID, &campaignID, &item.Score, &evidence, &createdAt); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&flagID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Kind, sqlcRow.Kind); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&videoID, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&campaignID, sqlcRow.CampaignID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Score, sqlcRow.Score); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&evidence, sqlcRow.Evidence); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&createdAt, sqlcRow.CreatedAt); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			continue
 		}
 		item.ID = flagID.String()
@@ -515,30 +945,53 @@ func loadCommenterFlags(ctx context.Context, dbc *db.DatabaseConnection, id pgty
 }
 
 func loadCommenterCampaigns(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID) []templates.InvestigateCampaignItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT DISTINCT camp.id, camp.kind, camp.normalized_text, camp.first_seen, camp.last_seen,
-		       camp.comment_count, camp.commenter_count, camp.video_count, camp.evidence
-		FROM campaigns camp
-		JOIN campaign_members cm ON cm.campaign_id = camp.id
-		JOIN video_comments vc ON vc.id = cm.comment_id
-		WHERE vc.commenter_id = $1
-		ORDER BY camp.last_seen DESC
-		LIMIT 50
-	`, id)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterCampaignsArgs(ctx, id)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.InvestigateCampaignItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.InvestigateCampaignItem
 		var campID pgtype.UUID
 		var firstSeen, lastSeen time.Time
 		var evidence []byte
-		if err := rows.Scan(&campID, &item.Kind, &item.NormalizedText, &firstSeen, &lastSeen, &item.CommentCount, &item.CommenterCount, &item.VideoCount, &evidence); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&campID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Kind, sqlcRow.Kind); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.NormalizedText, sqlcRow.NormalizedText); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&firstSeen, sqlcRow.FirstSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&lastSeen, sqlcRow.LastSeen); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.CommentCount, sqlcRow.CommentCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.CommenterCount, sqlcRow.CommenterCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.VideoCount, sqlcRow.VideoCount); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&evidence, sqlcRow.Evidence); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			continue
 		}
 		item.ID = campID.String()
+		item.NormalizedText = visibleChat(item.NormalizedText)
 		item.FirstSeen = formatTS(firstSeen)
 		item.LastSeen = formatTS(lastSeen)
 		item.Evidence = evidenceText(evidence)
@@ -548,28 +1001,43 @@ func loadCommenterCampaigns(ctx context.Context, dbc *db.DatabaseConnection, id 
 }
 
 func loadStyleSuggestions(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID) []templates.CommenterLinkItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT cl.a_id, cl.b_id, cl.score, cl.evidence,
-		       o.id, o.display_name
-		FROM commenter_links cl
-		JOIN commenters o ON o.id = CASE WHEN cl.a_id = $1 THEN cl.b_id ELSE cl.a_id END
-		WHERE (cl.a_id = $1 OR cl.b_id = $1) AND cl.kind = 'style'
-		ORDER BY cl.score DESC, cl.created_at DESC
-		LIMIT 40
-	`, id)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadStyleSuggestionsArgs(ctx, id)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.CommenterLinkItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.CommenterLinkItem
 		var aID, bID, otherID pgtype.UUID
 		var evidence []byte
-		if err := rows.Scan(&aID, &bID, &item.Score, &evidence, &otherID, &item.OtherName); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&aID, sqlcRow.AID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&bID, sqlcRow.BID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Score, sqlcRow.Score); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&evidence, sqlcRow.Evidence); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&otherID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.OtherName, sqlcRow.DisplayName); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			continue
 		}
 		item.OtherID = otherID.String()
+		item.OtherName = visibleChat(item.OtherName)
 		item.Kind = "style"
 		item.Evidence = evidenceText(evidence)
 		out = append(out, item)
@@ -578,29 +1046,38 @@ func loadStyleSuggestions(ctx context.Context, dbc *db.DatabaseConnection, id pg
 }
 
 func loadCommenterComments(ctx context.Context, dbc *db.DatabaseConnection, id pgtype.UUID, limit int) []templates.CommenterCommentItem {
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT c.video_id, COALESCE(v.title, ''), COALESCE(c.text, ''),
-		       COALESCE(c.published_at, c.created_at)
-		FROM video_comments c
-		JOIN videos v ON v.id = c.video_id
-		WHERE c.commenter_id = $1
-		ORDER BY c.published_at DESC NULLS LAST, c.created_at DESC
-		LIMIT $2
-	`, id, limit)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCommenterCommentsArgs(ctx, id, limit)
 	if err != nil {
 		slog.Error("investigate load commenter comments", "error", err)
 		return nil
 	}
-	defer rows.Close()
 	var out []templates.CommenterCommentItem
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var item templates.CommenterCommentItem
 		var videoID pgtype.UUID
 		var at time.Time
-		if err := rows.Scan(&videoID, &item.VideoTitle, &item.Text, &at); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&videoID, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.VideoTitle, sqlcRow.Title); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&item.Text, sqlcRow.Text); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&at, sqlcRow.PublishedAt); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			continue
 		}
 		item.VideoID = videoID.String()
+		item.Text = visibleChat(item.Text)
 		item.TimeLabel = formatTS(at)
 		out = append(out, item)
 	}
@@ -611,11 +1088,43 @@ func loadCampaignDetail(ctx context.Context, dbc *db.DatabaseConnection, id pgty
 	var d templates.InvestigateCampaignDetail
 	var firstSeen, lastSeen time.Time
 	var evidence []byte
-	err := dbc.Pool.QueryRow(ctx, `
-		SELECT id, kind, normalized_text, first_seen, last_seen,
-		       comment_count, commenter_count, video_count, evidence
-		FROM campaigns WHERE id = $1
-	`, id).Scan(&id, &d.Kind, &d.NormalizedText, &firstSeen, &lastSeen, &d.CommentCount, &d.CommenterCount, &d.VideoCount, &evidence)
+	err := func() error {
+		v, err := sqlcQueries(dbc.Pool).InvestigateLoadCampaignDetailArgs(ctx, id)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&id, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.Kind, v.Kind); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.NormalizedText, v.NormalizedText); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&firstSeen, v.FirstSeen); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&lastSeen, v.LastSeen); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.CommentCount, v.CommentCount); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.CommenterCount, v.CommenterCount); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&d.VideoCount, v.VideoCount); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&evidence, v.Evidence); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err != nil {
 		if err != pgx.ErrNoRows {
 			slog.Error("investigate get campaign", "error", err)
@@ -623,34 +1132,49 @@ func loadCampaignDetail(ctx context.Context, dbc *db.DatabaseConnection, id pgty
 		return d, false
 	}
 	d.ID = id.String()
+	d.NormalizedText = visibleChat(d.NormalizedText)
 	d.FirstSeen = formatTS(firstSeen)
 	d.LastSeen = formatTS(lastSeen)
 	d.Evidence = evidenceText(evidence)
 
-	rows, err := dbc.Pool.Query(ctx, `
-		SELECT vc.video_id, COALESCE(v.title, ''), COALESCE(vc.text, ''),
-		       COALESCE(vc.author, ''), vc.commenter_id,
-		       COALESCE(vc.published_at, vc.created_at)
-		FROM campaign_members cm
-		JOIN video_comments vc ON vc.id = cm.comment_id
-		JOIN videos v ON v.id = vc.video_id
-		WHERE cm.campaign_id = $1
-		ORDER BY vc.published_at DESC NULLS LAST
-		LIMIT 100
-	`, id)
+	rows, err := sqlcQueries(dbc.Pool).InvestigateLoadCampaignDetail2Args(ctx, id)
 	if err != nil {
 		slog.Error("investigate load campaign members", "error", err)
 		return d, true
 	}
-	defer rows.Close()
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var m templates.CampaignMemberItem
 		var videoID, commenterID pgtype.UUID
 		var at time.Time
-		if err := rows.Scan(&videoID, &m.VideoTitle, &m.Text, &m.Author, &commenterID, &at); err != nil {
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&videoID, sqlcRow.VideoID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&m.VideoTitle, sqlcRow.Title); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&m.Text, sqlcRow.Text); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&m.Author, sqlcRow.Author); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&commenterID, sqlcRow.CommenterID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&at, sqlcRow.PublishedAt); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			continue
 		}
 		m.VideoID = videoID.String()
+		m.Text = visibleChat(m.Text)
+		m.Author = visibleChat(m.Author)
 		if commenterID.Valid {
 			m.CommenterID = commenterID.String()
 		}
@@ -807,24 +1331,32 @@ func loadInvestigateGraphEdges(ctx context.Context, dbc *db.DatabaseConnection, 
 		}
 	}
 	if len(campaignIDs) > 0 {
-		rows, err := dbc.Pool.Query(ctx, `
-			SELECT DISTINCT cm.campaign_id, cm.commenter_id,
-			       COALESCE(NULLIF(c.display_name, ''), c.author_id),
-			       COALESCE(NULLIF(camp.normalized_text, ''), camp.kind)
-			FROM campaign_members cm
-			JOIN commenters c ON c.id = cm.commenter_id
-			JOIN campaigns camp ON camp.id = cm.campaign_id
-			WHERE cm.campaign_id = ANY($1::uuid[]) AND cm.commenter_id IS NOT NULL
-			LIMIT 300
-		`, campaignIDs)
+		rows, err := sqlcQueries(dbc.Pool).InvestigateLoadInvestigateGraphEdges2Args(ctx, campaignIDs)
 		if err != nil {
 			slog.Error("investigate load graph campaign members", "error", err)
 			return extra
 		}
-		for rows.Next() {
+		for _, sqlcRow := range rows {
 			var campID, commenterID pgtype.UUID
 			var actorLabel, campLabel string
-			if err := rows.Scan(&campID, &commenterID, &actorLabel, &campLabel); err != nil {
+			if err := func() error {
+				if sqlcRow == nil {
+					return nil
+				}
+				if err := sqlcAssign(&campID, sqlcRow.CampaignID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&commenterID, sqlcRow.CommenterID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&actorLabel, sqlcRow.AuthorID); err != nil {
+					return err
+				}
+				if err := sqlcAssign(&campLabel, sqlcRow.Kind); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
 				continue
 			}
 			extra = append(extra, templates.InvestigateGraphEdge{
@@ -832,7 +1364,26 @@ func loadInvestigateGraphEdges(ctx context.Context, dbc *db.DatabaseConnection, 
 				FromLabel: actorLabel, ToLabel: campLabel,
 			})
 		}
-		rows.Close()
 	}
 	return extra
+}
+
+// Native submissions retain their redirect. DataStar callers receive only the
+// control or inspector that initiated the mutation, preserving the dossier.
+func respondInvestigateCommenterAction(c echo.Context, dbc *db.DatabaseConnection, user, id pgtype.UUID) error {
+	if c.Request().Header.Get("X-Rewind-Investigate") == "watch" {
+		var watching bool
+		if err := dbc.QueryRow(c.Request().Context(), `SELECT EXISTS(SELECT 1 FROM commenter_watchlist WHERE user_id=$1 AND commenter_id=$2)`, user, id).Scan(&watching); err != nil {
+			return err
+		}
+		return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(templates.InvestigateWatchControl(id.String(), watching))
+	}
+	if strings.EqualFold(c.Request().Header.Get("Datastar-Request"), "true") {
+		detail, err := loadNetworkCommenterInspector(c.Request().Context(), dbc, id, user)
+		if err != nil {
+			return err
+		}
+		return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(templates.NetworkCommenterInspector(*detail))
+	}
+	return c.Redirect(302, "/investigate/commenters/"+id.String())
 }

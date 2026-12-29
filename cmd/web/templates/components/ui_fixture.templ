@@ -1,0 +1,65 @@
+package components
+
+// UIComponentFixture exercises compact states used in narrow queue columns.
+templ UIComponentFixture() {
+	<div class="grid gap-4" data-signals="{saving: false}">
+		@Panel("Queue controls", "Compact labels and nested rows at a narrow viewport.", nil) {
+			@Toolbar("Queue actions", nil) {
+				@StatusBadge("Queued", "active", templ.Attributes{"data-testid": "queue-state"})
+				@ButtonWithOptions(ButtonOptions{Variant: "ghost", Size: "sm", PendingSignal: "saving", PendingLabel: "Saving…"}, templ.Attributes{"data-testid": "pending-action", "data-on:click": "@post('/save')"}) {
+					{ "Save" }
+				}
+				@ButtonWithOptions(ButtonOptions{Variant: "ghost", Size: "sm", Disabled: true}, templ.Attributes{"data-testid": "disabled-action"}) {
+					{ "Unavailable" }
+				}
+				@ButtonWithOptions(ButtonOptions{Variant: "ghost", Size: "icon", Icon: "xmark"}, templ.Attributes{"aria-label": "Dismiss filter", "data-testid": "icon-action"}) {
+				}
+			}
+			@Progress("42% · encoding · elapsed 1m 20s", 42, 100, templ.Attributes{"data-testid": "queue-progress"})
+			@FileAvailability(false, "File deleted after confirmed upload", templ.Attributes{"data-testid": "availability-state"})
+			@TreeRow(1, false, templ.Attributes{"data-testid": "tree-parent"}) {
+				{ "Project exports" }
+			}
+			@TreeRow(2, true, templ.Attributes{"data-testid": "tree-child"}) {
+				{ "Portrait render with a deliberately long title" }
+			}
+			@Disclosure("More queue details", false, templ.Attributes{"data-testid": "queue-disclosure"}) {
+				Render worker capacity: two active jobs.
+			}
+		}
+		@FieldInput(FieldOptions{ID: "queue-filter", Label: "Search queue", Help: "Search by project, title, or job ID."}, "query", "search", "Type a narrow label", templ.Attributes{"data-testid": "queue-filter"})
+		@FieldTextarea(FieldOptions{ID: "queue-note", Label: "Operator note", Error: "A note is required before retrying.", Value: "Saved note from the previous draft.", Required: true}, "note", 2, "Add context", templ.Attributes{"data-testid": "queue-note"})
+		@FieldSelect(FieldOptions{ID: "queue-sort", Label: "Sort queue", Help: "Choose which exports appear first."}, "sort", templ.Attributes{"data-testid": "queue-sort"}) {
+			<option value="newest">Newest first</option>
+			<option value="oldest">Oldest first</option>
+		}
+		@FontSelect(FieldOptions{ID: "caption-font", Label: "Caption font", Help: "Saved project typeface."}, "caption_font", []string{"Tomorrow", "Inter"}, "Removed Family", "Use caption styles", templ.Attributes{"data-testid": "caption-font"})
+		@CheckboxField(FieldOptions{ID: "queue-notify", Label: "Notify me", Help: "Send a notice when this job finishes."}, "notify", false, templ.Attributes{"data-testid": "queue-notify"})
+		@DataStarForm(FormOptions{PendingSignal: "formSaving"}, templ.Attributes{"data-testid": "pending-form", "data-on:submit__prevent": "@post('/form-save')"}) {
+			@FormButtonWithOptions(ButtonOptions{Variant: "primary", Size: "sm", PendingSignal: "formSaving", PendingLabel: "Submitting…"}, templ.Attributes{"data-testid": "pending-submit"}) {
+				Submit note
+			}
+		}
+		@TabList("Fixture tabs", templ.Attributes{"data-testid": "fixture-tabs"}) {
+			@TabButton(TabOptions{ID: "fixture-overview-tab", Controls: "fixture-overview", Selected: true}, nil) {
+				{ "Overview" }
+			}
+			@TabButton(TabOptions{ID: "fixture-history-tab", Controls: "fixture-history", Selected: false}, nil) {
+				{ "History" }
+			}
+		}
+		<section role="tabpanel" id="fixture-overview" aria-labelledby="fixture-overview-tab">Overview panel</section>
+		@LinkButtonWithOptions("/settings", ButtonOptions{Variant: "secondary", Size: "sm", Disabled: true}, templ.Attributes{"data-testid": "disabled-link", "data-on:click": "window.location='/settings'"}) {
+			{ "Archived" }
+		}
+		@ButtonWithOptions(ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-testid": "dialog-open", "data-on:click": "document.getElementById('job-details').showModal()"}) {
+			{ "Open job details" }
+		}
+		@DialogShell("job-details", "Job details", templ.Attributes{"data-testid": "job-dialog"}) {
+			<p>Waiting for the render worker. No result has been reported.</p>
+			@ButtonWithOptions(ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-testid": "dialog-close", "data-on:click": "document.getElementById('job-details').close()"}) {
+				{ "Close" }
+			}
+		}
+	</div>
+}

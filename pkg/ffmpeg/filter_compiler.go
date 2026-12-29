@@ -3,19 +3,28 @@ package ffmpeg
 import (
 	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
+	"thirdcoast.systems/rewind/pkg/censor"
 	"thirdcoast.systems/rewind/pkg/utils/crops"
 )
+
+// scaleFlags limits an export scale filter to a named ffmpeg scaler.
+var scaleFlags = regexp.MustCompile(`^[a-z0-9]+$`)
 
 // ExportSpec describes the full encoding recipe for a clip export.
 type ExportSpec struct {
 	// Format is the output container format: "mp4", "webm", "mkv"
 	Format string `json:"format,omitempty"`
-	// Quality selects the encoding quality tier: "high" (CRF 21), "max" (CRF 18)
+	// Quality selects the encoding quality tier: "high" (CRF 21), "max" (CRF 18).
+	// Stitch exports also accept "preview" for a fast 480p render.
 	Quality string `json:"quality,omitempty"`
 	// Filters is an ordered list of filters to apply (video + audio).
 	Filters []FilterSpec `json:"filters,omitempty"`
+	// Censor is the curse-word filter stored with the job. Nil means off.
+	Censor *censor.Options `json:"censor,omitempty"`
 }
 
 // FilterSpec describes a single filter in the export pipeline.
@@ -95,6 +104,13 @@ func compileFilter(spec FilterSpec, clipCrops crops.CropArray) ([]Option, error)
 		height := paramInt(spec.Params, "height", -2)
 		if width == -2 && height == -2 {
 			return nil, fmt.Errorf("at least one of width or height is required")
+		}
+		flags, _ := spec.Params["flags"].(string)
+		if flags != "" {
+			if !scaleFlags.MatchString(flags) {
+				return nil, fmt.Errorf("invalid scale flags")
+			}
+			return []Option{Filter(fmt.Sprintf("scale=%d:%d:flags=%s", width, height, flags))}, nil
 		}
 		return []Option{Scale(width, height)}, nil
 
@@ -223,15 +239,27 @@ func compileFilter(spec FilterSpec, clipCrops crops.CropArray) ([]Option, error)
 		return []Option{Filter(fmt.Sprintf("unsharp=5:5:%.2f:5:5:0", amount))}, nil
 
 	case "denoise":
-		strength, _ := spec.Params["strength"].(string)
-		switch strength {
-		case "heavy":
-			return []Option{Filter("hqdn3d=8:6:12:9")}, nil
-		case "medium":
-			return []Option{Filter("hqdn3d=4:3:6:4.5")}, nil
-		default: // "light" or default
-			return []Option{Filter("hqdn3d=2:1.5:3:2.25")}, nil
+		// Older stacks stored a picture strength and had no nr.
+		// Empty strength stays the old light hqdn3d. nr selects afftdn.
+		if _, hasNR := spec.Params["nr"]; !hasNR {
+			strength, _ := spec.Params["strength"].(string)
+			switch strength {
+			case "heavy":
+				return []Option{Filter("hqdn3d=8:6:12:9")}, nil
+			case "medium":
+				return []Option{Filter("hqdn3d=4:3:6:4.5")}, nil
+			default:
+				return []Option{Filter("hqdn3d=2:1.5:3:2.25")}, nil
+			}
 		}
+		amount := paramFloat(spec.Params, "nr", 12)
+		if amount < 0.01 {
+			amount = 0.01
+		}
+		if amount > 97 {
+			amount = 97
+		}
+		return []Option{AudioFilter("afftdn=nr=" + strconv.FormatFloat(amount, 'f', -1, 64))}, nil
 
 	case "vignette":
 		angle := paramFloat(spec.Params, "angle", 0.628) // PI/5 default
@@ -361,9 +389,8 @@ func compileFilter(spec FilterSpec, clipCrops crops.CropArray) ([]Option, error)
 			return []Option{AudioFilter("dynaudnorm=f=150:g=15")}, nil
 		case "peak":
 			return []Option{AudioFilter("dynaudnorm=p=1:m=15")}, nil
-		default: // "loudnorm" default
-			target := paramFloat(spec.Params, "target", DefaultLoudnessI)
-			return []Option{AudioFilter(LoudnormFilter(target, nil))}, nil
+		default: // fixed export target is appended to the completed mix
+			return []Option{AudioFilter(ExportLoudnormFilter)}, nil
 		}
 
 	case "equalizer":
@@ -414,8 +441,133 @@ func compileFilter(spec FilterSpec, clipCrops crops.CropArray) ([]Option, error)
 		threshold = math.Max(0.0, math.Min(1.0, threshold))
 		return []Option{AudioFilter(fmt.Sprintf("agate=threshold=%.6f", threshold))}, nil
 
+	case "phone":
+		return []Option{AudioFilter("highpass=f=300"), AudioFilter("lowpass=f=3000")}, nil
+
+	case "deesser":
+		amount := paramFloat(spec.Params, "i", 0.4)
+		if amount < 0 {
+			amount = 0
+		}
+		if amount > 1 {
+			amount = 1
+		}
+		return []Option{AudioFilter("deesser=i=" + strconv.FormatFloat(amount, 'f', -1, 64))}, nil
+
 	case "mute":
 		return []Option{NoAudio}, nil
+
+	case "eq":
+		brightness := paramFloat(spec.Params, "brightness", 0)
+		contrast := paramFloat(spec.Params, "contrast", 1)
+		saturation := paramFloat(spec.Params, "saturation", 1)
+		gamma := paramFloat(spec.Params, "gamma", 1)
+		if brightness == 0 && contrast == 1 && saturation == 1 && gamma == 1 {
+			return nil, nil
+		}
+		parts := make([]string, 0, 4)
+		if brightness != 0 {
+			parts = append(parts, fmt.Sprintf("brightness=%.4f", brightness))
+		}
+		if contrast != 1 {
+			parts = append(parts, fmt.Sprintf("contrast=%.4f", contrast))
+		}
+		if saturation != 1 {
+			parts = append(parts, fmt.Sprintf("saturation=%.4f", saturation))
+		}
+		if gamma != 1 {
+			parts = append(parts, fmt.Sprintf("gamma=%.4f", gamma))
+		}
+		return []Option{Filter("eq=" + strings.Join(parts, ":"))}, nil
+
+	case "hue":
+		degrees := paramFloat(spec.Params, "h", 0)
+		saturation := paramFloat(spec.Params, "s", 1)
+		if degrees == 0 && saturation == 1 {
+			return nil, nil
+		}
+		parts := make([]string, 0, 2)
+		if degrees != 0 {
+			parts = append(parts, fmt.Sprintf("h=%.2f", degrees))
+		}
+		if saturation != 1 {
+			parts = append(parts, fmt.Sprintf("s=%.4f", saturation))
+		}
+		return []Option{Filter("hue=" + strings.Join(parts, ":"))}, nil
+
+	case "blur":
+		sigma := paramFloat(spec.Params, "sigma", 0)
+		if sigma <= 0 {
+			return nil, nil
+		}
+		return []Option{Filter(fmt.Sprintf("gblur=sigma=%.3f", sigma))}, nil
+
+	case "negative":
+		return []Option{Filter("negate")}, nil
+
+	case "vibrance":
+		intensity := paramFloat(spec.Params, "intensity", 0)
+		if intensity == 0 {
+			return nil, nil
+		}
+		return []Option{Filter(fmt.Sprintf("vibrance=intensity=%.3f", intensity))}, nil
+
+	case "deband":
+		threshold := paramFloat(spec.Params, "threshold", 0.02)
+		if threshold < 0.00003 {
+			threshold = 0.00003
+		}
+		if threshold > 0.5 {
+			threshold = 0.5
+		}
+		return []Option{Filter(fmt.Sprintf("deband=1thr=%.4f:2thr=%.4f:3thr=%.4f", threshold, threshold, threshold))}, nil
+
+	case "pixelate":
+		size := int(paramFloat(spec.Params, "width", 16))
+		if size < 2 {
+			size = 2
+		}
+		if size > 256 {
+			size = 256
+		}
+		return []Option{Filter(fmt.Sprintf("pixelize=w=%d:h=%d", size, size))}, nil
+
+	case "mosaic":
+		size := int(paramFloat(spec.Params, "width", 16))
+		if size < 2 {
+			size = 2
+		}
+		if size > 64 {
+			size = 64
+		}
+		// Downscaling and multiplying back loses partial edge blocks, changing
+		// the canvas. Sample each block in place, including subsampled chroma.
+		return []Option{Filter(fmt.Sprintf("geq=lum='p(floor(X/(%[1]d*SW))*%[1]d*SW,floor(Y/(%[1]d*SH))*%[1]d*SH)':i=nearest", size))}, nil
+
+	case "noise":
+		amount := paramFloat(spec.Params, "alls", 0)
+		if amount <= 0 {
+			return nil, nil
+		}
+		if amount > 100 {
+			amount = 100
+		}
+		return []Option{Filter(fmt.Sprintf("noise=alls=%.0f:allf=t+u", amount))}, nil
+
+	case "ffmpeg":
+		chain, _ := spec.Params["chain"].(string)
+		video, audio, err := SplitFilterChain(chain)
+		if err != nil {
+			return nil, err
+		}
+		opts := make([]Option, 0, len(video)+len(audio))
+		for _, filter := range video {
+			opts = append(opts, Filter(filter))
+		}
+		for _, filter := range audio {
+			opts = append(opts, AudioFilter(filter))
+		}
+		return opts, nil
 
 	default:
 		return nil, fmt.Errorf("unknown filter type: %s", spec.Type)

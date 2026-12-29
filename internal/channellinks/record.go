@@ -172,15 +172,7 @@ func lookupTargetChannel(ctx context.Context, q *db.Queries, identity channelid.
 			return id, err
 		}
 		if h := twitterHandleFromURL(toURL); h != "" {
-			id, ok, err = try(q.GetChannelByTwitterHandle(ctx, &h))
-			if err != nil || ok {
-				return id, err
-			}
-			id, ok, err = try(q.GetChannelByCanonicalURL(ctx, "https://twitter.com/"+h))
-			if err != nil || ok {
-				return id, err
-			}
-			id, ok, err = try(q.GetChannelByCanonicalURL(ctx, "https://x.com/"+h))
+			id, ok, err = try(q.GetChannelByTwitterHandle(ctx, h))
 			if err != nil || ok {
 				return id, err
 			}

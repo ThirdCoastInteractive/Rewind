@@ -61,15 +61,15 @@ func consumes(service, key, owner string) bool {
 	}
 	switch service {
 	case "web":
-		return strings.HasPrefix(key, "agent.") || strings.HasPrefix(key, "exports.")
+		return strings.HasPrefix(key, "agent.") || strings.HasPrefix(key, "exports.") || strings.HasPrefix(key, "censor.")
 	case "ml":
-		return strings.HasPrefix(key, "ml.") || strings.HasPrefix(key, "whisper.") || strings.HasPrefix(key, "vision.") || strings.HasPrefix(key, "diarize.")
+		return strings.HasPrefix(key, "ml.") || strings.HasPrefix(key, "whisper.") || strings.HasPrefix(key, "vision.") || strings.HasPrefix(key, "diarize.") || strings.HasPrefix(key, "audio_events.") || strings.HasPrefix(key, "clip_judgment.")
 	case "downloader":
 		return strings.HasPrefix(key, "downloads.")
 	case "ingest":
 		return strings.HasPrefix(key, "seek.") || key == "processing.ingest_workers" || key == "processing.asset_workers"
 	case "encoder":
-		return strings.HasPrefix(key, "exports.") || key == "processing.encoder_workers"
+		return strings.HasPrefix(key, "exports.") || key == "processing.encoder_workers" || key == "processing.export_threads"
 	}
 	return false
 }

@@ -3,12 +3,97 @@ package templates
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 
+	"thirdcoast.systems/rewind/internal/creators"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/osint"
 	"thirdcoast.systems/rewind/internal/wiki"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
+
+templ ChannelIdentityView(channel *db.Channel, snapshot creators.Channel, videos []*db.ListVideosPaginatedRow, edges []*db.ListChannelEdgesForChannelRow, crawls []*db.CatalogCrawl, vaultPages []wiki.Page, protected bool, username string) {
+	@Layout(channelIdentitySnapshotLabel(channel, snapshot), username) {
+		@Container("wide") {
+			<p class="mb-1 font-sans text-xs text-white/40"><a href="/creators">Creators</a> / Channel identity</p>
+			<div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+				<div class="min-w-0">
+					<h1 class="page-heading break-all text-xl tracking-tight">{ channelIdentitySnapshotLabel(channel, snapshot) }</h1>
+					<p class="mt-1 break-all font-mono text-xs text-white/50">{ channelIdentityMetadata(channel, snapshot) }</p>
+					if sourceURL := channelIdentitySourceURL(channel, snapshot); sourceURL != "" {
+						<a class="mt-1 block break-all font-sans text-xs text-white/40 hover:text-white/70" href={ templ.SafeURL(sourceURL) } target="_blank" rel="noreferrer">Source URL</a>
+					}
+				</div>
+				<div class="flex flex-wrap gap-2">
+					<a class="ghost-btn-sm" href={ templ.SafeURL(channelWatchURL(channel.CanonicalURL, channel.Uploader)) }>Follow channel</a>
+					<a class="ghost-btn-sm" href={ templ.SafeURL("/network?node=" + channel.ID.String()) }>Connections</a>
+					<details>
+						<summary class="ghost-btn-sm cursor-pointer">Channel tools</summary>
+						<div class="mt-2 grid gap-2">
+							<form method="POST" action="/channels/view/index-metadata"><input type="hidden" name="channel_id" value={ channel.ID.String() }/><button class="ghost-btn-sm" type="submit">Index metadata</button></form>
+							<form method="POST" action="/channels/view/catalog"><input type="hidden" name="channel_id" value={ channel.ID.String() }/><button class="ghost-btn-sm" type="submit">Index catalog</button></form>
+							<form method="POST" action="/channels/view/analyze"><input type="hidden" name="channel_id" value={ channel.ID.String() }/><button class="ghost-btn-sm" type="submit">Refresh channel analysis</button></form>
+							<form method="POST" action="/channels/view/protected">
+								<input type="hidden" name="channel_id" value={ channel.ID.String() }/>
+								<input type="hidden" name="protected" value={ fmt.Sprint(!protected) }/>
+								<button class="ghost-btn-sm" type="submit">
+									if protected {
+										Unprotect
+									} else {
+										Protect
+									}
+								</button>
+							</form>
+						</div>
+					</details>
+				</div>
+			</div>
+			<div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+				<div class="border-2 border-white/10 p-3"><div class="font-sans text-xs text-white/40">Archived videos</div><div class="font-sans text-lg">{ format.Itoa64(snapshot.VideoCount) }</div></div>
+				<div class="border-2 border-white/10 p-3"><div class="font-sans text-xs text-white/40">Duration</div><div class="font-mono text-lg">{ format.Duration(float64(snapshot.TotalDurationSeconds)) }</div></div>
+				<div class="border-2 border-white/10 p-3"><div class="font-sans text-xs text-white/40">Storage</div><div class="font-mono text-lg">{ format.Bytes(snapshot.TotalSizeBytes) }</div></div>
+				<div class="border-2 border-white/10 p-3"><div class="font-sans text-xs text-white/40">Connections</div><div class="font-sans text-lg">{ strconv.Itoa(len(edges)) }</div></div>
+			</div>
+			@VaultPanel(vaultPages, wiki.TreeChannel, wiki.SlugFromName(channel.Uploader))
+			if len(crawls) > 0 {
+				<div class="mb-4">
+					<h2 class="sub-heading mb-2">Catalog progress</h2>
+					<div class="border-2 border-white/10 divide-y-2 divide-white/10">
+						for _, crawl := range crawls {
+							if crawl != nil {
+								<div class="p-3 flex items-center justify-between gap-3">
+									<span class="font-sans text-xs"><span class="badge">{ crawl.FeedKind }</span> { crawl.Status }</span>@catalogCrawlActions(crawl.ID.String(), crawl.Status)
+								</div>
+							}
+						}
+					</div>
+				</div>
+			}
+			if len(edges) > 0 {
+				<section class="mb-4">
+					<h2 class="sub-heading mb-2">Connected channels</h2>
+					<div class="border-2 border-white/10 divide-y-2 divide-white/10">
+						for _, edge := range edges {
+							if edge != nil {
+								@channelEdgeRow(channel.Uploader, edge)
+							}
+						}
+					</div>
+				</section>
+			}
+			<h2 class="sub-heading mb-2">Archived videos</h2>
+			if len(videos) > 0 {
+				@ResponsiveGrid("videos") {
+					for _, video := range videos {
+						@VideoCard(video, false)
+					}
+				}
+			} else {
+				@EmptyState("video", "No videos", "Nothing archived from this channel yet.")
+			}
+		}
+	}
+}
 
 // channelViewURL builds the detail-page link for an uploader name. The name
 // rides in a query param so slashes and other separators can't break routing.
@@ -29,18 +114,30 @@ func channelWatchURL(channelURL, uploader string) string {
 templ Channels(username string) {
 	@Layout("Channels", username) {
 		@Container("") {
-			<div class="mb-4 flex items-end justify-between gap-3 flex-wrap" data-signals="{channelFilter: ''}">
+			<div class="mb-4 flex items-end justify-between gap-3 flex-wrap" data-signals="{channelFilter: '', channelSort: 'videos'}">
 				<div>
 					<h1 class="page-heading text-xl tracking-tight mb-0.5">Channels</h1>
-					<p class="text-xs font-mono text-white/60">Every uploader in the archive, with per-channel stats</p>
+					<p class="text-xs font-sans text-white/60">Every uploader in the archive, with per-channel stats</p>
 				</div>
-				<input
-					type="text"
-					placeholder="Filter channels…"
-					data-bind="channelFilter"
-					data-on:input__debounce.300ms="@get('/api/channels/index')"
-					class="w-64 bg-black border-2 border-white/20 text-white font-mono text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
-				/>
+				<div class="flex items-center gap-2 flex-wrap">
+					<select
+						aria-label="Sort channels"
+						data-bind="channelSort"
+						data-on:change="@get('/api/channels/index')"
+						class="bg-black border-2 border-white/20 text-white font-sans text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
+					>
+						<option value="videos">Most archived videos</option>
+						<option value="storage">Largest storage</option>
+						<option value="name">Name</option>
+					</select>
+					<input
+						type="text"
+						placeholder="Filter channels…"
+						data-bind="channelFilter"
+						data-on:input__debounce.300ms="@get('/api/channels/index')"
+						class="w-64 bg-black border-2 border-white/20 text-white font-sans text-sm px-2 py-1.5 focus:border-white/60 focus:outline-none"
+					/>
+				</div>
 			</div>
 			<div id="channels-list" data-init="@get('/api/channels/index')">
 				<div class="border-2 border-white/10 p-4">
@@ -57,8 +154,8 @@ templ ChannelsList(channels []*db.ListChannelsRow) {
 		if len(channels) == 0 {
 			<div class="border-2 border-white/10 p-6 text-center">
 				<i class="fa-sharp fa-solid fa-tv text-3xl text-white/20 mb-2" aria-hidden="true"></i>
-				<p class="font-mono text-sm text-white/50">No channels</p>
-				<p class="font-mono text-xs text-white/30 mt-1">Archive some videos and their uploaders will show up here</p>
+				<p class="font-sans text-sm text-white/50">No channels</p>
+				<p class="font-sans text-xs text-white/30 mt-1">Archive some videos and their uploaders will show up here</p>
 			</div>
 		} else {
 			<div class="border-2 border-white/10 divide-y-2 divide-white/10">
@@ -86,13 +183,13 @@ templ ChannelRow(ch *db.ListChannelsRow) {
 		</a>
 		<div class="min-w-0 flex-1">
 			<div class="flex items-center gap-2 flex-wrap">
-				<a href={ templ.SafeURL(channelViewURL(ch.Uploader)) } class="font-mono text-sm text-white hover:underline truncate">{ ch.Uploader }</a>
+				<a href={ templ.SafeURL(channelViewURL(ch.Uploader)) } class="font-sans text-sm text-white hover:underline truncate">{ ch.Uploader }</a>
 				if ch.Watched {
-					<span class="text-xs font-mono uppercase tracking-wider px-1.5 py-0.5 border border-green-500/40 text-green-400" title="This channel is being followed">following</span>
+					<span class="text-xs font-sans uppercase tracking-wider px-1.5 py-0.5 border border-green-500/40 text-green-400" title="This channel is being followed">following</span>
 				}
 			</div>
-			<div class="font-mono text-xs text-white/50 mt-1 flex items-center gap-3 flex-wrap">
-				<span>{ format.Itoa64(ch.VideoCount) } videos</span>
+			<div class="font-sans text-xs text-white/50 mt-1 flex items-center gap-3 flex-wrap">
+				<span>{ format.Itoa64(ch.VideoCount) } archived videos</span>
 				<span>{ format.DurationHuman(ch.TotalDurationSeconds) }</span>
 				<span>{ format.Bytes(ch.TotalSizeBytes) }</span>
 				if ch.LatestUpload.Valid {
@@ -104,6 +201,10 @@ templ ChannelRow(ch *db.ListChannelsRow) {
 			<a href={ templ.SafeURL(channelLibraryURL(ch.Uploader)) } class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white">
 				<i class="fa-sharp fa-solid fa-film mr-1" aria-hidden="true"></i>Videos
 			</a>
+			<a href={ templ.SafeURL(channelLibraryURL(ch.Uploader) + "&sort=largest") } class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white" title="Open this channel's videos, largest file first">
+				Largest
+			</a>
+			<a href={ templ.SafeURL("/channels/analyze?name=" + url.QueryEscape(ch.Uploader)) } class="ghost-btn-sm text-white/80 border-white/40 hover:border-white hover:text-white">Analyzer</a>
 			if !ch.Watched && ch.ChannelURL != "" {
 				<a href={ templ.SafeURL(channelWatchURL(ch.ChannelURL, ch.Uploader)) } class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white" title="Follow this channel for new videos">
 					<i class="fa-sharp fa-solid fa-satellite-dish mr-1" aria-hidden="true"></i>Follow
@@ -113,23 +214,32 @@ templ ChannelRow(ch *db.ListChannelsRow) {
 	</div>
 }
 
-templ ChannelView(overview *db.GetChannelOverviewRow, videos []*db.ListVideosPaginatedRow, username string, edges []*db.ListChannelEdgesForChannelRow, crawls []*db.CatalogCrawl, skipCatalog bool, vaultPages []wiki.Page, vaultHomeSlug string, engagement osint.ChannelEngagement) {
+templ ChannelView(overview *db.GetChannelOverviewRow, videos []*db.ListVideosPaginatedRow, username string, edges []*db.ListChannelEdgesForChannelRow, crawls []*db.CatalogCrawl, skipCatalog bool, vaultPages []wiki.Page, vaultHomeSlug string, channelProtected bool, channelRows int64, engagement osint.ChannelEngagement) {
+	{{ protectValue := "true" }}
+	{{ protectLabel := "Protect channel" }}
+	if channelProtected {
+		{{ protectValue = "false" }}
+		{{ protectLabel = "Unprotect channel" }}
+	}
 	@Layout(overview.Uploader, username) {
 		@Container("") {
 			<div class="mb-4 flex items-start justify-between gap-3 flex-wrap">
 				<div>
-					<p class="text-xs font-mono text-white/40 mb-0.5"><a href="/channels" class="hover:text-white/70">Channels</a> /</p>
+					<p class="text-xs font-sans text-white/40 mb-0.5"><a href="/creators" class="hover:text-white/70">Creators</a></p>
 					<div class="flex items-center gap-2 flex-wrap mb-1">
 						<h1 class="page-heading text-xl tracking-tight mb-0">{ overview.Uploader }</h1>
+						if channelProtected {
+							<span class="badge" title="An age purge skips every video on this channel">Protected</span>
+						}
 						if skipCatalog {
 							<span class="badge">twitter</span>
 						}
 					</div>
 					if skipCatalog {
-						<p class="font-mono text-xs text-white/40 mb-2">Twitter/X handles are tagged. Rewind does not crawl X.</p>
+						<p class="font-sans text-xs text-white/40 mb-2">Twitter/X handles are tagged. Rewind does not crawl X.</p>
 					}
-					<div class="font-mono text-xs text-white/50 flex items-center gap-3 flex-wrap">
-						<span>{ format.Itoa64(overview.VideoCount) } videos archived</span>
+					<div class="font-sans text-xs text-white/50 flex items-center gap-3 flex-wrap">
+						<span>{ format.Itoa64(overview.VideoCount) } archived videos</span>
 						<span>{ format.DurationHuman(overview.TotalDurationSeconds) }</span>
 						<span>{ format.Bytes(overview.TotalSizeBytes) }</span>
 						if overview.TotalViews > 0 {
@@ -140,32 +250,52 @@ templ ChannelView(overview *db.GetChannelOverviewRow, videos []*db.ListVideosPag
 						}
 					</div>
 				</div>
-				<div class="flex items-center gap-2">
+				<div class="flex flex-wrap items-start gap-2">
 					if overview.WatchID.Valid {
 						<a href="/follows" class="ghost-btn-sm text-green-400 border-green-500/40 hover:border-green-400" title="Following">
 							<i class="fa-sharp fa-solid fa-satellite-dish mr-1" aria-hidden="true"></i>Following
 						</a>
 					} else if overview.ChannelURL != "" {
-						<a href={ templ.SafeURL(channelWatchURL(overview.ChannelURL, overview.Uploader)) } class="border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95 font-mono text-sm px-3 py-1.5" title="Follow this channel">
+						<a href={ templ.SafeURL(channelWatchURL(overview.ChannelURL, overview.Uploader)) } class="border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95 font-sans text-sm px-3 py-1.5" title="Follow this channel">
 							<i class="fa-sharp fa-solid fa-satellite-dish mr-1" aria-hidden="true"></i>Follow this channel
 						</a>
-					}
-					if overview.ChannelURL != "" && !skipCatalog {
-						<form method="POST" action="/channels/view/catalog">
-							<input type="hidden" name="uploader" value={ overview.Uploader }/>
-							<button type="submit" class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white" title="Index complete metadata, thumbnails, and English subtitles">
-								<i class="fa-sharp fa-solid fa-list mr-1" aria-hidden="true"></i>Index catalog
-							</button>
-						</form>
-						<form method="POST" action="/channels/view/catalog">
-							<input type="hidden" name="uploader" value={ overview.Uploader }/>
-							<input type="hidden" name="refresh" value="true"/>
-							<button type="submit" class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white">Refresh catalog</button>
-						</form>
 					}
 					<a href={ templ.SafeURL(channelLibraryURL(overview.Uploader)) } class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white">
 						<i class="fa-sharp fa-solid fa-magnifying-glass mr-1" aria-hidden="true"></i>Search in library
 					</a>
+					<a href={ templ.SafeURL("/channels/analyze?name=" + url.QueryEscape(overview.Uploader)) } class="ghost-btn-sm text-white/80 border-white/40 hover:border-white hover:text-white">Channel analyzer</a>
+					<details>
+						<summary class="ghost-btn-sm cursor-pointer">Channel tools</summary>
+						<div class="mt-2 grid gap-2">
+							if channelRows > 0 {
+								<form method="POST" action="/channels/view/protected">
+									<input type="hidden" name="uploader" value={ overview.Uploader }/>
+									<input type="hidden" name="protected" value={ protectValue }/>
+									<button type="submit" class="ghost-btn-sm text-white/80 border-white/40 hover:border-white hover:text-white" title="Protected channels are skipped by the age purge">{ protectLabel }</button>
+								</form>
+							}
+							if overview.ChannelURL != "" && !skipCatalog {
+								<form method="POST" action="/channels/view/catalog">
+									<input type="hidden" name="uploader" value={ overview.Uploader }/>
+									<button type="submit" class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white" title="Index complete metadata, thumbnails, and English subtitles">
+										<i class="fa-sharp fa-solid fa-list mr-1" aria-hidden="true"></i>Index catalog
+									</button>
+								</form>
+								<form method="POST" action="/channels/view/catalog">
+									<input type="hidden" name="uploader" value={ overview.Uploader }/>
+									<input type="hidden" name="refresh" value="true"/>
+									<button type="submit" class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white">Refresh catalog</button>
+								</form>
+							}
+							<a href={ templ.SafeURL(channelLibraryURL(overview.Uploader) + "&sort=largest") } class="ghost-btn-sm text-white/60 border-white/40 hover:border-white hover:text-white" title="Open this channel's videos, largest file first">
+								Largest files
+							</a>
+							<form method="POST" action="/channels/view/analyze">
+								<input type="hidden" name="uploader" value={ overview.Uploader }/>
+								<button type="submit" class="ghost-btn-sm">Refresh channel analysis</button>
+							</form>
+						</div>
+					</details>
 				</div>
 			</div>
 			@channelEngagement(engagement)
@@ -177,7 +307,7 @@ templ ChannelView(overview *db.GetChannelOverviewRow, videos []*db.ListVideosPag
 						for _, crawl := range crawls {
 							if crawl != nil {
 								<div class="p-3 flex items-center justify-between gap-3 flex-wrap">
-									<div class="font-mono text-xs"><span class="badge mr-2">{ crawl.FeedKind }</span><span class="text-white/70">{ crawl.Status }</span><span class="text-white/40 ml-2">{ fmt.Sprintf("%d seen · %d new · page %d", crawl.EntriesSeen, crawl.EntriesAdded, crawl.NextPageIndex) }</span></div>
+									<div class="font-sans text-xs"><span class="badge mr-2">{ crawl.FeedKind }</span><span class="text-white/70">{ crawl.Status }</span><span class="text-white/40 ml-2">{ fmt.Sprintf("%d seen · %d new · page %d", crawl.EntriesSeen, crawl.EntriesAdded, crawl.NextPageIndex) }</span></div>
 									@catalogCrawlActions(crawl.ID.String(), crawl.Status)
 								</div>
 							}
@@ -200,7 +330,7 @@ templ ChannelView(overview *db.GetChannelOverviewRow, videos []*db.ListVideosPag
 			if len(videos) > 0 {
 				@ResponsiveGrid("videos") {
 					for _, video := range videos {
-						@VideoCard(video)
+						@VideoCard(video, false)
 					}
 				}
 			} else {
@@ -214,11 +344,11 @@ templ channelEngagement(e osint.ChannelEngagement) {
 	<section class="mb-6" aria-label="Comment engagement">
 		<div class="flex items-end justify-between gap-2 mb-2 flex-wrap">
 			<h2 class="sub-heading mb-0">Comment engagement</h2>
-			<a href="/investigate" class="font-mono text-xs text-white/40 hover:text-white/70">Investigate desk</a>
+			<a href="/investigate" class="font-sans text-xs text-white/40 hover:text-white/70">Investigate</a>
 		</div>
 		if e.HarvestedComments == 0 {
 			<div class="entity-card">
-				<p class="font-mono text-sm text-white/50">No harvested comments yet</p>
+				<p class="font-sans text-sm text-white/50">No harvested comments yet</p>
 				<p class="entity-card-notes">Index comments on this channel's videos to measure organic engagement versus raids, copypaste, and sock-suspect accounts.</p>
 			</div>
 		} else {
@@ -250,30 +380,40 @@ templ channelEngagement(e osint.ChannelEngagement) {
 					<p class="entity-card-notes">{ format.Itoa64(e.UniqueCommenters) } unique harvested · { format.Itoa64(e.OrganicComments) } organic comments</p>
 				</div>
 			</div>
-			<p class="font-mono text-xs text-white/30 mt-2">Sock flags and style matches are observations, not proof of a real-world identity. Organic is “not in a detected campaign and not an open sock flag.”</p>
+			<p class="font-sans text-xs text-white/30 mt-2">Sock flags and style matches are observations, not proof of a real-world identity. Organic is “not in a detected campaign and not an open sock flag.”</p>
 		}
 	</section>
 }
 
 templ catalogCrawlActions(id string, status string) {
-	<div class="flex items-center gap-1">
-		if status == "running" || status == "queued" || status == "retry_wait" {
-			<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/pause") }><button type="submit" class="ghost-btn-sm">Pause</button></form>
-		}
-		if status == "paused" {
-			<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/resume") }><button type="submit" class="ghost-btn-sm">Resume</button></form>
-		}
-		if status == "failed" || status == "retry_wait" {
-			<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/retry") }><button type="submit" class="ghost-btn-sm">Retry</button></form>
-		}
-		if status != "complete" && status != "cancelled" {
-			<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/cancel") }><button type="submit" class="ghost-btn-sm text-red-400">Cancel</button></form>
+	<div class="flex items-center gap-1 flex-wrap">
+		if status == "retry_wait" || status == "failed" {
+			<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/retry") }><button type="submit" class="btn-primary btn-sm">Retry now</button></form>
+			<details>
+				<summary class="ghost-btn-sm cursor-pointer">More</summary>
+				<div class="mt-2 flex items-center gap-1">
+					if status == "retry_wait" {
+						<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/pause") }><button type="submit" class="ghost-btn-sm">Pause</button></form>
+					}
+					<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/cancel") }><button type="submit" class="ghost-btn-sm text-red-400">Stop and skip</button></form>
+				</div>
+			</details>
+		} else {
+			if status == "running" || status == "queued" {
+				<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/pause") }><button type="submit" class="ghost-btn-sm">Pause</button></form>
+			}
+			if status == "paused" {
+				<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/resume") }><button type="submit" class="ghost-btn-sm">Resume</button></form>
+			}
+			if status != "complete" && status != "cancelled" {
+				<form method="POST" action={ templ.SafeURL("/catalog-crawls/" + id + "/cancel") }><button type="submit" class="ghost-btn-sm text-red-400">Cancel</button></form>
+			}
 		}
 	</div>
 }
 
 templ channelEdgeRow(self string, e *db.ListChannelEdgesForChannelRow) {
-	<div class="p-3 flex items-center gap-3 flex-wrap font-mono text-sm">
+	<div class="p-3 flex items-center gap-3 flex-wrap font-sans text-sm">
 		@channelEdgePeer(self, e.FromUploader, e.FromPlatform)
 		<span class="badge">{ e.Kind }</span>
 		@channelEdgeToPeer(self, e)

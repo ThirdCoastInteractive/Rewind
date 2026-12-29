@@ -4,7 +4,7 @@ import path from 'node:path';
 const repoRoot = path.resolve(process.cwd());
 
 const SRC_DIR = path.join(repoRoot, 'extensions', 'extension-common');
-const FILES = ['rewind_common.js', 'popup_impl.js', 'options_impl.js', 'background_impl.js'];
+const FILES = ['rewind_common.js', 'popup_impl.js', 'options_impl.js', 'background_impl.js', 'presentation.css', 'content_marks.js', 'popup.html', 'options.html'];
 
 const TARGET_DIRS = [
   path.join(repoRoot, 'extensions', 'chrome-extension-v3', 'common'),
@@ -21,7 +21,7 @@ async function main() {
     const src = await fs.readFile(srcPath);
 
     for (const targetDir of TARGET_DIRS) {
-      const dst = path.join(targetDir, fileName);
+      const dst = path.join(fileName.endsWith('.html') ? path.dirname(targetDir) : targetDir, fileName);
       await ensureDir(dst);
       await fs.writeFile(dst, src);
       process.stdout.write(`synced ${path.relative(repoRoot, dst)}\n`);

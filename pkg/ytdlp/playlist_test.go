@@ -6,6 +6,65 @@ import (
 	"testing"
 )
 
+func TestFlatDecodesStoredTitle(t *testing.T) {
+	got := flatEntryJSON{ID: "a", Title: "Dungeons &amp; Dragons"}.flat()
+	if got.Title != "Dungeons & Dragons" {
+		t.Fatal(got.Title)
+	}
+}
+
+func TestListPlaylistEntries_KeepsListingStats(t *testing.T) {
+	c := New()
+	c.execFn = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		return []byte(`{
+			"id": "TheQuartering/videos",
+			"entries": [
+				{
+					"id": "v7fut2y",
+					"url": "https://rumble.com/v7fut2y-race.html",
+					"title": "Race",
+					"timestamp": 1759871246,
+					"duration": 792,
+					"view_count": 0,
+					"like_count": 43,
+					"comment_count": 7,
+					"live_status": "not_live",
+					"channel": "The Quartering",
+					"channel_url": "https://rumble.com/c/TheQuartering"
+				},
+				{"id": "v-no-date", "url": "https://rumble.com/v-no-date.html", "title": "Undated"}
+			]
+		}`), nil, nil
+	}
+
+	entries, err := c.ListPlaylistEntries(context.Background(), "https://rumble.com/c/TheQuartering/videos?page=1")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries: %+v", entries)
+	}
+	got := entries[0]
+	if got.Timestamp == nil || *got.Timestamp != 1759871246 {
+		t.Fatalf("timestamp: %+v", got.Timestamp)
+	}
+	if got.Duration == nil || *got.Duration != 792 {
+		t.Fatalf("duration: %+v", got.Duration)
+	}
+	if got.ViewCount == nil || *got.ViewCount != 0 {
+		t.Fatalf("view_count 0 must stay set, got %+v", got.ViewCount)
+	}
+	if got.LikeCount == nil || *got.LikeCount != 43 || got.CommentCount == nil || *got.CommentCount != 7 {
+		t.Fatalf("counts: like=%v comments=%v", got.LikeCount, got.CommentCount)
+	}
+	if got.LiveStatus != "not_live" || got.ChannelURL != "https://rumble.com/c/TheQuartering" {
+		t.Fatalf("identity: %+v", got)
+	}
+	if entries[1].Timestamp != nil || entries[1].ViewCount != nil {
+		t.Fatalf("missing stats must stay nil: %+v", entries[1])
+	}
+}
+
 func TestListPlaylistEntries_ParsesEntries(t *testing.T) {
 	c := New()
 	c.execFn = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
@@ -66,6 +125,33 @@ func TestListPlaylistEntries_SingleVideoNoID(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected 0 entries, got %d: %+v", len(entries), entries)
+	}
+}
+
+func TestListPlaylistEntries_AllEntriesMissingID(t *testing.T) {
+	c := New()
+	c.execFn = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		return []byte(`{"id":"PL","entries":[{"url":"https://rumble.com/v1.html","ie_key":"Rumble","_type":"url"}]}`), nil, nil
+	}
+
+	_, err := c.ListPlaylistEntries(context.Background(), "https://rumble.com/c/example/videos?page=1")
+	if err == nil {
+		t.Fatal("expected error when every playlist entry lacks an id")
+	}
+}
+
+func TestListPlaylistEntries_EmptyEntries(t *testing.T) {
+	c := New()
+	c.execFn = func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		return []byte(`{"id":"PL","entries":[]}`), nil, nil
+	}
+
+	entries, err := c.ListPlaylistEntries(context.Background(), "https://rumble.com/c/example/videos?page=9")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 entries, got %d", len(entries))
 	}
 }
 

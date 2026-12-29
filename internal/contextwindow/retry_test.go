@@ -10,4 +10,7 @@ func TestRetryGenerationDoesNotReuseCompletedIdentity(t *testing.T) {
 	if GenerationVersion("old-version") != PromptVersion {
 		t.Fatal("ordinary generation should use current prompt")
 	}
+	if GenerationVersion(PrefixPromptVersion) != PrefixPromptVersion {
+		t.Fatal("open prefix collapsed onto the full-file prompt")
+	}
 }

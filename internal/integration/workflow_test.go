@@ -3,17 +3,12 @@
 package integration
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"thirdcoast.systems/rewind/internal/application"
-	"thirdcoast.systems/rewind/internal/compilation"
-	"thirdcoast.systems/rewind/internal/config"
 	"thirdcoast.systems/rewind/internal/contextwindow"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/vision"
@@ -22,17 +17,9 @@ import (
 )
 
 func TestDurableWorkflow(t *testing.T) {
-	// Deliberately fixed to the disposable Compose service: never read DATABASE_DSN.
-	ctx := context.Background()
-	pool, err := application.OpenDBPoolWithRetry(ctx, config.Config{DatabaseDSN: "postgres://rewind_test:disposable-test-only@127.0.0.1:15439/rewind_test?sslmode=disable", DatabaseRetries: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	dbc := &db.DatabaseConnection{Pool: pool}
-	if err = dbc.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	dbc, ctx := creatorTestDB(t)
+	pool := dbc.Pool
+	var err error
 	plugin.Reset()
 	t.Cleanup(plugin.Reset)
 	builtin.Defaults(dbc)
@@ -47,7 +34,8 @@ func TestDurableWorkflow(t *testing.T) {
 	user, video := id(), id()
 	exec("INSERT INTO users(id,user_name,email,password) VALUES($1,$2,$2,'fixture')", user, user.String())
 	exec("INSERT INTO videos(id,src,archived_by,title,media,video_path,duration_seconds) VALUES($1,$2,$3,'fixture','video','/fixture.mp4',120)", video, video.String(), user)
-	exec(`INSERT INTO video_transcripts(video_id,lang,format,text,raw,cues) VALUES($1,'en','vtt','hello world','', '[{"start":0,"end":1,"text":"hello world"}]')`, video)
+	// The speech cue is brief, but transcription finished processing the whole file.
+	exec(`INSERT INTO video_transcripts(video_id,lang,format,text,raw,cues,coverage) VALUES($1,'en','vtt','hello world','', '[{"start":0,"end":1,"text":"hello world"}]','[[0,120]]')`, video)
 	first, err := q.GetTranscriptFingerprint(ctx, video)
 	if err != nil {
 		t.Fatal(err)
@@ -89,70 +77,6 @@ func TestDurableWorkflow(t *testing.T) {
 	if err != nil || edited.StartTs != 0 || edited.Summary != "" || !edited.OverrideBounds || !edited.OverrideSummary {
 		t.Fatalf("optional edits: %+v %v", edited, err)
 	}
-	plan, err := q.CreateCompilationPlan(ctx, &db.CreateCompilationPlanParams{CreatedBy: user, Title: "editorial"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for position, start := range []float64{60, 10} {
-		_, err = q.AddCompilationPlanSegment(ctx, &db.AddCompilationPlanSegmentParams{PlanID: plan.ID, Position: int32(position), VideoID: video, StartTs: start, EndTs: start + 5, MatchEvidence: []byte("{}")})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	var wg sync.WaitGroup
-	ids := make(chan pgtype.UUID, 4)
-	errs := make(chan error, 4)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			e, err := compilation.Execute(ctx, dbc, plan.ID, user, plan.Revision, false)
-			if err != nil {
-				errs <- err
-			} else {
-				ids <- e.ID
-			}
-		}()
-	}
-	wg.Wait()
-	close(ids)
-	close(errs)
-	for err := range errs {
-		t.Fatal(err)
-	}
-	var executionID pgtype.UUID
-	for result := range ids {
-		if executionID.Valid && executionID != result {
-			t.Fatal("duplicate execution")
-		}
-		executionID = result
-	}
-	segments, err := q.ListExecutionSegments(ctx, executionID)
-	if err != nil || len(segments) != 2 || segments[0].StartTs != 60 || segments[1].StartTs != 10 {
-		t.Fatal("editorial order lost", err)
-	}
-	if _, err = compilation.Advance(ctx, dbc); err != nil {
-		t.Fatal(err)
-	}
-	runs, err := q.ListCompilationExecutions(ctx, plan.ID)
-	if err != nil || len(runs) != 1 || runs[0].Status != "rendering" || !runs[0].StitchJobID.Valid {
-		t.Fatal("render continuation", err, runs)
-	}
-	if _, err = compilation.Execute(ctx, dbc, plan.ID, id(), plan.Revision, false); err == nil {
-		t.Fatal("owner check bypassed")
-	}
-	if _, err = q.BumpCompilationPlanRevision(ctx, &db.BumpCompilationPlanRevisionParams{ID: plan.ID}); err != nil {
-		t.Fatal(err)
-	}
-	exec("UPDATE stitch_jobs SET status='ready',file_path='/fixture-output.mp4' WHERE id=$1", runs[0].StitchJobID)
-	exec("UPDATE compilation_executions SET next_check=now() WHERE id=$1", executionID)
-	if _, err = compilation.Advance(ctx, dbc); err != nil {
-		t.Fatal(err)
-	}
-	newer, err := q.GetCompilationPlan(ctx, plan.ID)
-	if err != nil || newer.Status != "draft" || newer.StitchJobID.Valid {
-		t.Fatal("old revision overwrote new plan", err, newer)
-	}
 	vector, err := vision.Normalize("[1," + strings.Repeat("0,", 510) + "0]")
 	if err != nil {
 		t.Fatal(err)
@@ -178,17 +102,10 @@ func TestDurableWorkflow(t *testing.T) {
 	if err != nil || n == 0 {
 		t.Fatal("operator retry", err, n)
 	}
-	if err = q.WakePendingCompilations(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// The retired pipeline cannot be re-enqueued by an old service.
-	if _, err := pool.Exec(ctx, "INSERT INTO ml_jobs(video_id,kind,transcript_hash) VALUES($1,'face_index','retirement-test')", video); err == nil || !strings.Contains(err.Error(), "Face identification has been removed") {
-		t.Fatalf("retired face job accepted: %v", err)
-	}
-	// Completed historical rows remain available, but cannot be restarted.
-	exec("INSERT INTO ml_jobs(video_id,kind,status,transcript_hash) VALUES($1,'face_index','succeeded','retirement-test')", video)
-	if _, err := pool.Exec(ctx, "UPDATE ml_jobs SET status='queued' WHERE video_id=$1 AND kind='face_index'", video); err == nil {
-		t.Fatal("historical face job restarted")
+	// Face identification was restored in migration 151. A current face job
+	// can be queued alongside the independently retired visual routes.
+	if _, err := pool.Exec(ctx, "INSERT INTO ml_jobs(video_id,kind,transcript_hash) VALUES($1,'face_index','restoration-test')", video); err != nil {
+		t.Fatalf("restored face job rejected: %v", err)
 	}
 
 }

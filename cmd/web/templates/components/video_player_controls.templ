@@ -3,11 +3,22 @@ package components
 // VideoPlayerControls renders the custom video player controls overlay.
 // The JS (video-player.js) binds to these DOM elements by class name instead
 // of building them via createElement.
-templ VideoPlayerControls() {
+templ VideoPlayerControls(canFlag bool) {
+	<div class="player-load" data-player-load="opening">
+		<span class="player-load-label" role="status">Opening video…</span>
+		<progress class="player-load-progress" aria-label="Video loading progress" max="100"></progress>
+		<button type="button" class="player-retry" hidden>Retry</button>
+	</div>
 	<div class="video-controls">
 		<div class="progress-container">
 			<div class="timeline-heading">
 				<span class="timeline-current-title"></span>
+				if canFlag {
+					<button type="button" class="moment-flag" data-moment-flag disabled aria-keyshortcuts="G" title="Flag for agent review (G). Hold through a passage to flag it.">
+						<i class="fa-sharp fa-solid fa-flag" aria-hidden="true"></i>
+						Flag moment
+					</button>
+				}
 				<button type="button" class="timeline-jump timeline-previous" aria-label="Previous timeline entry" title="Previous entry" disabled>‹</button>
 				<button type="button" class="timeline-jump timeline-next" aria-label="Next timeline entry" title="Next entry" disabled>›</button>
 			</div>
@@ -23,9 +34,8 @@ templ VideoPlayerControls() {
 			</div>
 		</div>
 		<div class="controls-row">
-			<button class="control-btn play-btn" type="button" aria-label="Play/Pause">
-				<i class="fa-sharp fa-solid fa-play play-icon" aria-hidden="true"></i>
-				<i class="fa-sharp fa-solid fa-pause pause-icon hidden" aria-hidden="true"></i>
+			<button class="control-btn play-btn" type="button" aria-label="Play" title="Play">
+				<i class="fa-sharp fa-solid fa-play" aria-hidden="true"></i>
 			</button>
 			<div class="time-display">0:00 / 0:00</div>
 			<div class="volume-control">
@@ -54,20 +64,22 @@ templ VideoPlayerControls() {
 			<button class="control-btn theater-btn hidden" type="button" aria-label="Theater mode" aria-pressed="false" title="Theater mode (T)">
 				<svg class="w-6 h-4" viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="1" width="22" height="14"></rect></svg>
 			</button>
+			<button class="control-btn pip-btn hidden" type="button" aria-label="Picture in picture" title="Picture in picture (I)">
+				<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="14"></rect><rect x="11" y="10" width="9" height="7" fill="currentColor" stroke="none"></rect></svg>
+			</button>
 			<button class="control-btn fullscreen-btn" type="button" aria-label="Fullscreen">
 				<i class="fa-sharp fa-solid fa-expand fullscreen-enter-icon" aria-hidden="true"></i>
 				<i class="fa-sharp fa-solid fa-compress fullscreen-exit-icon hidden" aria-hidden="true"></i>
 			</button>
 		</div>
 	</div>
+	if canFlag {
+		<div class="moment-flag-status" role="status" data-moment-flag-status></div>
+	}
 	<!-- Skip notification toast - hidden by default, shown by JS -->
 	<div class="skip-notification hidden" data-skip-notification>
 		<i class="fa-sharp fa-solid fa-forward" aria-hidden="true"></i>
 		<span data-skip-notification-text></span>
 	</div>
-	<!-- Filter preview overlay container - slots for vignette/text overlays -->
-	<div class="filter-preview-overlays" data-filter-preview-overlays style="position:absolute;inset:0;pointer-events:none;z-index:5;display:none;">
-		<div data-overlay-vignette style="position:absolute;inset:0;display:none;"></div>
-		<div data-overlay-text style="position:absolute;padding:0.5em;color:white;font-family:monospace;text-shadow:0 1px 3px rgba(0,0,0,0.8);display:none;"></div>
-	</div>
+	@VideoFilterPreview()
 }

@@ -8,7 +8,7 @@ import (
 // CutExportPanel is the export configuration panel in the cut page sidebar.
 // It is SSE-patched when a clip is selected so crop variants are up to date.
 templ CutExportPanel(cropList crops.CropArray) {
-	<div class="p-2 space-y-3" id="cut-export-panel" data-signals="{_exportFormat: 'mp4', _exportQuality: 'high', _exportVariant: 'full'}">
+	<div class="p-2 space-y-3" id="cut-export-panel" data-signals="{_exportFormat: 'mp4', _exportQuality: 'high', _exportVariant: 'full', _exportScale: 'frame', _exportFilters: true}">
 		<div data-show="$_selectedClipId === ''" class="text-xs text-white/40 font-mono py-2 text-center">
 			Select a clip to export.
 		</div>
@@ -21,6 +21,17 @@ templ CutExportPanel(cropList crops.CropArray) {
 						@ExportVariantButton("crop:"+crop.ID, crop.Name, crop.AspectRatio)
 					}
 				</div>
+				<p class="text-xs text-white/40 mt-1">Full frame is the default. A crop is optional.</p>
+			</div>
+			<div class="mt-2" data-show="($_exportVariant || '').indexOf('crop:') === 0">
+				<div class="section-label mb-1">SCALE</div>
+				<div class="flex flex-wrap gap-1">
+					@ExportScaleButton("1", "1×")
+					@ExportScaleButton("2", "2×")
+					@ExportScaleButton("4", "4×")
+					@ExportScaleButton("frame", "Fit to frame")
+				</div>
+				<p class="text-xs text-white/40 mt-1">1× keeps the cropped pixels. Frame fits the crop inside the source dimensions. Enlargements keep the aspect ratio and stop at 3840 px on the long side.</p>
 			</div>
 			<div class="mt-2">
 				<div class="section-label mb-1">FORMAT</div>
@@ -38,17 +49,21 @@ templ CutExportPanel(cropList crops.CropArray) {
 				</div>
 			</div>
 			<div class="border-t-2 border-white/10 pt-2 mt-2">
-				<div class="text-xs text-white/40 font-mono mb-2">
-					<span data-text="$_filterStack.length"></span> filter(s) will be applied.
-					<span data-show="$_filterStack.length === 0" class="text-white/20">
-						Add filters in the FILTERS panel above.
+				<div class="mb-2" data-show="$_filterStack.length > 0 || $_clipDirty">
+					<label class="flex items-center justify-between gap-2 text-sm font-sans">
+						Apply saved filters
+						<input type="checkbox" role="switch" class="rw-switch" data-bind="_exportFilters"/>
+					</label>
+					<span data-show="$_clipDirty && $_exportFilters" class="text-xs text-muted">
+						Save the clip before exporting new filter edits.
 					</span>
+					<span data-show="!$_exportFilters" class="text-xs text-muted">Only the selected framing and scale apply.</span>
 				</div>
 				<button
 					type="button"
 					class="w-full btn-primary btn-md disabled:opacity-30 disabled:pointer-events-none"
-					data-on:click="@post('/api/clips/' + $_selectedClipId + '/exports', {payload: {format: $_exportFormat, quality: $_exportQuality, variant: $_exportVariant, filters: $_filterStack}})"
-					data-attr:disabled="$_selectedClipId === ''"
+					data-on:click="@post('/api/clips/' + $_selectedClipId + '/exports', {payload: {format: $_exportFormat, quality: $_exportQuality, variant: $_exportVariant, scale: $_exportScale || 'frame', censor: $_exportCensor ? null : {enabled: false}, skip_filters: !$_exportFilters}})"
+					data-attr:disabled="$_selectedClipId === '' || $exporting"
 					data-indicator:exporting
 				>
 					<i class="fa-sharp fa-solid fa-file-export mr-2" aria-hidden="true"></i>
@@ -67,6 +82,7 @@ templ ExportVariantButton(value, label, hint string) {
 		type="button"
 		class="px-2 py-1 text-xs font-mono transition-all border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95"
 		data-class={ fmt.Sprintf("{'border-white/60 bg-white/10': $_exportVariant === '%s'}", value) }
+		data-attr:aria-pressed={ fmt.Sprintf("$_exportVariant === '%s'", value) }
 		data-on:click={ fmt.Sprintf("$_exportVariant = '%s'", value) }
 	>
 		{ label }
@@ -76,12 +92,26 @@ templ ExportVariantButton(value, label, hint string) {
 	</button>
 }
 
+// ExportScaleButton chooses how far a crop export is enlarged.
+templ ExportScaleButton(value, label string) {
+	<button
+		type="button"
+		class="px-2 py-1 text-xs font-mono transition-all border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95"
+		data-class={ fmt.Sprintf("{'border-white/60 bg-white/10': $_exportScale === '%s'}", value) }
+		data-attr:aria-pressed={ fmt.Sprintf("$_exportScale === '%s'", value) }
+		data-on:click={ fmt.Sprintf("$_exportScale = '%s'", value) }
+	>
+		{ label }
+	</button>
+}
+
 // ExportFormatButton is a toggle button for selecting the export format.
 templ ExportFormatButton(value, label string) {
 	<button
 		type="button"
 		class="flex-1 btn-ghost btn-sm"
 		data-class={ fmt.Sprintf("{'border-white/60 bg-white/10': $_exportFormat === '%s'}", value) }
+		data-attr:aria-pressed={ fmt.Sprintf("$_exportFormat === '%s'", value) }
 		data-on:click={ fmt.Sprintf("$_exportFormat = '%s'", value) }
 	>
 		{ label }
@@ -94,6 +124,7 @@ templ ExportQualityButton(value, label, hint string) {
 		type="button"
 		class="flex-1 px-2 py-1 text-xs font-mono transition-all border-2 bg-black text-white border-white/20 hover:border-white/40 active:scale-95"
 		data-class={ fmt.Sprintf("{'border-white/60 bg-white/10': $_exportQuality === '%s'}", value) }
+		data-attr:aria-pressed={ fmt.Sprintf("$_exportQuality === '%s'", value) }
 		data-on:click={ fmt.Sprintf("$_exportQuality = '%s'", value) }
 	>
 		<div class="uppercase tracking-wider">{ label }</div>

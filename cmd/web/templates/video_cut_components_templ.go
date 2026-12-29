@@ -10,6 +10,7 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import "thirdcoast.systems/rewind/cmd/web/ctxkeys"
 import "thirdcoast.systems/rewind/cmd/web/templates/components"
+import "thirdcoast.systems/rewind/internal/livedvr"
 
 func CutTopBar(video VideoDetail) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
@@ -32,53 +33,96 @@ func CutTopBar(video VideoDetail) templ.Component {
 			templ_7745c5c3_Var1 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool)
-		recordingsLabel := "ALL VIDEOS"
-		if liveProduct {
-			recordingsLabel = "RECORDINGS"
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"cut-source\"><a href=\"/videos\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Var2 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
-			templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
-			templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
-			if !templ_7745c5c3_IsBuffer {
-				defer func() {
-					templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
-					if templ_7745c5c3_Err == nil {
-						templ_7745c5c3_Err = templ_7745c5c3_BufErr
-					}
-				}()
-			}
-			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Var3 := templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
-				templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
-				templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
-				if !templ_7745c5c3_IsBuffer {
-					defer func() {
-						templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
-						if templ_7745c5c3_Err == nil {
-							templ_7745c5c3_Err = templ_7745c5c3_BufErr
-						}
-					}()
+		var templ_7745c5c3_Var2 string
+		templ_7745c5c3_Var2, templ_7745c5c3_Err = templ.JoinStringErrs(libraryLabel)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 9, Col: 34}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var2))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "</a> <span aria-hidden=\"true\">/</span> <a href=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var3 templ.SafeURL
+		templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinURLErrs("/videos/" + video.ID)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 11, Col: 33}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\" title=\"Back to watch\">Watch</a> <span aria-hidden=\"true\">/</span><h1 title=\"")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var4 string
+		templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.ResolveAttributeValue(video.Title)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 13, Col: 25}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var4)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		var templ_7745c5c3_Var5 string
+		templ_7745c5c3_Var5, templ_7745c5c3_Err = templ.JoinStringErrs(video.Title)
+		if templ_7745c5c3_Err != nil {
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 13, Col: 41}
+		}
+		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var5))
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "</h1></div>")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		return nil
+	})
+}
+
+func cutMetersToggle() templ.Component {
+	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
+		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
+		if templ_7745c5c3_CtxErr := ctx.Err(); templ_7745c5c3_CtxErr != nil {
+			return templ_7745c5c3_CtxErr
+		}
+		templ_7745c5c3_Buffer, templ_7745c5c3_IsBuffer := templruntime.GetBuffer(templ_7745c5c3_W)
+		if !templ_7745c5c3_IsBuffer {
+			defer func() {
+				templ_7745c5c3_BufErr := templruntime.ReleaseBuffer(templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err == nil {
+					templ_7745c5c3_Err = templ_7745c5c3_BufErr
 				}
-				ctx = templ.InitializeContext(ctx)
-				var templ_7745c5c3_Var4 string
-				templ_7745c5c3_Var4, templ_7745c5c3_Err = templ.JoinStringErrs(recordingsLabel)
-				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 14, Col: 20}
-				}
-				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var4))
-				if templ_7745c5c3_Err != nil {
-					return templ_7745c5c3_Err
-				}
-				return nil
-			})
-			templ_7745c5c3_Err = components.LinkButton("/videos", "ghost", "sm", "list", false).Render(templ.WithChildren(ctx, templ_7745c5c3_Var3), templ_7745c5c3_Buffer)
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-			return nil
-		})
-		templ_7745c5c3_Err = components.EditorToolbar("/videos/"+video.ID, "BACK TO WATCH", "", "", "").Render(templ.WithChildren(ctx, templ_7745c5c3_Var2), templ_7745c5c3_Buffer)
+			}()
+		}
+		ctx = templ.InitializeContext(ctx)
+		templ_7745c5c3_Var6 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var6 == nil {
+			templ_7745c5c3_Var6 = templ.NopComponent
+		}
+		ctx = templ.ClearChildren(ctx)
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 6, "<button type=\"button\" class=\"cut-meters-toggle\" aria-controls=\"audio-tools-container\" data-attr:aria-expanded=\"$_localMetersOpen ? 'true' : 'false'\" data-on:click=\"$_localMetersOpen = !$_localMetersOpen\" title=\"Audio meters, spectrum and loudness tools\">")
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = components.Icon("chart-column", "").Render(ctx, templ_7745c5c3_Buffer)
+		if templ_7745c5c3_Err != nil {
+			return templ_7745c5c3_Err
+		}
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "Meters</button>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -102,52 +146,36 @@ func CutVideoPane(video VideoDetail) templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var5 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var5 == nil {
-			templ_7745c5c3_Var5 = templ.NopComponent
+		templ_7745c5c3_Var7 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var7 == nil {
+			templ_7745c5c3_Var7 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
 		liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"flex-1 min-h-64 aspect-video md:aspect-auto md:min-h-0 relative bg-black border-2 border-white/10\"><video id=\"cutVideoPlayer\" class=\"absolute inset-0 w-full h-full object-contain\" preload=\"metadata\" playsinline data-remote-master=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "<div class=\"cut-picture flex-1 min-h-64 aspect-video md:aspect-auto md:min-h-0 relative bg-black border border-white/10\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var6 string
-		templ_7745c5c3_Var6, templ_7745c5c3_Err = templ.ResolveAttributeValue(map[bool]string{true: "1", false: "0"}[liveProduct])
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 27, Col: 75}
+		mime := "video/mp4"
+		if livedvr.IsPreview(video.ID, video.VideoPath) {
+			mime = "application/vnd.apple.mpegurl"
 		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var6)
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\"><source src=\"")
+		templ_7745c5c3_Err = components.RecordingVideo(video.ID, "cutVideoPlayer", mime, "", templ.Attributes{
+			"class":              "absolute inset-0 w-full h-full object-contain",
+			"data-remote-master": map[bool]string{true: "1", false: "0"}[liveProduct],
+		}).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var7 string
-		templ_7745c5c3_Var7, templ_7745c5c3_Err = templ.ResolveAttributeValue("/api/videos/" + video.ID + "/stream")
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 29, Col: 54}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var7)
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "<div class=\"absolute top-2 left-2 z-40 hidden flex flex-wrap items-center gap-2 bg-black/80 border border-white/20 p-2\" data-cut-crop-toolbar><span class=\"text-xs font-mono text-white/70\">Drag frame to move · drag corner to resize</span> <button type=\"button\" class=\"ghost-btn-sm\" data-on:click=\"window.cutEditor.cropOverlay.editing = !window.cutEditor.cropOverlay.editing; window.cutEditor.renderCropOverlay()\">Hide crop guides</button></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "\" type=\"video/mp4\"> <track kind=\"subtitles\" src=\"")
+		templ_7745c5c3_Err = components.VideoFilterPreview().Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		var templ_7745c5c3_Var8 string
-		templ_7745c5c3_Var8, templ_7745c5c3_Err = templ.ResolveAttributeValue("/api/videos/" + video.ID + "/captions.vtt")
-		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `video_cut_components.templ`, Line: 30, Col: 76}
-		}
-		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var8)
-		if templ_7745c5c3_Err != nil {
-			return templ_7745c5c3_Err
-		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\" srclang=\"en\" label=\"English\" default> Your browser does not support the video tag.</video><div class=\"absolute top-2 left-2 z-40 hidden flex flex-wrap items-center gap-2 bg-black/80 border border-white/20 p-2\" data-cut-crop-toolbar><span class=\"text-xs font-mono text-white/70\">Drag frame to move · drag corner to resize</span> <button type=\"button\" class=\"ghost-btn-sm\" data-on:click=\"window.cutEditor.cropOverlay.editing = !window.cutEditor.cropOverlay.editing; window.cutEditor.renderCropOverlay()\">Hide crop guides</button></div><!-- Filter preview overlay container - slots for vignette/text overlays --><div class=\"filter-preview-overlays\" data-filter-preview-overlays style=\"position:absolute;inset:0;pointer-events:none;z-index:5;display:none;\"><div data-overlay-vignette style=\"position:absolute;inset:0;display:none;\"></div><div data-overlay-text style=\"position:absolute;padding:0.5em;color:white;font-family:monospace;text-shadow:0 1px 3px rgba(0,0,0,0.8);display:none;\"></div></div><div class=\"absolute inset-0 z-30 pointer-events-none hidden\" data-cut-crop-layer><div class=\"absolute overflow-hidden pointer-events-none\" data-cut-crop-surface><div class=\"absolute border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] pointer-events-auto cursor-move touch-none\" data-cut-crop-rect><!-- Rule-of-thirds grid --><div class=\"absolute inset-0 pointer-events-none\"><div class=\"absolute top-0 bottom-0 w-px bg-white/20\" style=\"left: 33.3333%;\"></div><div class=\"absolute top-0 bottom-0 w-px bg-white/20\" style=\"left: 66.6667%;\"></div><div class=\"absolute left-0 right-0 h-px bg-white/20\" style=\"top: 33.3333%;\"></div><div class=\"absolute left-0 right-0 h-px bg-white/20\" style=\"top: 66.6667%;\"></div></div><!-- Resize handle (bottom-right corner) --><div class=\"absolute bottom-0 right-0 w-6 h-6 border-2 border-black bg-white cursor-nwse-resize pointer-events-auto touch-none\" data-cut-crop-handle title=\"Drag to resize crop\"></div></div></div></div></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<div class=\"absolute inset-0 z-30 pointer-events-none hidden\" data-cut-crop-layer><div class=\"absolute overflow-hidden pointer-events-none\" data-cut-crop-surface><div class=\"absolute border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] pointer-events-auto cursor-move touch-none\" data-cut-crop-rect><!-- Rule-of-thirds grid --><div class=\"absolute inset-0 pointer-events-none\"><div class=\"absolute top-0 bottom-0 w-px bg-white/20\" style=\"left: 33.3333%;\"></div><div class=\"absolute top-0 bottom-0 w-px bg-white/20\" style=\"left: 66.6667%;\"></div><div class=\"absolute left-0 right-0 h-px bg-white/20\" style=\"top: 33.3333%;\"></div><div class=\"absolute left-0 right-0 h-px bg-white/20\" style=\"top: 66.6667%;\"></div></div><!-- Resize handle (bottom-right corner) --><div class=\"absolute bottom-0 right-0 w-6 h-6 border-2 border-black bg-white cursor-nwse-resize pointer-events-auto touch-none\" data-cut-crop-handle title=\"Drag to resize crop\"></div></div></div></div></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -171,12 +199,12 @@ func CutClipInspector() templ.Component {
 			}()
 		}
 		ctx = templ.InitializeContext(ctx)
-		templ_7745c5c3_Var9 := templ.GetChildren(ctx)
-		if templ_7745c5c3_Var9 == nil {
-			templ_7745c5c3_Var9 = templ.NopComponent
+		templ_7745c5c3_Var8 := templ.GetChildren(ctx)
+		if templ_7745c5c3_Var8 == nil {
+			templ_7745c5c3_Var8 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "<div class=\"p-2\"><div data-cut-clip-inspector><div class=\"text-xs text-white/40 font-mono\" data-cut-clip-inspector-empty data-show=\"!$_selectedClipId\">Select a clip to edit</div><div class=\"space-y-2\" data-cut-clip-form data-show=\"$_selectedClipId\"></div></div></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 11, "<div class=\"p-2\"><div data-cut-clip-inspector><div class=\"text-xs text-white/40 font-mono\" data-cut-clip-inspector-empty data-show=\"!$_selectedClipId\">Select a clip from Clips to edit its title, timing or crop.</div><div class=\"space-y-2\" data-cut-clip-form data-show=\"$_selectedClipId\"></div></div></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

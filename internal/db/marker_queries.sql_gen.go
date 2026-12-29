@@ -163,6 +163,82 @@ func (q *Queries) GetMarker(ctx context.Context, id pgtype.UUID) (*Marker, error
 	return &i, err
 }
 
+const listFlaggedMoments = `-- name: ListFlaggedMoments :many
+SELECT m.id, m.video_id, m.timestamp, m.title, m.description, m.color, m.marker_type, m.duration, m.created_at, m.created_by, m.source, m.source_ref, v.title AS video_title
+FROM markers m
+JOIN videos v ON v.id = m.video_id
+WHERE m.source = 'user' AND m.source_ref = $1
+  AND v.deleted_at IS NULL
+  AND v.tenant_id = $2
+  AND ($3::uuid IS NULL OR m.video_id = $3)
+ORDER BY m.created_at DESC, m.id DESC
+LIMIT $5 OFFSET $4
+`
+
+type ListFlaggedMomentsParams struct {
+	FlagRef    string      `db:"flag_ref" json:"FlagRef"`
+	TenantID   pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	VideoID    pgtype.UUID `db:"video_id" json:"VideoID"`
+	PageOffset int32       `db:"page_offset" json:"PageOffset"`
+	PageLimit  int32       `db:"page_limit" json:"PageLimit"`
+}
+
+type ListFlaggedMomentsRow struct {
+	Marker     Marker `db:"marker" json:"Marker"`
+	VideoTitle string `db:"video_title" json:"VideoTitle"`
+}
+
+// ListFlaggedMoments
+//
+//	SELECT m.id, m.video_id, m.timestamp, m.title, m.description, m.color, m.marker_type, m.duration, m.created_at, m.created_by, m.source, m.source_ref, v.title AS video_title
+//	FROM markers m
+//	JOIN videos v ON v.id = m.video_id
+//	WHERE m.source = 'user' AND m.source_ref = $1
+//	  AND v.deleted_at IS NULL
+//	  AND v.tenant_id = $2
+//	  AND ($3::uuid IS NULL OR m.video_id = $3)
+//	ORDER BY m.created_at DESC, m.id DESC
+//	LIMIT $5 OFFSET $4
+func (q *Queries) ListFlaggedMoments(ctx context.Context, arg *ListFlaggedMomentsParams) ([]*ListFlaggedMomentsRow, error) {
+	rows, err := q.db.Query(ctx, listFlaggedMoments,
+		arg.FlagRef,
+		arg.TenantID,
+		arg.VideoID,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListFlaggedMomentsRow
+	for rows.Next() {
+		var i ListFlaggedMomentsRow
+		if err := rows.Scan(
+			&i.Marker.ID,
+			&i.Marker.VideoID,
+			&i.Marker.Timestamp,
+			&i.Marker.Title,
+			&i.Marker.Description,
+			&i.Marker.Color,
+			&i.Marker.MarkerType,
+			&i.Marker.Duration,
+			&i.Marker.CreatedAt,
+			&i.Marker.CreatedBy,
+			&i.Marker.Source,
+			&i.Marker.SourceRef,
+			&i.VideoTitle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMarkersByVideo = `-- name: ListMarkersByVideo :many
 SELECT id, video_id, timestamp, title, description, color, marker_type, duration, created_at, created_by, source, source_ref FROM markers
 WHERE video_id = $1

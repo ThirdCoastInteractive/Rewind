@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
 	"strings"
-	"thirdcoast.systems/rewind/internal/db"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"thirdcoast.systems/rewind/internal/db"
 )
 
 // AlignmentClaim is the immutable payload claimed by an alignment worker.
@@ -27,7 +29,61 @@ type AlignmentClaim struct {
 func ClaimAlignment(ctx context.Context, dbc *db.DatabaseConnection, workerID string) (*AlignmentClaim, error) {
 	var c AlignmentClaim
 	var result []byte
-	err := dbc.QueryRow(ctx, `WITH expired AS (UPDATE stitch_alignment_jobs SET status='pending',locked_by='',updated_at=now() WHERE status='processing' AND updated_at < now()-interval '10 minutes' RETURNING id), next AS (SELECT id FROM stitch_alignment_jobs WHERE status='pending' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE stitch_alignment_jobs j SET status='processing',locked_by=$1,updated_at=now() WHERE j.id=(SELECT id FROM next) RETURNING j.id,j.caption_id,j.status,j.language,j.model_version,j.alignment_key,j.owner_id::text,j.project_id::text,j.text,j.source_video_id,j.source_start_us,j.source_end_us,j.start_us,j.end_us,j.result`, workerID).Scan(&c.ID, &c.CaptionID, &c.Status, &c.Language, &c.ModelVersion, &c.AlignmentKey, &c.OwnerID, &c.ProjectID, &c.Text, &c.SourceVideoID, &c.SourceStartUS, &c.SourceEndUS, &c.StartUS, &c.EndUS, &result)
+	err := func() error {
+		v, err := sqlcQueries(dbc).AlignmentWorkerClaimAlignmentArgs(ctx, workerID)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&c.ID, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.CaptionID, v.CaptionID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.Status, v.Status); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.Language, v.Language); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.ModelVersion, v.ModelVersion); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.AlignmentKey, v.AlignmentKey); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.OwnerID, v.JOwnerID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.ProjectID, v.JProjectID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.Text, v.Text); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.SourceVideoID, v.SourceVideoID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.SourceStartUS, v.SourceStartUs); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.SourceEndUS, v.SourceEndUs); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.StartUS, v.StartUs); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&c.EndUS, v.EndUs); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&result, v.Result); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -37,13 +93,38 @@ func ClaimAlignment(ctx context.Context, dbc *db.DatabaseConnection, workerID st
 	return &c, nil
 }
 
+// touchAlignmentLease keeps a processing claim from being stolen while the
+// aligner is still working. The claim returns to pending after ten minutes
+// without an updated_at write, and nothing else writes during the job.
+func touchAlignmentLease(ctx context.Context, dbc *db.DatabaseConnection, id interface{}, workerID string) func() {
+	if dbc == nil || strings.TrimSpace(workerID) == "" {
+		return func() {}
+	}
+	touchCtx := context.WithoutCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				_, _ = dbc.Exec(touchCtx, `UPDATE stitch_alignment_jobs SET updated_at=now() WHERE id=$1 AND status='processing' AND locked_by=$2`, id, workerID)
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
+}
+
 // FinishAlignmentJob persists a worker result without changing the editor document.
 func FinishAlignmentJob(ctx context.Context, dbc *db.DatabaseConnection, id interface{}, status string, result any, workerError string) error {
 	b, e := json.Marshal(result)
 	if e != nil {
 		return e
 	}
-	_, e = dbc.Exec(ctx, `UPDATE stitch_alignment_jobs SET status=$2,result=$3,error=$4,locked_by='',updated_at=now() WHERE id=$1`, id, status, b, workerError)
+	e = sqlcQueries(dbc).AlignmentWorkerFinishAlignmentJobArgs(ctx, id, status, b, workerError)
 	return e
 }
 
@@ -70,10 +151,14 @@ func RunAlignmentWorker(ctx context.Context, dbc *db.DatabaseConnection, workerI
 				continue
 			}
 			if err := apply(ctx, claim, result); err != nil {
+				status := "error"
 				if strings.Contains(err.Error(), "stale alignment result") {
-					continue
+					status = "stale"
 				}
-				return err
+				if finishErr := FinishAlignmentJob(ctx, dbc, claim.ID, status, result, err.Error()); finishErr != nil {
+					return finishErr
+				}
+				continue
 			}
 			continue
 		}

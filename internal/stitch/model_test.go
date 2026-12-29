@@ -3,6 +3,7 @@ package stitch
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,33 @@ func TestTrimDoesNotDeleteCaptions(t *testing.T) {
 	n, _, e := Apply(d, []Operation{{Type: "trim_segment", TargetID: "a", StartUS: 2_000_000, EndUS: 7_000_000}})
 	if e != nil || len(n.Captions) != 1 || n.Segments[0].SourceInUS != 2_000_000 {
 		t.Fatalf("trim: %#v %v", n, e)
+	}
+}
+func TestUnknownOperationNamesTheValidTypes(t *testing.T) {
+	_, _, err := Apply(baseDoc(), []Operation{{Type: "not_a_real_op"}})
+	if err == nil || !strings.Contains(err.Error(), "not_a_real_op") || !strings.Contains(err.Error(), "trim_segment") || !strings.Contains(err.Error(), "set_title") || !strings.Contains(err.Error(), "style_teaser_captions") || !strings.Contains(err.Error(), "teaser_caption") {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateNamesInvalidGroupMember(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*Document)
+		want string
+	}{
+		{"timing", func(d *Document) { d.TimingLinks = []Group{{ID: "time-link", Members: []string{"a", "missing"}}} }, `invalid group member "missing" in timing group "time-link"`},
+		{"position", func(d *Document) {
+			d.PositionGroups = []Group{{ID: "position-link", Members: []string{"o", "missing"}}}
+		}, `invalid group member "missing" in position group "position-link"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := baseDoc()
+			tc.set(&d)
+			if err := Validate(d); err == nil || err.Error() != tc.want {
+				t.Fatalf("Validate() error=%v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 func TestApplyAtomicOnInvalid(t *testing.T) {
@@ -50,7 +78,7 @@ func TestLegacyRoundTripAndSnap(t *testing.T) {
 }
 
 func TestLegacyEncoderTimingAndPreservation(t *testing.T) {
-	raw := json.RawMessage(`[{"id":"a","type":"clip","video_id":"v","start_ts":"100","end_ts":"110","duration":"10","title":"A","gain_db":-2,"filters":[{"name":"look"}],"transition":null},{"id":"b","type":"clip","video_id":"v","start_ts":200,"end_ts":205,"duration":5,"title":"B","transition":{"type":"crossfade","duration":1,"curve":"smooth"}}]`)
+	raw := json.RawMessage(`[{"id":"a","type":"clip","video_id":"v","start_ts":"100","end_ts":"110","duration":"10","title":"A","gain_db":-2,"filters":[{"name":"look"}],"transition":null},{"id":"b","type":"clip","video_id":"v","start_ts":200,"end_ts":205,"duration":5,"title":"B","transition":{"type":"fade","duration":1,"curve":"smooth"}}]`)
 	d, err := FromLegacy("p", "mp4", "high", raw, json.RawMessage(`[{"name":"crop"}]`))
 	if err != nil {
 		t.Fatal(err)
@@ -104,8 +132,38 @@ func TestFromLegacyTitleCardKeepsGothicText(t *testing.T) {
 	}
 }
 
+func TestUpdateSegmentSynchronizesLegacyTitleFields(t *testing.T) {
+	raw := json.RawMessage(`[{"id":"title-1","type":"title","title":"Rodney Roode","text":"Rodney Roode","duration":4}]`)
+	d, err := FromLegacy("Project", "mp4", "high", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err := Apply(d, []Operation{{Type: "update_segment", TargetID: "title-1", Segment: &Segment{Text: "New title"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy map[string]any
+	if err = json.Unmarshal(updated.Segments[0].Legacy, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy["text"] != "New title" || legacy["title"] != "New title" {
+		t.Fatalf("canonical title fields are stale: %#v", legacy)
+	}
+	encoded, _, err := ToLegacy(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var segments []map[string]any
+	if err = json.Unmarshal(encoded, &segments); err != nil {
+		t.Fatal(err)
+	}
+	if segments[0]["text"] != "New title" || segments[0]["title"] != "New title" {
+		t.Fatalf("render legacy title fields are stale: %s", encoded)
+	}
+}
+
 func TestLegacyTransitionCannotExceedPreviousSegment(t *testing.T) {
-	raw := json.RawMessage(`[{"id":"a","start_ts":0,"duration":1},{"id":"b","start_ts":2,"duration":1,"transition":{"type":"crossfade","duration":2}}]`)
+	raw := json.RawMessage(`[{"id":"a","start_ts":0,"duration":1},{"id":"b","start_ts":2,"duration":1,"transition":{"type":"fade","duration":2}}]`)
 	if _, e := FromLegacy("", "", "", raw, nil); e == nil {
 		t.Fatal("expected overlap error")
 	}
@@ -146,6 +204,43 @@ func TestValidatePrimaryOverlapAndBounds(t *testing.T) {
 	}
 }
 
+func TestApplyRejectsUnsupportedTransitionKindWithChoices(t *testing.T) {
+	d := baseDoc()
+	d.Segments = []Segment{
+		{ID: "a", Type: "clip", DurationUS: 2_000_000, StartUS: 0},
+		{ID: "b", Type: "clip", DurationUS: 2_000_000, StartUS: 1_500_000, Transition: &Transition{Kind: "wipe", DurationUS: 500_000}},
+	}
+	_, _, err := Apply(d, nil)
+	if err == nil || !strings.Contains(err.Error(), "fade, fade_black") {
+		t.Fatalf("expected allowed transition kinds in error, got %v", err)
+	}
+}
+
+func TestApplyRejectsTransitionLongerThanEitherNeighbor(t *testing.T) {
+	d := baseDoc()
+	d.Segments = []Segment{
+		{ID: "a", Type: "clip", DurationUS: 300_000, StartUS: 0},
+		{ID: "b", Type: "clip", DurationUS: 1_000_000, StartUS: 0, Transition: &Transition{Kind: "fade", DurationUS: 400_000}},
+	}
+	if _, _, err := Apply(d, nil); err == nil {
+		t.Fatal("accepted transition longer than previous segment")
+	}
+}
+
+func TestApplyAllowsFirstSegmentFadeIn(t *testing.T) {
+	d := baseDoc()
+	d.Segments = []Segment{
+		{ID: "a", Type: "clip", DurationUS: 1_000_000, StartUS: 0, Transition: &Transition{Kind: "fade", DurationUS: 100_000}},
+	}
+	if _, _, err := Apply(d, nil); err != nil {
+		t.Fatalf("first-segment fade-in: %v", err)
+	}
+	d.Segments[0].Transition = &Transition{Kind: TransitionFadeBlack, DurationUS: 100_000, OutUS: 50_000}
+	if _, _, err := Apply(d, nil); err == nil || !strings.Contains(err.Error(), "out_us") {
+		t.Fatalf("expected first-segment out_us error, got %v", err)
+	}
+}
+
 func TestReorderDuplicateTrimTimeline(t *testing.T) {
 	d := baseDoc()
 	n, _, e := Apply(d, []Operation{{Type: "reorder_segments", TargetID: "b", BeforeID: "a"}})
@@ -177,6 +272,61 @@ func TestReorderTimingGroupConflictAtomic(t *testing.T) {
 		t.Fatalf("conflict not atomic: %#v %v", n, e)
 	}
 }
+func TestRemoveSegmentRippleAndStableSplit(t *testing.T) {
+	d := baseDoc()
+	d.Captions = append(d.Captions, Caption{ID: "cb", SegmentID: "b", Text: "later", StartUS: 11_000_000, EndUS: 12_000_000})
+	n, _, err := Apply(d, []Operation{{Type: "remove_segment", TargetID: "a"}})
+	if err != nil || len(n.Segments) != 1 || n.Segments[0].ID != "b" || n.Segments[0].StartUS != 0 {
+		t.Fatalf("ripple %#v %v", n.Segments, err)
+	}
+	if len(n.Captions) != 1 || n.Captions[0].StartUS != 1_000_000 || n.Captions[0].EndUS != 2_000_000 {
+		t.Fatalf("caption %#v", n.Captions)
+	}
+	off := false
+	n, _, err = Apply(d, []Operation{{Type: "remove_segment", TargetID: "a", Ripple: &off}})
+	if err != nil || n.Segments[0].ID != "b" || n.Segments[0].StartUS != 10_000_000 {
+		t.Fatalf("hole %#v %v", n.Segments, err)
+	}
+	n, _, err = Apply(baseDoc(), []Operation{{Type: "split_segment", TargetID: "a", DeltaUS: 4_000_000}})
+	if err != nil || len(n.Segments) < 2 || n.Segments[1].ID != "a-b" {
+		t.Fatalf("split id %#v %v", n.Segments, err)
+	}
+	n, _, err = Apply(n, []Operation{{Type: "split_segment", TargetID: "a", DeltaUS: 2_000_000}})
+	if err != nil || n.Segments[1].ID != "a-b2" {
+		t.Fatalf("second split %#v %v", n.Segments, err)
+	}
+	gain := -2.5
+	n, _, err = Apply(baseDoc(), []Operation{{Type: "normalize_segments", IDs: []string{"a", "b"}, GainDB: &gain}})
+	if err != nil || n.Segments[0].GainDB != -2.5 || n.Segments[1].GainDB != -2.5 {
+		t.Fatalf("gain %#v %v", n.Segments, err)
+	}
+	n, _, err = Apply(baseDoc(), []Operation{{Type: "update_segment", TargetID: "a", GainDB: &gain}})
+	if err != nil || n.Segments[0].GainDB != -2.5 || n.Segments[0].SourceInUS != 0 {
+		t.Fatalf("update gain %#v %v", n.Segments[0], err)
+	}
+	tooHot := 30.0
+	if _, _, err = Apply(baseDoc(), []Operation{{Type: "normalize_segments", IDs: []string{"a"}, GainDB: &tooHot}}); err == nil {
+		t.Fatal("accepted gain above 24")
+	}
+	measured := -20.0
+	n, _, err = Apply(baseDoc(), []Operation{{Type: "normalize_segments", IDs: []string{"a"}, MeasuredLUFS: &measured}})
+	if err != nil || n.Segments[0].GainDB != 6 {
+		t.Fatalf("measured gain %#v %v", n.Segments[0].GainDB, err)
+	}
+	explicit := 1.0
+	n, _, err = Apply(baseDoc(), []Operation{{Type: "normalize_segments", IDs: []string{"a"}, GainDB: &explicit, MeasuredLUFS: &measured}})
+	if err != nil || n.Segments[0].GainDB != 1 {
+		t.Fatalf("explicit gain %#v %v", n.Segments[0].GainDB, err)
+	}
+	over := -80.0
+	if _, _, err = Apply(baseDoc(), []Operation{{Type: "normalize_segments", IDs: []string{"a"}, MeasuredLUFS: &over}}); err == nil {
+		t.Fatal("accepted computed gain above 24")
+	}
+	if _, _, err = Apply(baseDoc(), []Operation{{Type: "normalize_segments", IDs: []string{"a"}}}); err == nil {
+		t.Fatal("accepted normalize without gain or measurement")
+	}
+}
+
 func TestRemoveSegmentRemovesAttachedCue(t *testing.T) {
 	d := baseDoc()
 	d.TimingLinks = []Group{{ID: "g", Members: []string{"a", "c"}}}

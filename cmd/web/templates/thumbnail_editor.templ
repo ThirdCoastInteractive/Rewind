@@ -1,0 +1,632 @@
+package templates
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/thumbview"
+)
+
+// ThumbnailEditorPage renders a project thumbnail editor with server-owned state.
+templ ThumbnailEditorPage(username string, data thumbview.Editor) {
+	@LayoutFullscreen("Thumbnail", username) {
+		@ThumbnailEditor(data)
+	}
+}
+
+// ThumbnailEditor renders the Datastar thumbnail authoring surface.
+templ ThumbnailEditor(data thumbview.Editor) {
+	<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/thumb-editor.css") }/>
+	<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/stitch-workspace.css") }/>
+	<style>
+		#thumb-editor.thumb-editor { --thumb-bg: var(--rw-canvas); --thumb-card: var(--rw-surface); --thumb-raised: var(--rw-raised); --thumb-line: var(--rw-line); --thumb-line-strong: var(--rw-line); --thumb-ink: var(--rw-ink); --thumb-muted: var(--rw-muted); --thumb-blue: var(--rw-accent); --sw-canvas: var(--rw-canvas); --sw-surface: var(--rw-surface); --sw-raised: var(--rw-raised); --sw-field: var(--rw-field); --sw-line: var(--rw-line); --sw-ink: var(--rw-ink); --sw-muted: var(--rw-muted); --sw-accent: var(--rw-accent); --sw-accent-soft: var(--rw-accent-soft); color: var(--rw-ink); background: var(--rw-canvas); }
+		#thumb-editor .thumb-back, #thumb-editor .thumb-check, #thumb-editor .thumb-tabs a, #thumb-editor .thumb-scrubber label, #thumb-editor .thumb-field, #thumb-editor .thumb-preview figcaption, #thumb-editor .thumb-precise-grid label, #thumb-editor .thumb-anchor-chips span { color: var(--rw-muted); }
+		#thumb-editor .thumb-heading h1 { color: var(--rw-ink); }
+		#thumb-editor .thumb-tabs a.is-active { color: var(--rw-ink); border-bottom-color: var(--rw-accent); }
+		#thumb-editor .thumb-canvas-wrap, #thumb-editor .thumb-canvas, #thumb-editor .thumb-suggestion, #thumb-editor .thumb-preview, #thumb-editor .thumb-preset, #thumb-editor .thumb-field select, #thumb-editor .thumb-field input, #thumb-editor .thumb-field textarea, #thumb-editor .thumb-color-chip, #thumb-editor .thumb-asset img, #thumb-editor .thumb-anchor-chips button, #thumb-editor .thumb-precise-grid input, #thumb-editor .thumb-layer-icon { background: var(--rw-field); color: var(--rw-ink); border-color: var(--rw-line); }
+		#thumb-editor .thumb-preset.is-active, #thumb-editor .thumb-layer-row.is-selected, #thumb-editor .thumb-anchor-chips button.is-active { background: var(--rw-accent-soft); border-color: var(--rw-accent); }
+		@media (max-width: 700px) { #thumb-editor .thumb-sidebar > .thumb-frame-effects { order: 4; width: 100%; } }
+		#thumb-editor .thumb-button.btn-secondary { color: var(--rw-ink); background: var(--rw-surface); border-color: var(--rw-line); font-weight: 500; }
+		#thumb-editor .thumb-button.btn-primary { color: var(--rw-canvas) !important; background: var(--rw-accent); border-color: var(--rw-accent); font-weight: 700; }
+		#thumb-editor .thumb-button:hover, #thumb-editor .thumb-suggestion:hover, #thumb-editor .thumb-layer-row button:hover { border-color: var(--rw-ink); }
+		#thumb-editor .thumb-errors:not(:empty) { border-color: var(--rw-line); background: var(--rw-accent-soft); color: var(--rw-ink); }
+		#thumb-editor .thumb-history-row { color: var(--rw-ink); }
+		#thumb-editor .thumb-history-row small { color: var(--rw-muted); }
+		#thumb-editor .thumb-variant-row { display: flex; gap: 0.75rem; align-items: flex-start; }
+		#thumb-editor .thumb-variant-row > * { flex: 1; min-width: 0; }
+		#thumb-editor .thumb-variant-pair { display: flex; flex-direction: column; gap: 0.35rem; }
+		#thumb-editor .thumb-checker { background-color: var(--rw-field); background-image: linear-gradient(45deg, var(--rw-line) 25%, transparent 25%), linear-gradient(-45deg, var(--rw-line) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--rw-line) 75%), linear-gradient(-45deg, transparent 75%, var(--rw-line) 75%); background-size: 1rem 1rem; background-position: 0 0, 0 0.5rem, 0.5rem -0.5rem, -0.5rem 0; }
+		#thumb-editor .thumb-canvas-layer.layer-plate .thumb-frame-image { object-fit: cover; width: 100%; height: 100%; }
+		#thumb-editor .thumb-canvas-layer.layer-clipart .thumb-frame-image { object-fit: contain; width: 100%; height: 100%; }
+		#thumb-editor .thumb-canvas-layer.is-hidden { opacity: 0.35; }
+		#thumb-editor .thumb-job-error { color: var(--rw-ink); }
+	</style>
+	<div id="thumb-editor" class="thumb-editor bg-canvas text-ink" data-thumb-editor data-project-id={ data.ProjectID } data-thumbnail-id={ data.ThumbnailID } data-thumb-size={ data.SizePreset } data-rev={ strconv.Itoa(data.Rev) } data-readonly={ strconv.FormatBool(data.ReadOnly) } data-signals={ fmt.Sprintf("{thumbRev:%d,thumbEditJSON:'',thumbSelected:%d,thumbSpec:'',thumbRetryNote:'',thumbStyleKey:'',thumbStyleInherits:'',thumbGenPrompt:'',thumbGenMode:'background',thumbGenSeed:0,thumbGenWidth:1024,thumbGenHeight:576,thumbGenVideo:''}", data.Rev, selectedThumbLayer(data.Layers)) } data-on:thumb-select="$thumbSelected = evt.detail.index" data-on:datastar-fetch__document={ fmt.Sprintf("if (evt.detail.type === 'error' && evt.detail.el?.closest('#thumb-editor') && ['409','422'].includes(evt.detail.argsRaw?.status)) @get('%s', {retry:'never'})", data.RefreshURL) }>
+		if data.AutoNudge && data.RepairURL != "" {
+			<div id="thumb-auto-nudge" hidden data-init={ "@post('" + data.RepairURL + "?auto=1', {retry:'never'})" }></div>
+		}
+		<header class="thumb-topbar stitch-topbar">
+			<a href={ "/stitch/" + data.ProjectID } class="thumb-back stitch-back">
+				@components.Icon("arrow-left", "")
+				STITCH
+			</a>
+			<div class="thumb-heading"><span class="thumb-crumb">STITCH / { data.Name }</span><h1>Thumbnail maker</h1></div><span class="thumb-rev" role="status">rev { strconv.Itoa(data.Rev) }</span>
+			<div class="thumb-top-actions">
+				<button type="button" class="thumb-button btn btn-secondary btn-sm" data-on:click={ "@get('" + data.HistoryURL + "', {retry:'never'})" }>History</button>
+				if data.PinnedCoverStub {
+					<span class="thumb-muted">Cover is pinned</span>
+				} else {
+					<button type="button" class="thumb-button btn btn-primary btn-sm" data-indicator:thumb-rendering data-on:click={ "@post('" + data.RenderURL + "', {retry:'never'})" }>Render JPEG</button>
+				}
+			</div>
+		</header>
+		<nav class="stitch-workspace-nav thumb-tabs" aria-label="Stitch project sections"><a class="stitch-workspace-nav-link" href={ "/stitch/" + data.ProjectID + "#edit" }>Edit</a><a class="stitch-workspace-nav-link" href={ "/stitch/" + data.ProjectID + "#sources" }>Sources</a><a class="stitch-workspace-nav-link" href={ "/stitch/" + data.ProjectID + "#captions" }>Captions</a><a class="stitch-workspace-nav-link is-active" href={ "/stitch/projects/" + data.ProjectID + "/thumbnail#thumbnail" } aria-current="page">Thumbnail</a><a class="stitch-workspace-nav-link" href={ "/stitch/" + data.ProjectID + "#layers" }>Layers</a><a class="stitch-workspace-nav-link" href={ "/stitch/" + data.ProjectID + "#assist" }>Assist</a><a class="stitch-workspace-nav-link" href={ "/stitch/" + data.ProjectID + "#youtube" }>YouTube</a></nav>
+		<div class="thumb-layout">
+			<main class="thumb-main">
+				if data.PinnedCoverStub && data.PinnedCoverURL != "" {
+					<section id="thumb-pinned-cover" class="thumb-card">
+						<div class="thumb-section-head"><div><h2>Pinned cover</h2><p>This document is the template placeholder. The image below is the cover publish uses. Rendering this document does not replace it.</p></div></div>
+						<a href={ templ.SafeURL(data.PinnedCoverURL) }><img src={ templ.SafeURL(data.PinnedCoverURL) } alt="Pinned cover" decoding="async"/></a>
+					</section>
+				}
+				<section class="thumb-canvas-card">
+					<div class="thumb-section-head">
+						<div><h2>Canvas</h2><p>Drag to place. Shorts photos and text nudge into the safe zone on open and on save. The server renders the final JPEG.</p></div>
+						<div class="thumb-canvas-actions">
+							<label class="thumb-check"><input type="checkbox" checked?={ data.SafeZoneOn } data-on:change={ "@post('" + data.SafeZoneURL + "?enabled=' + (el.checked ? '1' : '0'), {retry:'never'})" }/> Safe-zone overlay</label>
+							if data.SizePreset == "short" {
+								<button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ "@post('" + data.RepairURL + "', {retry:'never'})" }>Repair safe zone…</button>
+							}
+							if thumbFrameCount(data.Layers) < 3 {
+								<button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ thumbLayerPost(data, "frame") }>
+									@components.Icon("plus", "")
+									Frame
+								</button>
+							}
+							<button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ thumbLayerPost(data, "text") }>
+								@components.Icon("plus", "")
+								Text
+							</button>
+							<button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ thumbLayerPost(data, "bar") }>
+								@components.Icon("plus", "")
+								Bar
+							</button>
+						</div>
+					</div>
+					<div class="thumb-canvas-wrap">
+						<div id="thumb-canvas" class="thumb-canvas" tabindex="0" aria-label="Thumbnail canvas" data-thumb-canvas data-rev={ strconv.Itoa(data.Rev) } data-output-width={ strconv.Itoa(data.Width) } data-output-height={ strconv.Itoa(data.Height) } style={ fmt.Sprintf("aspect-ratio:%d/%d", max(data.Width, 1), max(data.Height, 1)) }>
+							for _, layer := range data.Layers {
+								@ThumbnailCanvasLayer(data, layer)
+							}
+							if data.SafeZoneOn && data.SizePreset == "short" {
+								<div class="thumb-safe-zone" aria-label="Shorts safe zone"></div>
+							}
+							<div class="thumb-guides" data-thumb-guides aria-hidden="true"><i data-guide="v"></i><i data-guide="h"></i><span data-snap-label></span></div>
+							if len(data.Layers) == 0 {
+								<div class="thumb-empty">Choose a layout or add a frame to begin.</div>
+							}
+						</div>
+					</div>
+					<div id="thumb-scrubber" class="thumb-scrubber"><label>Frame time <input type="range" min="0" max={ fmt.Sprintf("%.3f", data.ScrubberMax) } step="0.1" value="0" aria-label="Frame time" data-thumb-scrub/></label><output data-thumb-time>00:00</output><button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-suggesting data-on:click={ "@get('" + data.SuggestURL + "', {retry:'never'})" }>Suggest frames</button></div>
+					<div id="thumb-suggested" class="thumb-suggested" aria-label="Suggested frames">
+						for _, item := range data.Suggestions {
+							<button type="button" class="thumb-suggestion" aria-label={ "Use frame at " + formatThumbTime(item.Time) + " " + item.Tag } data-thumb-suggest data-video={ item.VideoID } data-time={ fmt.Sprintf("%.3f", item.Time) }>
+								<img src={ templ.SafeURL(item.FrameURL) } alt=""/>
+								<span><b>{ formatThumbTime(item.Time) }</b><i class={ "thumb-tag tag-" + item.Tag }>{ item.Tag }</i></span>
+							</button>
+						}
+						if len(data.Suggestions) == 0 {
+							<p class="thumb-muted">No frame suggestions have been generated. Choose “Suggest frames” to analyze this project’s source media.</p>
+						}
+					</div>
+				</section>
+				<section id="thumb-generate" class="thumb-card">
+					<div class="thumb-section-head"><div><h2>Generate plate</h2><p>Backgrounds and clipart only. Photographs stay the original frames.</p></div></div>
+					<label class="thumb-field">Prompt<textarea data-bind="thumbGenPrompt" rows="3" placeholder="neon casino night, no people"></textarea></label>
+					<div class="thumb-row">
+						<label class="thumb-field">Mode<select data-bind="thumbGenMode"><option value="background" selected>Background</option><option value="clipart">Clipart</option></select></label>
+						<label class="thumb-field">Seed<input type="number" data-bind="thumbGenSeed" value="0"/></label>
+						<label class="thumb-field">Width<input type="number" data-bind="thumbGenWidth" value="1024"/></label>
+						<label class="thumb-field">Height<input type="number" data-bind="thumbGenHeight" value="576"/></label>
+					</div>
+					if data.GenerateURL != "" {
+						<button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-generating data-on:click={ "@post('" + data.GenerateURL + "', {retry:'never', filterSignals:{include:/^thumbGen/}})" }>Generate</button>
+					}
+				</section>
+				@ThumbnailJob(data.ImageJob)
+				if data.JobStreamURL != "" {
+					<div id="thumb-job-stream" hidden data-init={ fmt.Sprintf("@get('%s', {retry:'always', filterSignals:{include:/^$/}})", data.JobStreamURL) }></div>
+				}
+				<details id="thumb-server-previews" class="thumb-preview-card thumb-secondary-output" data-preserve-attr="open">
+					<summary class="thumb-section-head"><div><h2>Server previews</h2><p>Rendered at each target size.</p></div><span class="thumb-rev">rev { strconv.Itoa(data.Rev) }</span></summary>
+					<div id="thumb-preview-row" class="thumb-preview-row">
+						for _, preview := range data.Previews {
+							@ThumbnailPreview(preview)
+						}
+					</div>
+				</details>
+				<details id="thumb-assets" class="thumb-assets-card thumb-secondary-output">
+					<summary class="thumb-section-head"><div><h2>Rendered assets</h2><p>Set a rendered image as the project thumbnail.</p></div></summary>
+					<div class="thumb-variant-row">
+						@projectVariantPair(data, "A")
+						<details class="thumb-variant-disclosure">
+							<summary>Variant B</summary>
+							@projectVariantPair(data, "B")
+						</details>
+						<details class="thumb-variant-disclosure">
+							<summary>Variant C</summary>
+							@projectVariantPair(data, "C")
+						</details>
+					</div>
+					<div class="thumb-asset-grid">
+						for _, asset := range data.Assets {
+							@ThumbnailAsset(data, asset)
+						}
+					</div>
+				</details>
+				<div id="thumb-errors" class="thumb-errors" role="alert" aria-live="polite">
+					for _, message := range data.Errors {
+						<p>{ message }</p>
+					}
+				</div>
+				<section id="thumb-history" class="thumb-history" aria-label="Thumbnail history">
+					<details>
+						<summary>History and undo</summary>
+						<div class="thumb-history-list">
+							for _, item := range data.History {
+								<div class="thumb-history-row"><span>rev { strconv.Itoa(item.Rev) } · { item.Summary }</span><span>{ item.Author } <small>{ item.Kind }</small> · { item.At }</span></div>
+							}
+						</div>
+						<div class="thumb-row"><button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ "@post('" + data.UndoURL + "', {retry:'never'})" }>Undo</button><button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ "@post('" + data.RedoURL + "', {retry:'never'})" }>Redo</button></div>
+					</details>
+				</section>
+			</main>
+			<aside class="thumb-sidebar">
+				<details id="thumb-presets" class="thumb-card thumb-advanced">
+					<summary>Output size</summary>
+					<div class="thumb-preset-list">
+						<button type="button" class={ thumbPresetClass(data.SizePreset, "yt") } aria-pressed={ strconv.FormatBool(data.SizePreset == "yt") } data-indicator:thumb-saving data-on:click={ "@post('" + data.CreateURL + "?size=yt&layout=" + data.Layout + "&style=" + data.StyleKey + "', {retry:'never'})" }><span>YouTube</span><small>1280 × 720</small></button>
+						<button type="button" class={ thumbPresetClass(data.SizePreset, "long") } aria-pressed={ strconv.FormatBool(data.SizePreset == "long") } data-indicator:thumb-saving data-on:click={ "@post('" + data.CreateURL + "?size=long&layout=" + data.Layout + "&style=" + data.StyleKey + "', {retry:'never'})" }><span>Long-form</span><small>1920 × 1080</small></button>
+						<button type="button" class={ thumbPresetClass(data.SizePreset, "short") } aria-pressed={ strconv.FormatBool(data.SizePreset == "short") } data-indicator:thumb-saving data-on:click={ "@post('" + data.CreateURL + "?size=short&layout=stack916&style=" + data.StyleKey + "', {retry:'never'})" }><span>Shorts</span><small>1080 × 1920</small></button>
+					</div>
+					<p class="thumb-muted">JPEG under 2 MB · hard edges only · no blur</p>
+				</details>
+				<details id="thumb-style" class="thumb-card thumb-advanced">
+					<summary>Style preset</summary>
+					<label class="thumb-field">
+						Preset
+						<select data-indicator:thumb-saving data-on:change={ "@post('" + data.StyleURL + "?style=' + encodeURIComponent(el.value), {retry:'never'})" }>
+							for _, style := range data.Styles {
+								<option value={ style.Key } selected?={ style.Selected }>{ style.Label }</option>
+							}
+						</select>
+					</label>
+					for _, style := range data.Styles {
+						if style.Selected && style.Detail != "" {
+							<p class="thumb-style-detail">{ style.Detail }</p>
+						}
+					}
+					for _, style := range data.Styles {
+						if style.Selected {
+							<div class="thumb-chip-row"><span class="thumb-color-chip" style={ "--chip:" + style.Fill }>Fill</span><span class="thumb-color-chip" style={ "--chip:" + style.Box }>Box</span><span class="thumb-color-chip" style={ "--chip:" + style.Accent }>Accent</span></div>
+						}
+					}
+					<label class="thumb-field">Save current preset as<input data-bind="thumbStyleKey" placeholder="my-style"/></label>
+					<label class="thumb-field">Inherits (optional)<input data-bind="thumbStyleInherits" placeholder={ data.StyleKey }/></label>
+					<div class="thumb-row"><button type="button" class="thumb-button btn btn-secondary btn-sm" data-on:click={ "@post('" + data.StyleURL + "?save=1', {retry:'never'})" }>Save as preset</button><button type="button" class="thumb-button btn btn-secondary btn-sm" data-on:click={ "@post('" + data.StyleURL + "?reset=1', {retry:'never'})" }>Reset</button></div>
+				</details>
+				<section id="thumb-layout-control" class="thumb-card"><h2>Layout</h2><label class="thumb-field">Composition<select data-indicator:thumb-saving data-on:change={ "@post('" + data.LayoutURL + "?layout=' + encodeURIComponent(el.value), {retry:'never'})" }><option value="split" selected?={ data.Layout == "split" }>2-shot split</option><option value="subject_big" selected?={ data.Layout == "subject_big" }>Subject big + host box</option><option value="stack916" selected?={ data.Layout == "stack916" }>9:16 stack</option></select></label><p class="thumb-muted">Built from approved layouts and real source frames.</p></section>
+				<section id="thumb-layers" class="thumb-card">
+					<div class="thumb-section-head"><h2>Layers</h2><span class="thumb-muted">{ strconv.Itoa(len(data.Layers)) }</span></div>
+					<div class="thumb-layer-list">
+						for _, layer := range reverseThumbLayers(data.Layers) {
+							@ThumbnailLayerRow(data, layer)
+						}
+					</div>
+					<div class="thumb-anchor-chips" role="group" aria-label="Place selected layer"><span>Place at</span><button type="button" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?anchor=left_panel', {retry:'never'})", data.ThumbnailID) }>Left panel</button><button type="button" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?anchor=right_panel', {retry:'never'})", data.ThumbnailID) }>Right panel</button><button type="button" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?anchor=face_box', {retry:'never'})", data.ThumbnailID) }>Face box</button><button type="button" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?anchor=fill', {retry:'never'})", data.ThumbnailID) }>Fill</button><button type="button" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?anchor=center', {retry:'never'})", data.ThumbnailID) }>Centre</button><button type="button" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?anchor=clear', {retry:'never'})", data.ThumbnailID) }>Clear anchor</button></div>
+				</section>
+				<section id="thumb-library" class="thumb-card">
+					<div class="thumb-section-head"><h2>Library</h2><span class="thumb-muted">Save is not the cover</span></div>
+					<div class="thumb-row">
+						<label class="thumb-field">Kind<select data-thumb-library-kind><option value="clipart">Clipart</option><option value="plate">Plate</option></select></label>
+						<label class="thumb-field">PNG<input type="file" accept="image/png" data-thumb-library-file/></label>
+					</div>
+					<p class="thumb-muted" data-thumb-library-note></p>
+					<div class="thumb-asset-grid">
+						for _, tile := range data.Library {
+							<article class="thumb-asset">
+								<div class="thumb-checker"><img src={ templ.SafeURL(tile.URL) } alt={ tile.Title } decoding="async"/></div>
+								<div><b>{ tile.Title }</b><span>{ tile.Kind }</span><span>{ thumbLibraryMeta(tile) }</span></div>
+								if data.AddLayerURL != "" && (tile.Kind == "plate" || tile.Kind == "clipart") {
+									<button type="button" class="thumb-button btn btn-secondary btn-sm" aria-label={ "Insert " + tile.Title } data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@post('%s?type=%s&library_version_id=%s', {retry:'never'})", data.AddLayerURL, tile.Kind, tile.VersionID) }>Insert</button>
+								}
+							</article>
+						}
+					</div>
+					if len(data.Library) == 0 {
+						<p class="thumb-muted">No plates or clipart yet. Generate one, then insert the saved version.</p>
+					}
+				</section>
+				for _, layer := range data.Layers {
+					if layer.Type == "frame" {
+						<section id={ fmt.Sprintf("thumb-frame-effects-%d", layer.Index) } class="thumb-card thumb-frame-effects" data-show={ fmt.Sprintf("$thumbSelected === %d", layer.Index) }>
+							<h2>Selected frame</h2>
+							<div class="thumb-anchor-chips" role="group" aria-label="Background">
+								<span>Background</span>
+								<button type="button" class={ thumbEffectClass(layer.Mask == "") } aria-pressed={ strconv.FormatBool(layer.Mask == "") } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,mask:''}") }>Keep</button>
+								<button type="button" class={ thumbEffectClass(layer.Mask == "face") } aria-pressed={ strconv.FormatBool(layer.Mask == "face") } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,mask:'face'}") }>Face</button>
+								<button type="button" class={ thumbEffectClass(layer.Mask == "subject") } aria-pressed={ strconv.FormatBool(layer.Mask == "subject") } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,mask:'subject'}") }>Subject</button>
+							</div>
+							<label class="thumb-field">
+								Bobblehead head scale
+								<input type="range" min="1.15" max="2.4" step="0.05" value={ thumbBobbleValue(layer.HeadScale) } aria-label="Bobblehead head scale" data-indicator:thumb-saving data-on:change={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,head_scale:Number(el.value)}") }/>
+							</label>
+							<div class="thumb-anchor-chips" role="group" aria-label="Pop preset">
+								<span>Pop</span>
+								<button type="button" class={ thumbEffectClass(layer.Pop == "sticker") } aria-pressed={ strconv.FormatBool(layer.Pop == "sticker") } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,pop:'sticker'}") }>Sticker</button>
+								<button type="button" class={ thumbEffectClass(layer.Pop == "shout") } aria-pressed={ strconv.FormatBool(layer.Pop == "shout") } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,pop:'shout'}") }>Shout</button>
+								<button type="button" class={ thumbEffectClass(layer.Pop == "float") } aria-pressed={ strconv.FormatBool(layer.Pop == "float") } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,pop:'float'}") }>Float</button>
+							</div>
+						</section>
+					}
+				}
+				<section id="thumb-text" class="thumb-card"><h2>Text and color</h2><div class="thumb-chip-row"><button type="button" class="thumb-color-chip" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?colour_key=fill', {retry:'never'})", data.ThumbnailID) }>Fill</button><button type="button" class="thumb-color-chip" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?colour_key=fill2', {retry:'never'})", data.ThumbnailID) }>Fill 2</button><button type="button" class="thumb-color-chip" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?colour_key=box', {retry:'never'})", data.ThumbnailID) }>Box</button><button type="button" class="thumb-color-chip" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/' + $thumbSelected + '?colour_key=accent', {retry:'never'})", data.ThumbnailID) }>Accent</button></div><p class="thumb-muted">Double-click text on the canvas to edit. Drag corners to resize.</p></section>
+				<details class="thumb-card thumb-advanced"><summary>Import approved spec</summary><form method="post" action={ templ.SafeURL(data.ImportURL) } data-on:submit__prevent={ "@post('" + data.ImportURL + "', {retry:'never'})" }><label class="thumb-field">Spec JSON<textarea name="spec" rows="4" placeholder="Paste an approved thumbnail spec" data-bind="thumbSpec"></textarea></label><label class="thumb-field">Explicit source mappings (JSON)<textarea rows="2" placeholder={ `{"legacy-source-name":"video-uuid","4010":"video-uuid"}` } data-bind="thumbSources"></textarea></label><label class="thumb-check"><input type="checkbox" data-bind="thumbConvertLegacy"/> Convert legacy layers (including replacing bgblur with an unblurred real frame)</label><button type="submit" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-importing>Import spec</button></form><p class="thumb-muted">Conversion and source repair run only when selected and use only the source mappings above. Shorts safe-zone repair is a separate action.</p><p>{ data.ImportMessage }</p></details>
+				<details class="thumb-card thumb-advanced">
+					<summary>Request revision</summary>
+					<p class="thumb-muted">Request a revision from the authoring bot.</p>
+					<form data-on:submit__prevent={ "@post('" + data.RetryURL + "', {retry:'never'})" }>
+						<label class="thumb-field">Optional note<input data-bind="thumbRetryNote" value={ data.RetryNote } placeholder="Text covers his face"/></label>
+						<button type="submit" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-requesting>Try again</button>
+						if data.RetryStatus != "" {
+							<p class="thumb-retry-status">{ data.RetryStatus }</p>
+						}
+					</form>
+					<div class="thumb-retry-list" aria-label="Revision request status">
+						for _, request := range data.RetryRequests {
+							<article class="thumb-retry-row">
+								<div>
+									<b>{ request.Status }</b><span>{ request.RequestedAt } · target author { request.TargetAuthorKind }</span>
+									if request.Note != "" {
+										<p>{ request.Note }</p>
+									}
+									if request.Resolution != "" {
+										<p>{ request.Resolution }</p>
+									}
+								</div>
+								if request.NewTargetID != "" && request.NewTargetID != "00000000-0000-0000-0000-000000000000" {
+									<a href={ templ.SafeURL(fmt.Sprintf("/stitch/projects/%s/thumbnail?thumbnail_id=%s", data.ProjectID, request.NewTargetID)) }>Open revision</a>
+								}
+							</article>
+						}
+					</div>
+				</details>
+				<details class="thumb-card thumb-precise">
+					<summary>Precise (numbers)</summary>
+					<p class="thumb-muted">For exact placement. Direct canvas manipulation is the main control.</p>
+					for _, layer := range data.Layers {
+						@ThumbnailPrecise(data, layer)
+					}
+				</details>
+			</aside>
+		</div>
+	</div>
+	<script src={ versionedAsset(ctx, "/static/dist/thumb-canvas.js") }></script>
+}
+
+templ ThumbnailCanvasLayer(data thumbview.Editor, layer thumbview.Layer) {
+	<div id={ fmt.Sprintf("thumb-canvas-layer-%d", layer.Index) } class={ "thumb-canvas-layer layer-" + layer.Type + thumbSelectedClass(layer.Selected) + thumbHiddenClass(layer.Visible) } data-thumb-layer data-thumb-index={ strconv.Itoa(layer.Index) } data-thumb-type={ layer.Type } data-thumb-anchor={ layer.Anchor } data-thumb-xy={ fmt.Sprintf("%.2f,%.2f", layer.XYX, layer.XYY) } data-face-x={ fmt.Sprintf("%.2f", layer.FaceX) } data-face-y={ fmt.Sprintf("%.2f", layer.FaceY) } data-face-width={ fmt.Sprintf("%.2f", layer.FaceWidth) } data-face-height={ fmt.Sprintf("%.2f", layer.FaceHeight) } data-thumb-box={ fmt.Sprintf("%.2f,%.2f,%.2f,%.2f", layer.X, layer.Y, layer.Width, layer.Height) } data-thumb-crop={ fmt.Sprintf("%.2f,%.2f,%.2f,%.2f", layer.CropX, layer.CropY, layer.CropX1, layer.CropY1) } data-thumb-patch-url={ fmt.Sprintf("/stitch/thumbnails/%s/layers/%d", data.ThumbnailID, layer.Index) } data-on:thumb-patch="$thumbEditJSON = JSON.stringify(evt.detail); @patch(el.dataset.thumbPatchUrl, {retry:'never'})" style={ fmt.Sprintf("left:%.4f%%;top:%.4f%%;width:%.4f%%;height:%.4f%%;--layer-border:%s;--layer-color:%s", percentage(layer.X, data.Width), percentage(layer.Y, data.Height), percentage(layer.Width, data.Width), percentage(layer.Height, data.Height), layer.BorderColor, layer.Color) } aria-label={ fmt.Sprintf("%s layer %d", layer.Type, layer.Index+1) } tabindex="0">
+		if layer.Type == "frame" {
+			<div class="thumb-frame-viewport"><img class="thumb-frame-image" src={ templ.SafeURL(layer.FrameURL) } alt="" draggable="false" decoding="async" style={ thumbnailFrameCrop(layer) }/></div>
+		}
+		if layer.Type == "plate" || layer.Type == "clipart" {
+			<div class="thumb-checker thumb-frame-viewport">
+				if layer.ImageURL != "" {
+					<img class="thumb-frame-image" src={ templ.SafeURL(layer.ImageURL) } alt="" draggable="false" decoding="async"/>
+				}
+			</div>
+		}
+		if layer.Type == "text" {
+			<span class="thumb-layer-text" data-thumb-text contenteditable={ strconv.FormatBool(layer.Editable) } data-thumb-words={ layer.Text } data-font-size={ strconv.Itoa(max(layer.FontSize, 1)) } style={ thumbnailFontSize(layer.FontSize, data.Width) }>
+				if len(layer.Words) > 0 {
+					for _, word := range layer.Words {
+						<span class={ "thumb-word color-" + word.ColorKey } data-color-key={ word.ColorKey }>{ word.Text }</span>
+					}
+				} else {
+					{ layer.Text }
+				}
+			</span>
+		}
+		if layer.Type == "bar" {
+			<span class="thumb-layer-bar" aria-hidden="true"></span>
+		}
+		if layer.Role != "" {
+			<span class="thumb-layer-role">{ layer.Role }</span>
+		}
+		if layer.Provenance == "photo" {
+			<span class="thumb-layer-role">photo</span>
+		}
+		if layer.Provenance == "generated" {
+			<span class="thumb-layer-role">{ thumbGeneratedLabel(layer) }</span>
+		}
+		if layer.Type == "frame" {
+			<button type="button" class="thumb-crop-handle" data-thumb-crop-handle aria-label="Pan or zoom crop" title="Pan or zoom crop">
+				@components.Icon("up-down-left-right", "")
+			</button>
+		}
+		for _, handle := range []string{"nw","n","ne","e","se","s","sw","w"} {
+			<i class={ "thumb-handle handle-" + handle } data-thumb-handle={ handle } aria-hidden="true"></i>
+		}
+	</div>
+}
+
+templ ThumbnailLayerRow(data thumbview.Editor, layer thumbview.Layer) {
+	<div class={ "thumb-layer-row" + thumbSelectedClass(layer.Selected) } data-thumb-select-layer={ strconv.Itoa(layer.Index) }>
+		<button type="button" class="thumb-layer-select" aria-pressed={ strconv.FormatBool(layer.Selected) } data-attr:aria-pressed={ fmt.Sprintf("$thumbSelected === %d ? 'true' : 'false'", layer.Index) } aria-label={ fmt.Sprintf("Select layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) }><span aria-hidden="true" class={ "thumb-layer-icon icon-" + layer.Type }>{ strings.ToUpper(layer.Type[:min(len(layer.Type), 1)]) }</span><span>{ thumbnailLayerLabel(layer) }</span></button>
+		<button type="button" title="Move layer up" aria-label={ fmt.Sprintf("Move layer up, layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-thumb-move="up" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/%d?move=up', {retry:'never'})", data.ThumbnailID, layer.Index) }>
+			@components.Icon("arrow-up", "")
+		</button>
+		<button type="button" title="Move layer down" aria-label={ fmt.Sprintf("Move layer down, layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-thumb-move="down" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@patch('/stitch/thumbnails/%s/layers/%d?move=down', {retry:'never'})", data.ThumbnailID, layer.Index) }>
+			@components.Icon("arrow-down", "")
+		</button>
+		<button type="button" title="Delete layer" aria-label={ fmt.Sprintf("Delete layer, layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-thumb-delete data-indicator:thumb-saving data-on:click={ fmt.Sprintf("@delete('/stitch/thumbnails/%s/layers/%d', {retry:'never'})", data.ThumbnailID, layer.Index) }>
+			@components.Icon("xmark", "")
+		</button>
+		if layer.Locked {
+			<button type="button" title="Unlock layer" aria-label={ fmt.Sprintf("Unlock layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,locked:false}") }>Unlock</button>
+		} else {
+			<button type="button" title="Lock layer" aria-label={ fmt.Sprintf("Lock layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,locked:true}") }>Lock</button>
+		}
+		if layer.Visible {
+			<button type="button" title="Hide layer" aria-label={ fmt.Sprintf("Hide layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,visible:false}") }>Hide</button>
+		} else {
+			<button type="button" title="Show layer" aria-label={ fmt.Sprintf("Show layer %d, %s", layer.Index+1, thumbnailLayerLabel(layer)) } data-indicator:thumb-saving data-on:click={ thumbFramePatch(data.ThumbnailID, layer.Index, "{rev:$thumbRev,visible:true}") }>Show</button>
+		}
+	</div>
+}
+
+// ThumbnailJob is the plate or clipart job beside the canvas.
+// Generate and the job stream patch only this element.
+templ ThumbnailJob(job thumbview.ImageJob) {
+	<section id="thumb-job" class="thumb-card" role="status">
+		<div class="thumb-section-head">
+			<div><h2>Image job</h2><p>{ thumbJobStatus(job) }</p></div>
+			if job.Steps > 0 {
+				<span class="thumb-rev">{ strconv.Itoa(job.Step) } / { strconv.Itoa(job.Steps) }</span>
+			}
+		</div>
+		if job.Error != "" {
+			<p class="thumb-job-error">{ job.Error }</p>
+		}
+		if thumbJobCancellable(job) {
+			<button type="button" class="thumb-button btn btn-secondary btn-sm" data-on:click={ "@post('" + job.CancelURL + "', {retry:'never', filterSignals:{include:/^$/}})" }>Cancel</button>
+		}
+	</section>
+}
+
+templ ThumbnailPrecise(data thumbview.Editor, layer thumbview.Layer) {
+	<div class="thumb-precise-grid" data-precise-index={ strconv.Itoa(layer.Index) } data-show={ fmt.Sprintf("$thumbSelected === %d", layer.Index) }>
+		<label>time<input type="number" step="0.1" value={ fmt.Sprintf("%.3f", layer.Time) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,t:Number(el.value)}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", data.ThumbnailID, layer.Index) }/></label>
+		if layer.Type == "text" {
+			<label>x<input type="number" value={ fmt.Sprintf("%.0f", layer.X) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,xy:[Number(el.value)+%g,%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", textAnchorOffset(layer), layer.XYY, data.ThumbnailID, layer.Index) }/></label>
+			<label>y<input type="number" value={ fmt.Sprintf("%.0f", layer.Y) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,xy:[%g,Number(el.value)]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.XYX, data.ThumbnailID, layer.Index) }/></label>
+			<label>width<input type="number" value={ fmt.Sprintf("%.0f", layer.Width) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,maxw:Number(el.value)}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", data.ThumbnailID, layer.Index) }/></label>
+			<label>height<input type="number" value={ fmt.Sprintf("%.0f", layer.Height) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,size:Number(el.value)/1.15}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", data.ThumbnailID, layer.Index) }/></label>
+			<label>size<input type="number" value={ strconv.Itoa(layer.FontSize) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,size:Number(el.value)}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", data.ThumbnailID, layer.Index) }/></label>
+			<label>max width<input type="number" value={ strconv.Itoa(layer.MaxWidth) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,maxw:Number(el.value)}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", data.ThumbnailID, layer.Index) }/></label>
+		} else {
+			<label>x<input type="number" value={ fmt.Sprintf("%.0f", layer.X) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,box:[Number(el.value),%g,%g,%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.Y, layer.Width, layer.Height, data.ThumbnailID, layer.Index) }/></label>
+			<label>y<input type="number" value={ fmt.Sprintf("%.0f", layer.Y) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,box:[%g,Number(el.value),%g,%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.X, layer.Width, layer.Height, data.ThumbnailID, layer.Index) }/></label>
+			<label>width<input type="number" value={ fmt.Sprintf("%.0f", layer.Width) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,box:[%g,%g,Number(el.value),%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.X, layer.Y, layer.Height, data.ThumbnailID, layer.Index) }/></label>
+			<label>height<input type="number" value={ fmt.Sprintf("%.0f", layer.Height) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,box:[%g,%g,%g,Number(el.value)]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.X, layer.Y, layer.Width, data.ThumbnailID, layer.Index) }/></label>
+		}
+		if layer.Type == "frame" {
+			<button type="button" class="thumb-button btn btn-secondary btn-sm" data-indicator:thumb-saving data-on:click={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,reset_crop:true}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", data.ThumbnailID, layer.Index) }>Reset crop</button>
+			<label>crop x0<input type="number" step="1" value={ fmt.Sprintf("%.0f", layer.CropX) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,crop:[Number(el.value),%g,%g,%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.CropY, layer.CropX1, layer.CropY1, data.ThumbnailID, layer.Index) }/></label>
+			<label>crop y0<input type="number" step="1" value={ fmt.Sprintf("%.0f", layer.CropY) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,crop:[%g,Number(el.value),%g,%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.CropX, layer.CropX1, layer.CropY1, data.ThumbnailID, layer.Index) }/></label>
+			<label>crop x1<input type="number" step="1" value={ fmt.Sprintf("%.0f", layer.CropX1) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,crop:[%g,%g,Number(el.value),%g]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.CropX, layer.CropY, layer.CropY1, data.ThumbnailID, layer.Index) }/></label>
+			<label>crop y1<input type="number" step="1" value={ fmt.Sprintf("%.0f", layer.CropY1) } data-indicator:thumb-saving data-on:change={ fmt.Sprintf("$thumbEditJSON = JSON.stringify({rev:$thumbRev,crop:[%g,%g,%g,Number(el.value)]}); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", layer.CropX, layer.CropY, layer.CropX1, data.ThumbnailID, layer.Index) }/></label>
+		}
+	</div>
+}
+
+templ ThumbnailPreview(preview thumbview.Preview) {
+	{{ signal := "$thumbPreview" + preview.Size }}
+	{{ requested := signal + " === " + strconv.Quote(preview.URL) }}
+	<figure class="thumb-preview" data-preview-size={ preview.Size } data-signals__ifmissing={ "{thumbPreview" + preview.Size + ":''}" }>
+		<button type="button" class="thumb-button btn btn-secondary btn-sm" data-show={ "!(" + requested + ")" } data-on:click={ signal + " = " + strconv.Quote(preview.URL) }>Render { preview.Label } preview</button>
+		<img data-show={ requested } data-attr:src={ requested + " ? " + strconv.Quote(preview.URL) + " : null" } decoding="async" alt={ preview.Label + " thumbnail preview" }/>
+		<figcaption><span>{ preview.Width } × { preview.Height }</span><span>{ preview.SafeStatus }</span><span>{ preview.Bytes } B</span></figcaption>
+	</figure>
+}
+
+// projectVariantPair is the title plus set/clear actions for one thumbnail variant.
+// A is shown open. B and C stay inside closed disclosures.
+templ projectVariantPair(data thumbview.Editor, variant string) {
+	<div class="thumb-variant-pair" data-variant={ variant }>
+		<h3>Variant { variant }</h3>
+		<label class="thumb-field">Title<input type="text" name={ "variant_title_" + variant } data-variant-title={ variant }/></label>
+		<div class="thumb-row">
+			<button type="button" class="thumb-button btn btn-secondary btn-sm" aria-label={ "Set as project thumbnail for variant " + variant } data-on:click={ fmt.Sprintf("@post('%s?thumbnail_id=%s&variant=%s&title=' + encodeURIComponent((document.querySelector('[data-variant-title=%s]') || {}).value || ''), {retry:'never'})", data.SetProjectURL, data.ThumbnailID, variant, variant) }>Set as project thumbnail</button>
+			<button type="button" class="thumb-button btn btn-secondary btn-sm" aria-label={ "Clear variant " + variant } data-on:click={ fmt.Sprintf("@post('%s?clear=1&variant=%s', {retry:'never'})", data.SetProjectURL, variant) }>Clear</button>
+		</div>
+	</div>
+}
+
+templ ThumbnailAsset(data thumbview.Editor, asset thumbview.Asset) {
+	<article class="thumb-asset">
+		<a href={ templ.SafeURL(asset.URL) } download><img src={ templ.SafeURL(asset.URL) } alt={ asset.Name } loading="lazy" decoding="async"/></a>
+		<div><b>{ asset.Name }</b><span>{ asset.Width } × { asset.Height } · { asset.Bytes } B</span></div>
+		if asset.IsProjectThumbnail {
+			<span class="thumb-muted">Current project thumbnail</span>
+		} else if asset.CanSet {
+			<button type="button" class="thumb-button btn btn-secondary btn-sm" disabled?={ asset.Status != "rendered" } data-on:click={ fmt.Sprintf("@post('%s?thumbnail_id=%s', {retry:'never'})", data.SetProjectURL, data.ThumbnailID) }>Set as project thumbnail</button>
+		}
+		<button type="button" class="thumb-button btn btn-secondary btn-sm" data-on:click={ fmt.Sprintf("@post('%s', {retry:'never'})", data.RetryURL) }>Try again</button>
+	</article>
+}
+
+// thumbLayerPost is an absolute Datastar POST for ＋ Frame / Text / Bar.
+// A loaded thumbnail posts to its layers route. Otherwise it posts to project create.
+func thumbLayerPost(data thumbview.Editor, kind string) string {
+	target := strings.TrimSpace(data.AddLayerURL)
+	key := "type"
+	if target == "" {
+		key = "layer"
+		target = strings.TrimSpace(data.CreateURL)
+		if target == "" {
+			target = "/stitch/projects/" + data.ProjectID + "/thumbnails"
+		}
+	}
+	if !strings.HasPrefix(target, "/") && !strings.Contains(target, "://") {
+		target = "/" + strings.TrimPrefix(target, "/")
+	}
+	sep := "?"
+	if strings.Contains(target, "?") {
+		sep = "&"
+	}
+	return "@post('" + target + sep + key + "=" + kind + "', {retry:'never'})"
+}
+
+func thumbFrameCount(layers []thumbview.Layer) int {
+	n := 0
+	for _, layer := range layers {
+		if layer.Type == "frame" {
+			n++
+		}
+	}
+	return n
+}
+func selectedThumbLayer(layers []thumbview.Layer) int {
+	for _, layer := range layers {
+		if layer.Selected {
+			return layer.Index
+		}
+	}
+	return -1
+}
+func percentage(value float64, total int) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return value / float64(total) * 100
+}
+func thumbSelectedClass(selected bool) string {
+	if selected {
+		return " is-selected"
+	}
+	return ""
+}
+
+func thumbnailFrameCrop(layer thumbview.Layer) string {
+	width, height := layer.CropX1-layer.CropX, layer.CropY1-layer.CropY
+	if width <= 0 || height <= 0 {
+		return "width:100%;height:100%;left:0;top:0"
+	}
+	width, height = max(1, width), max(1, height)
+	return fmt.Sprintf("width:%g%%;height:%g%%;left:%g%%;top:%g%%", 192000/width, 108000/height, -100*layer.CropX/width, -100*layer.CropY/height)
+}
+func thumbPresetClass(current, preset string) string {
+	if current == preset {
+		return "thumb-preset is-active"
+	}
+	return "thumb-preset"
+}
+func thumbEffectClass(active bool) string {
+	if active {
+		return "is-active"
+	}
+	return ""
+}
+func thumbBobbleValue(scale float64) string {
+	if scale == 0 || scale == 1 {
+		scale = 1.85
+	}
+	return strconv.FormatFloat(scale, 'f', 2, 64)
+}
+func thumbFramePatch(thumbnailID string, index int, object string) string {
+	return fmt.Sprintf("$thumbEditJSON = JSON.stringify(%s); @patch('/stitch/thumbnails/%s/layers/%d',{retry:'never'})", object, thumbnailID, index)
+}
+func thumbHiddenClass(visible bool) string {
+	if visible {
+		return ""
+	}
+	return " is-hidden"
+}
+func thumbJobStatus(job thumbview.ImageJob) string {
+	if strings.TrimSpace(job.Status) == "" {
+		return "idle"
+	}
+	return job.Status
+}
+func thumbJobCancellable(job thumbview.ImageJob) bool {
+	switch thumbJobStatus(job) {
+	case "idle", "succeeded", "cancelled", "failed", "error":
+		return false
+	}
+	return strings.TrimSpace(job.ID) != "" && strings.TrimSpace(job.CancelURL) != ""
+}
+func thumbGeneratedLabel(layer thumbview.Layer) string {
+	parts := []string{"generated"}
+	if layer.ModelID != "" {
+		parts = append(parts, layer.ModelID)
+	}
+	if layer.Seed != "" {
+		parts = append(parts, "seed "+layer.Seed)
+	}
+	return strings.Join(parts, " · ")
+}
+func thumbLibraryMeta(tile thumbview.LibraryTile) string {
+	parts := []string{}
+	if tile.ModelID != "" {
+		parts = append(parts, tile.ModelID)
+	}
+	if tile.Seed != "" {
+		parts = append(parts, "seed "+tile.Seed)
+	}
+	return strings.Join(parts, " · ")
+}
+func reverseThumbLayers(layers []thumbview.Layer) []thumbview.Layer {
+	out := make([]thumbview.Layer, len(layers))
+	for i := range layers {
+		out[len(layers)-1-i] = layers[i]
+	}
+	return out
+}
+func formatThumbTime(seconds float64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	m := int(seconds) / 60
+	s := int(seconds) % 60
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+func thumbnailLayerLabel(layer thumbview.Layer) string {
+	if layer.Type == "text" && layer.Text != "" {
+		return layer.Text
+	}
+	if layer.Role != "" {
+		return layer.Role
+	}
+	if layer.Type == "" {
+		return "Layer"
+	}
+	return strings.ToUpper(layer.Type[:1]) + layer.Type[1:]
+}
+func textAnchorOffset(layer thumbview.Layer) float64 {
+	switch layer.Anchor {
+	case "center":
+		return layer.Width / 2
+	case "right":
+		return layer.Width
+	default:
+		return 0
+	}
+}
+func thumbnailFontSize(fontSize, outputWidth int) string {
+	if outputWidth <= 0 {
+		outputWidth = 1280
+	}
+	return fmt.Sprintf("font-size:%.4fcqw", 100*float64(max(fontSize, 1))/float64(outputWidth))
+}

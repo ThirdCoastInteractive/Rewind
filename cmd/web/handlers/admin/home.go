@@ -106,7 +106,14 @@ func HandleAdminHomePage(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		}
 		metrics.ChartDataJSON = string(chartJSON)
 
-		return templates.AdminHome(username, alertType, alertMsg, metrics, jobStatuses).Render(c.Request().Context(), c.Response())
+		webhookNote := ""
+		if n, err := q.CountFailureDisabledWebhooks(ctx); err != nil {
+			slog.Error("failed to count disabled webhooks", "error", err)
+		} else if n > 0 {
+			webhookNote = "A webhook was turned off after repeated delivery failures. Open Webhooks to review it."
+		}
+
+		return templates.AdminHome(username, alertType, alertMsg, metrics, jobStatuses, webhookNote).Render(c.Request().Context(), c.Response())
 	}
 }
 

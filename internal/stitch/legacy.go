@@ -3,8 +3,13 @@ package stitch
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 )
+
+// SourceTimeUS rounds recording timestamps to the nearest microsecond. Truncating a
+// float difference can make an exact boundary one microsecond short.
+func SourceTimeUS(seconds float64) int64 { return int64(math.Round(seconds * 1e6)) }
 
 // FromLegacy imports encoder stitch segments, separating source time from project placement.
 func FromLegacy(title, format, quality string, segments, filters json.RawMessage) (Document, error) {
@@ -25,6 +30,9 @@ func FromLegacy(title, format, quality string, segments, filters json.RawMessage
 		_ = json.Unmarshal(m["clip_id"], &s.ClipID)
 		_ = json.Unmarshal(m["export_job_id"], &s.ExportJobID)
 		_ = json.Unmarshal(m["text"], &s.Text)
+		if g, ok := number(m["gain_db"]); ok {
+			s.GainDB = g
+		}
 		if s.Type == "title" && s.Text == "" {
 			_ = json.Unmarshal(m["title"], &s.Text)
 		}
@@ -47,8 +55,8 @@ func FromLegacy(title, format, quality string, segments, filters json.RawMessage
 		if endOK && end >= a {
 			z = end - a
 		}
-		s.SourceInUS = int64(a * 1e6)
-		s.DurationUS = int64(z * 1e6)
+		s.SourceInUS = SourceTimeUS(a)
+		s.DurationUS = SourceTimeUS(z)
 		if s.DurationUS <= 0 {
 			return d, errLegacy
 		}
@@ -62,7 +70,7 @@ func FromLegacy(title, format, quality string, segments, filters json.RawMessage
 			var kind string
 			_ = json.Unmarshal(t["type"], &kind)
 			if td > 0 {
-				over := int64(td * 1e6)
+				over := SourceTimeUS(td)
 				if i == 0 || over > prevDuration || over > s.DurationUS {
 					return d, fmt.Errorf("transition overlap exceeds range")
 				}
@@ -104,7 +112,12 @@ func ToLegacy(d Document) (json.RawMessage, json.RawMessage, error) {
 		put("video_id", s.VideoID)
 		put("clip_id", s.ClipID)
 		put("export_job_id", s.ExportJobID)
-		if s.Text != "" {
+		if s.Type == "title" {
+			// Keep both legacy spellings in sync. Old title cards may still carry
+			// a stale title field that some consumers inspect directly.
+			put("text", s.Text)
+			put("title", s.Text)
+		} else if s.Text != "" {
 			put("text", s.Text)
 		}
 		if s.Layout != nil {
@@ -113,6 +126,9 @@ func ToLegacy(d Document) (json.RawMessage, json.RawMessage, error) {
 		put("start_ts", float64(s.SourceInUS)/1e6)
 		put("end_ts", float64(s.SourceInUS+s.DurationUS)/1e6)
 		put("duration", float64(s.DurationUS)/1e6)
+		if s.GainDB != 0 {
+			put("gain_db", s.GainDB)
+		}
 		if s.Transition != nil {
 			tr := map[string]json.RawMessage{}
 			if old, ok := m["transition"]; ok {

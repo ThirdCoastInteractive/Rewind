@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -32,7 +33,15 @@ func openStitchTest(t *testing.T) (*db.DatabaseConnection, pgtype.UUID, pgtype.U
 		}
 		name = requested
 	}
-	p, err := application.OpenDBPoolWithRetry(ctx, config.Config{DatabaseDSN: "postgres://rewind_test:disposable-test-only@127.0.0.1:15439/" + name + "?sslmode=disable", DatabaseRetries: 1})
+	dsn := "postgres://rewind_test:disposable-test-only@127.0.0.1:15439/" + name + "?sslmode=disable"
+	if raw := os.Getenv("REWIND_EDITORIAL_TEST_URL"); raw != "" && os.Getenv("STITCH_TEST_DATABASE") == "" {
+		u, e := url.Parse(raw)
+		if e != nil || u.Hostname() != "127.0.0.1" || !regexp.MustCompile(`^/rewind_test(_[a-z0-9_]+)?$`).MatchString(u.Path) {
+			t.Fatal("expected a local disposable rewind_test database")
+		}
+		dsn = raw
+	}
+	p, err := application.OpenDBPoolWithRetry(ctx, config.Config{DatabaseDSN: dsn, DatabaseRetries: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

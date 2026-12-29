@@ -1,0 +1,92 @@
+package templates
+
+import (
+	"fmt"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+type VideoShowOption struct{ ID, Name string }
+type VideoShowLink struct{ ID, Name, Source, EpisodeNumber, EpisodeDate, Confidence string }
+type VideoShowForm struct {
+	Loaded      bool
+	Links       []VideoShowLink
+	Options     []VideoShowOption
+	ChannelName string
+	Query       string
+	Notice      string
+}
+
+templ videoShowForm(video VideoDetail) {
+	if video.Show.Loaded {
+		@VideoShowEditor(video.ID, video.Show)
+	}
+}
+
+templ VideoShowEditor(videoID string, form VideoShowForm) {
+	<div id="video-shows" class="rounded border border-white/15 bg-white/[.02] p-3 font-sans" data-signals="{videoShowID: '', videoShowEpisode: '', videoShowDate: ''}">
+		<div class="flex items-center gap-2"><span class="text-xs uppercase tracking-wide text-muted">Shows</span><span class="grow"></span><span class="text-xs text-muted">Link the shows that this video features.</span></div>
+		<div class="mt-3 flex flex-wrap gap-2">
+			for _, link := range form.Links {
+				<span class="inline-flex items-center gap-2 rounded-full border border-white/25 px-3 py-1 text-xs">
+					<a class="hover:underline" href={ templ.SafeURL("/creators/" + link.ID) }>{ link.Name }</a>
+					if link.EpisodeNumber != "" {
+						<span class="text-white/50">#{ link.EpisodeNumber }</span>
+					}
+					if link.EpisodeDate != "" {
+						<span class="text-white/50">{ link.EpisodeDate }</span>
+					}
+					<span class="text-white/40">{ link.Source }{ videoShowConfidence(link.Confidence) }</span>
+					if link.Source != "channel" {
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "icon", PendingSignal: "videoShowRemove", PendingLabel: "…"}, templ.Attributes{"aria-label": "Remove " + link.Name, "data-on:click": fmt.Sprintf("@post('/videos/%s/shows/remove', {payload: {show_creator_id: '%s'}})", videoID, link.ID)}) {
+							{ "×" }
+						}
+					}
+				</span>
+				if link.Source == "channel" {
+					<p class="w-full text-xs text-muted">
+						Channel default: { link.Name }. Used only while no explicit show is linked.
+					</p>
+				}
+			}
+			if len(form.Links)==0 {
+				<p class="text-xs text-muted">No show linked. Channel default: { form.ChannelName }. Used only while no show is linked.</p>
+			}
+		</div>
+		if form.Notice != "" {
+			<p class="mt-2 text-xs text-red-300" role="status">{ form.Notice }</p>
+		}
+		<div class="mt-3 grid max-w-3xl grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_9rem_auto]">
+			@components.SearchField("video-show-query-"+videoID, "Find a show", "Find a show", form.Query, templ.Attributes{"data-on:input__debounce.250ms": fmt.Sprintf("@get('/videos/%s/show-options?q=' + encodeURIComponent(evt.target.value))", videoID)})
+			<input class="form-input" type="number" min="0" name="episode_number" placeholder="Episode #" data-bind="videoShowEpisode"/>
+			<input class="form-input" type="date" name="episode_date" aria-label="Air date" data-bind="videoShowDate"/>
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", PendingSignal: "videoShowLink", PendingLabel: "Linking…"}, templ.Attributes{"data-on:click": fmt.Sprintf("@post('/videos/%s/shows', {payload: {show_creator_id: $videoShowID, episode_number: String($videoShowEpisode), episode_date: $videoShowDate}})", videoID)}) {
+				{ "Link show" }
+			}
+		</div>
+		<div class="mt-2">
+			@VideoShowOptions(videoID, form.Options)
+		</div>
+	</div>
+}
+
+templ VideoShowOptions(videoID string, options []VideoShowOption) {
+	<div id="video-show-options" class="max-h-32 overflow-auto">
+		for _, option := range options {
+			<label class="flex cursor-pointer items-center gap-2 border-b border-white/10 px-2 py-1 text-sm hover:bg-white/5">
+				<input type="radio" name="videoShowChoice" value={ option.ID } data-bind="videoShowID"/>
+				<span>{ option.Name }</span>
+			</label>
+		}
+		if len(options)==0 {
+			<p class="px-2 py-1 text-xs text-muted">Type a show name.</p>
+		}
+	</div>
+}
+
+func videoShowConfidence(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	return " · " + raw
+}

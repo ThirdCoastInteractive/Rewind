@@ -32,13 +32,53 @@ DELETE FROM context_windows WHERE id = sqlc.arg(id);
 SELECT id FROM context_windows WHERE id=sqlc.arg(id) FOR UPDATE;
 
 -- name: GetContextWindow :one
-SELECT cw.*, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+SELECT cw.*, (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM transcript_fingerprint(cw.video_id)
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale
 FROM context_windows cw JOIN videos v ON v.id = cw.video_id
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
 WHERE cw.id = sqlc.arg(id);
 
 -- name: ListContextWindowsForVideo :many
-SELECT cw.*, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+WITH fingerprint AS MATERIALIZED (
+    SELECT transcript_fingerprint(sqlc.arg(video_id)::uuid) AS transcript_hash
+    WHERE EXISTS (
+        SELECT 1 FROM context_windows candidate
+        WHERE candidate.video_id = sqlc.arg(video_id)
+          AND NOT candidate.stale
+          AND (sqlc.narg('start_ts')::float8 IS NULL OR candidate.end_ts >= sqlc.narg('start_ts'))
+          AND (sqlc.narg('end_ts')::float8 IS NULL OR candidate.start_ts <= sqlc.narg('end_ts'))
+    )
+)
+SELECT cw.*, (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM f.transcript_hash
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale,
+       COALESCE(a.status, 'pending') AS clip_judgment_status,
+       COALESCE(a.provider, '') AS clip_judgment_provider,
+       COALESCE(a.rank, 0)::float8 AS clip_judgment_rank,
+       COALESCE(a.judgments, '{}'::jsonb) AS clip_judgment_judgments,
+       COALESCE(a.features, '{}'::jsonb) AS clip_judgment_features
 FROM context_windows cw JOIN videos v ON v.id = cw.video_id
+CROSS JOIN fingerprint f
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
+LEFT JOIN LATERAL (
+    SELECT ca.status, ca.provider, ca.rank, ca.judgments, ca.features
+    FROM context_window_analyses ca
+    WHERE ca.window_id = cw.id
+      AND ca.status = 'succeeded'
+      AND ca.start_ts = cw.start_ts AND ca.end_ts = cw.end_ts
+      AND ca.transcript_hash = CASE WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN s.transcript_hash ELSE f.transcript_hash END
+    ORDER BY ca.updated_at DESC
+    LIMIT 1
+) a ON TRUE
 WHERE cw.video_id = sqlc.arg(video_id)
   AND cw.stale = FALSE
   AND (sqlc.narg('start_ts')::float8 IS NULL OR cw.end_ts >= sqlc.narg('start_ts'))
@@ -47,10 +87,17 @@ ORDER BY cw.start_ts, cw.end_ts, cw.created_at;
 
 -- name: SearchContextWindows :many
 SELECT cw.*, v.title AS video_title, v.uploader, v.media,
-       (cw.transcript_version <> v.transcript_version) AS evidence_stale,
+       (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM transcript_fingerprint(cw.video_id)
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale,
        ts_rank_cd(cw.search, to_tsquery('simple', sqlc.arg(tsquery))) AS rank
 FROM context_windows cw
 JOIN videos v ON v.id = cw.video_id
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
 LEFT JOIN channels ch ON ch.id = v.channel_row_id
 WHERE cw.search @@ to_tsquery('simple', sqlc.arg(tsquery))
   AND cw.stale = FALSE
@@ -60,7 +107,41 @@ ORDER BY rank DESC, cw.updated_at DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListContextWindowsForVideos :many
-SELECT cw.*, (cw.transcript_version <> v.transcript_version) AS evidence_stale
+WITH requested_videos AS MATERIALIZED (
+    SELECT DISTINCT video_id
+    FROM unnest(sqlc.arg(video_ids)::uuid[]) AS requested(video_id)
+), fingerprints AS MATERIALIZED (
+    SELECT rv.video_id, transcript_fingerprint(rv.video_id) AS transcript_hash
+    FROM requested_videos rv
+    WHERE EXISTS (
+        SELECT 1 FROM context_windows candidate
+        WHERE candidate.video_id = rv.video_id AND NOT candidate.stale
+    )
+)
+SELECT cw.*, (
+  CASE
+    WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN cw.stale
+    WHEN s.id IS NOT NULL THEN s.transcript_hash IS DISTINCT FROM f.transcript_hash
+    ELSE cw.transcript_version <> v.transcript_version
+  END
+)::boolean AS evidence_stale,
+       COALESCE(a.status, 'pending') AS clip_judgment_status,
+       COALESCE(a.provider, '') AS clip_judgment_provider,
+       COALESCE(a.rank, 0)::float8 AS clip_judgment_rank,
+       COALESCE(a.judgments, '{}'::jsonb) AS clip_judgment_judgments,
+       COALESCE(a.features, '{}'::jsonb) AS clip_judgment_features
 FROM context_windows cw JOIN videos v ON v.id=cw.video_id
+LEFT JOIN fingerprints f ON f.video_id = cw.video_id
+LEFT JOIN context_window_sets s ON s.id = cw.set_id
+LEFT JOIN LATERAL (
+    SELECT ca.status, ca.provider, ca.rank, ca.judgments, ca.features
+    FROM context_window_analyses ca
+    WHERE ca.window_id = cw.id
+      AND ca.status = 'succeeded'
+      AND ca.start_ts = cw.start_ts AND ca.end_ts = cw.end_ts
+      AND ca.transcript_hash = CASE WHEN v.ingest_open AND s.input_hash LIKE 'live-context:%' THEN s.transcript_hash ELSE f.transcript_hash END
+    ORDER BY ca.updated_at DESC
+    LIMIT 1
+) a ON TRUE
 WHERE cw.video_id=ANY(sqlc.arg(video_ids)::uuid[]) AND NOT cw.stale
 ORDER BY cw.video_id,cw.start_ts;

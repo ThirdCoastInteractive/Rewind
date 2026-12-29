@@ -13,6 +13,14 @@ import (
 // LocalSession connects to the same tool registry as /mcp without issuing a token.
 // The initiating account is checked again on every request, including tool calls.
 func LocalSession(ctx context.Context, dbc *db.DatabaseConnection, userID pgtype.UUID) (*mcpsdk.ClientSession, error) {
+	return scopedSession(ctx, dbc, userID, &db.APIToken{UserID: userID, Name: "local", Scopes: []string{"mcp:read", "mcp:write"}})
+}
+
+func scopedSession(ctx context.Context, dbc *db.DatabaseConnection, userID pgtype.UUID, credential *db.APIToken) (*mcpsdk.ClientSession, error) {
+	return scopedSessionWithCreator(ctx, dbc, userID, credential, "rewind-assistant")
+}
+
+func scopedSessionWithCreator(ctx context.Context, dbc *db.DatabaseConnection, userID pgtype.UUID, credential *db.APIToken, creator string) (*mcpsdk.ClientSession, error) {
 	srv := newServer(dbc)
 	sessionID := uuid.NewString()
 	if existing := sessionFrom(ctx); existing.ID != "" {
@@ -24,7 +32,8 @@ func LocalSession(ctx context.Context, dbc *db.DatabaseConnection, userID pgtype
 			if err != nil || !user.Enabled {
 				return nil, fmt.Errorf("account is unavailable")
 			}
-			ctx = withToken(ctx, &db.APIToken{UserID: userID, Name: "local", Scopes: []string{"mcp:read", "mcp:write"}})
+			ctx = withToken(ctx, credential)
+			ctx = context.WithValue(ctx, editorialCreatorKey{}, creator)
 			ctx = withSession(ctx, sessionInfo{
 				ID:            sessionID,
 				ClientName:    "rewind-assistant",

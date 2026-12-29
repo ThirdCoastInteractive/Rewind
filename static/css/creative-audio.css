@@ -1,0 +1,62 @@
+/* Audio-specific layout. Shared controls, panel surfaces, and focus rings
+   come from components.css. */
+.au-workspace, .au-workspace .ui-panel-body, .au-workspace .ui-disclosure-body, .au-stack, #au-lane-editor {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  min-width:0;
+  gap:.875rem;
+}
+.au-workspace :is(.ui-toolbar,.au-fields,.au-take) {
+  display:flex;
+  gap:.625rem;
+  flex-wrap:wrap;
+  align-items:center;
+  min-width:0;
+}
+.au-fields:has(.ui-field) { align-items:flex-end }
+.au-workspace .au-fields>.ui-field { flex:1 1 10rem; max-width:24rem }
+.au-workspace .au-fields>.ui-field:has(input[type=number]) { flex:0 1 7.5rem }
+.au-workspace :is(.ui-panel-body,.ui-disclosure-body)>.ui-button { align-self:flex-start }
+.au-workspace .ui-button { min-width:0; overflow-wrap:anywhere }
+.au-workspace .ui-button i { margin:0 }
+.au-workspace :is(input[type=checkbox],input[type=range]) { accent-color:var(--rw-ink) }
+.au-workspace label:has(input[type=checkbox]) { display:inline-flex; align-items:center; gap:.375rem }
+.au-workspace .ui-field { min-width:0; gap:.375rem }
+.au-workspace .ui-panel, .au-workspace audio, .au-workspace :is(.ui-control,.ui-field) { max-width:100%; min-width:0 }
+.au-workspace .ui-panel-title { font-size:.9375rem }
+.au-workspace :is(.ui-toolbar, .au-fields) > * { min-width:0; max-width:100% }
+.au-workspace :is(.ui-field-help, small) { color:var(--rw-muted); font-size:.8125rem }
+.au-workspace :is(.ui-field-help, .au-fields, .au-stack):empty { display:none }
+.au-workspace .ui-toolbar { justify-content:flex-start }
+.au-source { display:grid; grid-template-columns:1fr 1.3fr 1fr 7rem 7rem auto; align-items:end; gap:.75rem }
+.au-source output { padding:.5rem 0; min-width:5rem }
+.au-workspace .au-clock, .au-source output { font-variant-numeric:tabular-nums; font-family:var(--rw-font-mono,monospace); font-size:.875rem }
+.au-transport audio { width:20rem; flex:0 1 20rem }
+.au-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:1rem }
+.au-workspace .au-take { justify-content:space-between; border-top:1px solid rgb(var(--rw-ink-rgb) / .16); padding-top:.625rem }
+.au-scroll { overflow:auto; max-height:26rem; min-width:0 }
+.au-scroll > div { padding:.625rem 0; border-bottom:1px solid rgb(var(--rw-ink-rgb) / .16) }
+.au-line { white-space:pre-wrap }
+.au-workspace canvas { max-width:100%; display:block; cursor:crosshair; touch-action:none }
+#au-graph { width:100%; height:clamp(8rem,18vw,15rem) }
+#au-drop { min-height:5rem; overflow-x:auto; padding:.75rem 0; border-block:1px solid rgb(var(--rw-ink-rgb) / .16) }
+.au-lane { display:grid; grid-template-columns:minmax(6rem,12rem) auto auto minmax(8rem,1fr); gap:.5rem; align-items:center }
+.au-lane .ui-button:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; display:block }
+.au-workspace .au-lane canvas { width:100%; min-width:0; height:4.25rem }
+#au-karaoke { font-size:1.25rem; line-height:1.8 }
+#au-karaoke .au-spoken { background:var(--rw-ink); color:var(--rw-canvas) }
+#au-lane-editor .au-columns > .au-stack { border:1px solid rgb(var(--rw-ink-rgb) / .16); padding:1rem; background:var(--rw-surface) }
+@media(max-width:1024px) {
+  .au-source { grid-template-columns:repeat(3,minmax(0,1fr)) }
+}
+@media(max-width:780px) {
+  .au-columns { grid-template-columns:1fr }
+  .au-lane { grid-template-columns:minmax(0,1fr) auto auto }
+  .au-lane canvas { grid-column:1/-1 }
+}
+@media(max-width:520px) {
+  .au-source { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .au-workspace .ui-panel-body { padding:.75rem }
+  .au-workspace .ui-button { padding:.375rem .5rem }
+}

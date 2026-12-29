@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 )
@@ -65,10 +66,22 @@ type ffprobeOutput struct {
 }
 
 // Probe runs ffprobe on a file and returns metadata.
+// A missing file is reported before ffprobe runs. ffprobe's quiet log would
+// otherwise hide "No such file" and leave only exit status 1.
 func Probe(ctx context.Context, path string) (*ProbeResult, error) {
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil, fmt.Errorf("ffprobe: export file is missing")
+		}
+		return nil, fmt.Errorf("ffprobe: %w", statErr)
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 {
+		return nil, fmt.Errorf("ffprobe: export file is missing")
+	}
 	args := []string{
 		"-hide_banner",
-		"-v", "quiet",
+		"-v", "error",
 		"-print_format", "json",
 		"-show_format",
 		"-show_streams",

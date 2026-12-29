@@ -4,6 +4,10 @@
 
 import { AudioPreviewGraph } from './audio-preview-graph.js';
 
+export function applyPreviewFilter(element, filter) {
+  if (element?.style) element.style.filter = filter || '';
+}
+
 // Parse a param value as a number, returning defaultVal when the value is
 // undefined, null, empty string, or NaN. Avoids the pitfall of nullish
 // coalescing (??) which passes through empty strings.
@@ -28,7 +32,7 @@ export class FilterPreviewEngine {
     const preview = this.compile(this.currentStack);
 
     const hasVisualFilter = preview.filter !== 'none' || preview.transform !== 'none';
-    this.video.style.filter = preview.filter;
+    applyPreviewFilter(this.video, preview.filter);
     this.video.style.transform = preview.transform;
 
     // CSS filter on <video> also affects browser-rendered captions.
@@ -52,7 +56,7 @@ export class FilterPreviewEngine {
 
   clear() {
     this.currentStack = [];
-    this.video.style.filter = '';
+    applyPreviewFilter(this.video, '');
     this.video.style.transform = '';
     this._setCaptionsHidden(false);
     if (this._savedPlaybackRate !== null) {
@@ -87,7 +91,7 @@ export class FilterPreviewEngine {
       const p = f.params || {};
       switch (f.type) {
         case 'brightness':
-          filters.push(`brightness(${1 + (p.value || 0)})`);
+          filters.push(`brightness(${1 + num(p.value, 0)})`);
           break;
         case 'contrast':
           filters.push(`contrast(${num(p.value, 1)})`);
@@ -106,6 +110,19 @@ export class FilterPreviewEngine {
           break;
         case 'sepia':
           filters.push('sepia(1)');
+          break;
+        case 'negative':
+          filters.push('invert(1)');
+          break;
+        case 'hue':
+          if (num(p.h, 0) !== 0) filters.push(`hue-rotate(${num(p.h, 0)}deg)`);
+          if (num(p.s, 1) !== 1) filters.push(`saturate(${num(p.s, 1)})`);
+          break;
+        case 'vibrance':
+          if (num(p.intensity, 0) !== 0) filters.push(`saturate(${1 + num(p.intensity, 0) * 0.6})`);
+          break;
+        case 'blur':
+          if (num(p.sigma, 0) > 0) filters.push(`blur(${num(p.sigma, 0)}px)`);
           break;
         case 'color_temp': {
           // Approximate color temperature with sepia + hue-rotate

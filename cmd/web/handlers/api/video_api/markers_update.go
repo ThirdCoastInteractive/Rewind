@@ -2,6 +2,7 @@
 package video_api
 
 import (
+	"math"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -29,16 +30,18 @@ func HandleMarkersUpdate(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		}
 
 		var req struct {
-			Timestamp   float64 `json:"timestamp"`
-			Title       string  `json:"title"`
-			Description string  `json:"description"`
-			Color       string  `json:"color"`
-			MarkerType  string  `json:"marker_type"`
+			Timestamp     float64  `json:"timestamp"`
+			Title         string   `json:"title"`
+			Description   string   `json:"description"`
+			Color         string   `json:"color"`
+			MarkerType    string   `json:"marker_type"`
+			FlagForReview bool     `json:"flag_for_review"`
+			Duration      *float64 `json:"duration"`
 		}
 		if err := c.Bind(&req); err != nil {
 			return c.String(400, "invalid json")
 		}
-		if req.Timestamp < 0 {
+		if req.Timestamp < 0 || math.IsNaN(req.Timestamp) || math.IsInf(req.Timestamp, 0) {
 			return c.String(400, "timestamp must be >= 0")
 		}
 		markerType := strings.TrimSpace(req.MarkerType)
@@ -47,6 +50,19 @@ func HandleMarkersUpdate(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 		}
 		if markerType != "point" && markerType != "chapter" {
 			return c.String(400, "invalid marker_type")
+		}
+		var sourceRef string
+		if req.FlagForReview {
+			if markerType != "point" {
+				return c.String(400, "a review flag must be a point or a passage")
+			}
+			if req.Duration != nil && (*req.Duration <= 0 || math.IsNaN(*req.Duration) || math.IsInf(req.Timestamp+*req.Duration, 0)) {
+				return c.String(400, "a flagged passage needs a positive duration")
+			}
+			sourceRef = db.WatchFlagRef
+			req.Title = "Flagged for review"
+		} else {
+			req.Duration = nil
 		}
 		markerTypeEnum := db.MarkerType(markerType)
 		color := strings.TrimSpace(req.Color)
@@ -62,11 +78,16 @@ func HandleMarkersUpdate(sm *auth.SessionManager, dbc *db.DatabaseConnection) ec
 			Color:       color,
 			MarkerType:  markerTypeEnum,
 			CreatedBy:   userUUID,
+			SourceRef:   sourceRef,
+			Duration:    req.Duration,
 		})
 		if err != nil {
 			return c.String(500, "failed to create marker")
 		}
 
+		if strings.TrimSpace(c.Request().Header.Get("Sec-Fetch-Site")) != "" {
+			return c.String(200, "created")
+		}
 		return c.JSON(200, created)
 	}
 }

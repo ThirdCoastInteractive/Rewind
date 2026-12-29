@@ -3,3 +3,5 @@ torch==2.5.1+cpu
 torchaudio==2.5.1+cpu
 matplotlib==3.10.9
 whisperx==3.3.2
+transformers==4.49.0
+onnx-asr[cpu]==0.12.0

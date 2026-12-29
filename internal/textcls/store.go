@@ -11,7 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"thirdcoast.systems/rewind/internal/db"
 )
+
+func sqlcQueries(q any) *db.Queries { return db.Adapt(q) }
+
+func sqlcAssign(dest any, src any) error { return db.Assign(dest, src) }
 
 // Contract tables (created by migration 00087_osint_desk in another leaf):
 //
@@ -56,11 +61,22 @@ type SpeechWindow struct {
 func CommentBatchHashForVideo(ctx context.Context, pool *pgxpool.Pool, videoID pgtype.UUID) (string, error) {
 	var maxUpdated *time.Time
 	var count int64
-	err := pool.QueryRow(ctx, `
-SELECT MAX(updated_at), COUNT(*)::bigint
-FROM video_comments
-WHERE video_id = $1
-`, videoID).Scan(&maxUpdated, &count)
+	err := func() error {
+		v, err := sqlcQueries(pool).StoreCommentBatchHashForVideoArgs(ctx, videoID)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&maxUpdated, v.Max); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&count, v.Column2); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err != nil {
 		return "", err
 	}
@@ -77,27 +93,30 @@ WHERE video_id = $1
 
 // ListUnscoredCommentsForVideo returns comments missing a score for model_digest.
 func ListUnscoredCommentsForVideo(ctx context.Context, pool *pgxpool.Pool, videoID pgtype.UUID, modelDigest string) ([]UnscoredComment, error) {
-	rows, err := pool.Query(ctx, `
-SELECT c.id, COALESCE(c.text, '')
-FROM video_comments c
-LEFT JOIN comment_scores s ON s.comment_id = c.id
-WHERE c.video_id = $1
-  AND (s.comment_id IS NULL OR s.model_digest IS DISTINCT FROM $2)
-ORDER BY c.created_at
-`, videoID, modelDigest)
+	rows, err := sqlcQueries(pool).StoreListUnscoredCommentsForVideoArgs(ctx, videoID, modelDigest)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []UnscoredComment
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var row UnscoredComment
-		if err = rows.Scan(&row.ID, &row.Text); err != nil {
+		if err = func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&row.ID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&row.Text, sqlcRow.Text); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // UpsertCommentScore writes one comment_scores row.
@@ -105,16 +124,7 @@ func UpsertCommentScore(ctx context.Context, pool *pgxpool.Pool, commentID pgtyp
 	if labels == nil {
 		labels = []byte("{}")
 	}
-	_, err := pool.Exec(ctx, `
-INSERT INTO comment_scores(comment_id, model_digest, sentiment, toxicity, labels, scored_at)
-VALUES($1, $2, $3, $4, $5::jsonb, now())
-ON CONFLICT (comment_id) DO UPDATE SET
-    model_digest = EXCLUDED.model_digest,
-    sentiment = EXCLUDED.sentiment,
-    toxicity = EXCLUDED.toxicity,
-    labels = EXCLUDED.labels,
-    scored_at = now()
-`, commentID, modelDigest, sentiment, toxicity, labels)
+	err := sqlcQueries(pool).StoreUpsertCommentScoreArgs(ctx, commentID, modelDigest, sentiment, toxicity, labels)
 	return err
 }
 
@@ -123,54 +133,53 @@ func ListVideosNeedingCommentClassify(ctx context.Context, pool *pgxpool.Pool, m
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := pool.Query(ctx, `
-SELECT DISTINCT c.video_id
-FROM video_comments c
-LEFT JOIN comment_scores s ON s.comment_id = c.id
-WHERE s.comment_id IS NULL OR s.model_digest IS DISTINCT FROM $1
-ORDER BY c.video_id
-LIMIT $2
-`, modelDigest, limit)
+	rows, err := sqlcQueries(pool).StoreListVideosNeedingCommentClassifyArgs(ctx, modelDigest, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []pgtype.UUID
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var id pgtype.UUID
-		if err = rows.Scan(&id); err != nil {
+		if err = sqlcAssign(&id, sqlcRow); err != nil {
 			return nil, err
 		}
 		out = append(out, id)
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // ListContextWindowsForSpeechTone prefers succeeded context windows; caller falls back to cues.
 func ListContextWindowsForSpeechTone(ctx context.Context, pool *pgxpool.Pool, videoID pgtype.UUID) ([]SpeechWindow, error) {
-	rows, err := pool.Query(ctx, `
-SELECT cw.set_id, cw.start_ts, cw.end_ts,
-       trim(both FROM concat_ws(' ', COALESCE(cw.title, ''), COALESCE(cw.summary, ''), COALESCE(cw.transcript_cue_evidence::text, '')))
-FROM context_windows cw
-JOIN context_window_sets s ON s.id = cw.set_id
-WHERE cw.video_id = $1
-  AND s.status = 'succeeded'
-  AND NOT cw.stale
-ORDER BY cw.start_ts, cw.end_ts
-`, videoID)
+	rows, err := sqlcQueries(pool).StoreListContextWindowsForSpeechToneArgs(ctx, videoID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []SpeechWindow
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var w SpeechWindow
-		if err = rows.Scan(&w.SetID, &w.StartTS, &w.EndTS, &w.Text); err != nil {
+		if err = func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&w.SetID, sqlcRow.SetID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&w.StartTS, sqlcRow.StartTs); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&w.EndTS, sqlcRow.EndTs); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&w.Text, sqlcRow.Btrim); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // UpsertSpeechScore inserts or refreshes a speech span score.
@@ -182,10 +191,7 @@ func UpsertSpeechScore(ctx context.Context, pool *pgxpool.Pool, videoID, setID p
 	if setID.Valid {
 		set = setID
 	}
-	_, err := pool.Exec(ctx, `
-INSERT INTO speech_scores(video_id, set_id, start_ts, end_ts, model_digest, sentiment, toxicity, labels, scored_at)
-VALUES($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now())
-`, videoID, set, startTS, endTS, modelDigest, sentiment, toxicity, labels)
+	err := sqlcQueries(pool).StoreUpsertSpeechScoreArgs(ctx, videoID, set, startTS, endTS, modelDigest, sentiment, toxicity, labels)
 	return err
 }
 
@@ -194,29 +200,19 @@ func ListVideosNeedingSpeechTone(ctx context.Context, pool *pgxpool.Pool, modelD
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := pool.Query(ctx, `
-SELECT t.video_id
-FROM video_transcripts t
-WHERE NOT EXISTS (
-    SELECT 1 FROM speech_scores s
-    WHERE s.video_id = t.video_id AND s.model_digest = $1
-)
-ORDER BY t.video_id
-LIMIT $2
-`, modelDigest, limit)
+	rows, err := sqlcQueries(pool).StoreListVideosNeedingSpeechToneArgs(ctx, modelDigest, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []pgtype.UUID
-	for rows.Next() {
+	for _, sqlcRow := range rows {
 		var id pgtype.UUID
-		if err = rows.Scan(&id); err != nil {
+		if err = sqlcAssign(&id, sqlcRow); err != nil {
 			return nil, err
 		}
 		out = append(out, id)
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // LabelsJSON marshals classifier label maps.

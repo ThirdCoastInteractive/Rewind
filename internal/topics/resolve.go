@@ -80,7 +80,7 @@ func Resolve(w Window, cat Catalog) []Bind {
 
 func resolveLabel(raw, kind string, cat Catalog) (Bind, bool) {
 	norm := Normalize(raw)
-	if norm == "" {
+	if norm == "" || IsYearBucket(norm) {
 		return Bind{}, false
 	}
 	if slug, title, ok := cat.Lookup(norm); ok {

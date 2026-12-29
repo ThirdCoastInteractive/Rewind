@@ -1,0 +1,40 @@
+package templates
+
+import (
+	"thirdcoast.systems/rewind/internal/discard"
+	"time"
+)
+
+templ DiscardPanel(source string, records []discard.Record) {
+	<section id={ "discard-panel-" + source } class="border border-white/10 p-2 space-y-2" data-discard-panel>
+		<h3 class="text-xs uppercase tracking-wide text-white/60">Discarded items</h3>
+		if len(records) == 0 {
+			<p class="text-xs text-white/40">No discarded items for this source.</p>
+		} else {
+			<div class="space-y-1">
+				for _, record := range records {
+					<div class={ templ.Classes("border-l-2 border-white/20 pl-2 py-1 text-xs", templ.KV("text-white/40", record.RestoredAt == nil), templ.KV("text-white/25", record.RestoredAt != nil)) } data-discard-id={ record.ID.String() }>
+						<div class="flex justify-between gap-2"><span class={ templ.Classes("", templ.KV("line-through", record.RestoredAt == nil)) }>{ record.Item.Type } · { record.Item.ItemIdentity }</span><time>{ record.CreatedAt.Format(time.RFC3339) }</time></div>
+						<p class="text-white/50">{ record.Item.Reason } — { record.Item.AuthorName }</p>
+						if record.RestoredAt == nil {
+							<form id={ "restore-discard-" + record.ID.String() } method="post" action={ "/api/discards/" + record.ID.String() + "/restore" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="owner_id" value={ record.OwnerID }/><button class="ghost-btn-sm" type="submit">Restore</button></form>
+						} else {
+							<p class="text-white/30">Restored { record.RestoredAt.Format(time.RFC3339) }</p>
+						}
+					</div>
+				}
+			</div>
+		}
+		<details>
+			<summary class="text-xs text-white/50 cursor-pointer">Discard item</summary>
+			<form id={ "create-discard-" + source } method="post" action="/api/discards" class="grid grid-cols-2 gap-2 pt-2" data-discard-form data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+				<input type="hidden" name="source_video_id" value={ source }/>
+				<input type="hidden" name="item_type" value="moment"/>
+				<label class="text-xs">Start (seconds)<input class="form-input" name="start_seconds" type="number" min="0" step="0.001" required value="0"/></label>
+				<label class="text-xs">End (seconds)<input class="form-input" name="end_seconds" type="number" min="0.001" step="0.001" required value="1"/></label>
+				<label class="text-xs col-span-2">Reason<textarea class="form-input" name="reason" required minlength="1"></textarea></label>
+				<button class="btn-primary btn-sm col-span-2" type="submit">Record discard</button>
+			</form>
+		</details>
+	</section>
+}

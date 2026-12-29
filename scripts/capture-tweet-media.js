@@ -1,218 +1,76 @@
 #!/usr/bin/env node
-/**
- * Stills + short clips for the 0.0.3 tweet thread.
- * Read-only: no follows, no index jobs, no tokens, no suggestion accept.
- *
- *   BASE_URL=http://localhost:9115 node scripts/capture-tweet-media.js
- *
- * Writes screenshots/tweet/*.png and *.webm
- */
-import puppeteer from 'puppeteer';
-import { readFileSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { copyFileSync } from 'node:fs';
+import { startCapture, pause } from './capture-media-common.js';
 
-function loadEnv() {
-  try {
-    for (const line of readFileSync('.env', 'utf8').split(/\r?\n/)) {
-      const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-      if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+const capture = await startCapture('tweet', { width: 1440, height: 900 });
+const { config: c, page, go, shot, output } = capture;
+try {
+  await capture.login();
+  for (const [name, route, selector] of [
+    ['library', '/videos?scope=all', '#videos-grid a'],
+    ['creators', '/creators', '.creator-directory-entry'],
+    ['clips', '/clips?scope=all', `a[href*="clip=${c.clip}"]`],
+    ['stitch', `/stitch/${c.stitch}`, '[data-stitch-workspace]'],
+    ['shows', `/show-notes/${c.show}`, '[data-show-workspace]'],
+    ['network', '/network', '#network-graph svg circle'],
+    ['settings', '/settings', 'form'],
+  ]) {
+    await go(route, selector);
+    if (name === 'stitch') {
+      await page.waitForFunction(() => !/loading/i.test(document.querySelector('[data-sync-state]')?.textContent || 'loading'));
+      await page.waitForFunction(() => Number(document.querySelector('[data-duration-us]')?.dataset.durationUs || 0) > 0);
     }
-  } catch {
-    /* optional */
+    await shot(name, route, selector);
   }
-}
-loadEnv();
-
-const BASE_URL = process.env.BASE_URL || 'http://localhost:9115';
-const USERNAME =
-  process.env.TEST_USERNAME || process.env.SITESPEED_TEST_USER || 'admin';
-const PASSWORD =
-  process.env.TEST_PASSWORD || process.env.SITESPEED_TEST_PASSWORD || '';
-const VIDEO_ID =
-  process.env.TARGET_VIDEO_ID || '27666716-eb50-5a31-b90e-55b7a412fdfe';
-const OUT = join(process.cwd(), 'screenshots', 'tweet');
-const CHROME =
-  process.env.CHROME_PATH ||
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = (m) => console.log(`  ${m}`);
-
-async function login(page) {
-  if (!PASSWORD) throw new Error('Need TEST_PASSWORD or SITESPEED_TEST_PASSWORD');
-  await page.goto(`${BASE_URL}/login`, { waitUntil: 'networkidle2' });
-  await page.waitForSelector('input[name="username"]');
-  await page.type('input[name="username"]', USERNAME, { delay: 8 });
-  await page.type('input[name="password"]', PASSWORD, { delay: 8 });
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: 'load' }),
-    page.click('button[type="submit"]'),
-  ]);
-  if (page.url().includes('/login')) throw new Error('Login failed');
-}
-
-async function go(page, path, selector, timeout = 15000) {
-  await page.goto(`${BASE_URL}${path}`, { waitUntil: 'load' });
-  if (selector) await page.waitForSelector(selector, { timeout });
-  await pause(400);
-}
-
-async function shot(page, name) {
-  const path = join(OUT, `${name}.png`);
-  await page.screenshot({ path, fullPage: false });
-  log(`png ${name}`);
-  return path;
-}
-
-async function record(page, name, fn) {
-  const path = join(OUT, `${name}.webm`);
-  const rec = await page.screencast({ path, fps: 30 });
-  await fn();
-  await rec.stop();
-  log(`webm ${name}`);
-  return path;
-}
-
-async function main() {
-  mkdirSync(OUT, { recursive: true });
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: CHROME,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+  async function record(name, route, selector, action) {
+    await go(route, selector);
+    await capture.theme();
+    const recorder = await page.screencast({ path: join(output, name + '.webm'), fps: 30 });
+    try { await pause(1000); await action(); await pause(1200); } finally { await recorder.stop(); }
+    // Chrome's streaming WebM has no duration header. Finalize it before
+    // publishing so normal players and ffprobe can verify its full duration.
+    const finalized = join(output, name + '-finalized.webm');
+    const remux = spawnSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-i', join(output, name + '.webm'), '-c', 'copy', finalized], { encoding: 'utf8' });
+    if (remux.status !== 0) throw new Error(`WebM finalization failed: ${remux.stderr}`);
+    copyFileSync(finalized, join(output, name + '.webm'));
+    const conversion = spawnSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-y', '-i', join(output, name + '.webm'), '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(output, name + '.mp4')], { encoding: 'utf8' });
+    if (conversion.status !== 0) throw new Error(`MP4 conversion failed: ${conversion.stderr}`);
+    capture.recordFile(name + '.webm', route, selector, name === 'theme-gallery' ? 'all-four' : 'mono', name === 'theme-gallery' ? 'dark-and-light' : 'dark');
+    capture.recordFile(name + '.mp4', route, selector, name === 'theme-gallery' ? 'all-four' : 'mono', name === 'theme-gallery' ? 'dark-and-light' : 'dark');
+  }
+  await record('library-navigation', '/videos?scope=all', '#videos-grid a', async () => {
+    await page.mouse.wheel({ deltaY: 400 }); await pause(1000);
+    await page.mouse.wheel({ deltaY: -400 }); await pause(700);
+    await page.click('#main-nav a[href="/clips"]');
+    await page.waitForSelector(`a[href*="clip=${c.clip}"]`); await pause(1400);
   });
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
-
-  try {
-    log('login');
-    await login(page);
-
-    log('channels');
-    await go(page, '/channels', '#channels-list a, #channels-list .font-mono', 20000);
-    await pause(900);
-    await shot(page, 'channels');
-
-    const channelHref = await page.evaluate(() => {
-      const a = document.querySelector('a[href^="/channels/view"]');
-      return a ? a.getAttribute('href') : null;
+  await record('cut-playback', `/videos/${c.video}/cut?clip=${c.clip}`, '[data-cut-page]', async () => {
+    await page.waitForFunction(() => window.cutEditor?.duration > 0);
+    await capture.readyVideo();
+    await page.evaluate(async () => {
+      const video = document.querySelector('video');
+      if (!video) throw new Error('Cut playback element missing');
+      video.muted = true; await video.play();
     });
-    if (channelHref) {
-      log('channel view');
-      await go(page, channelHref, 'h1');
-      await pause(600);
-      await shot(page, 'channel-view');
+    await pause(4500);
+    await page.evaluate(() => document.querySelector('video').pause());
+  });
+  await record('theme-gallery', '/creators', '.creator-directory-entry', async () => {
+    for (const theme of ['mono', 'federal', 'amber', 'ultraviolet']) {
+      for (const mode of ['dark', 'light']) { await capture.theme(theme, mode); await pause(900); }
     }
-
-    log('creators');
-    await go(page, '/creators', 'h1');
-    await pause(500);
-    await shot(page, 'creators');
-
-    const creatorHref = await page.evaluate(() => {
-      const links = Array.from(document.querySelectorAll('a[href^="/creators/"]'));
-      const a = links.find((el) => {
-        const href = el.getAttribute('href') || '';
-        return href !== '/creators/new' && /^\/creators\/[0-9a-f-]+$/i.test(href);
-      });
-      return a ? a.getAttribute('href') : null;
-    });
-    if (creatorHref) {
-      log('creator detail');
-      await go(page, creatorHref, 'h1');
-      await pause(500);
-      await shot(page, 'creator-detail');
-    }
-
-    log('follows');
-    await go(page, '/follows', 'h1');
-    await pause(500);
-    await shot(page, 'follows');
-
-    log('network');
-    await go(page, '/network', '#network-graph svg circle', 25000);
-    // Still before fitGraph (tick 80) packs labels too small for a tweet.
-    await pause(2200);
-    await shot(page, 'network');
+  });
+  await record('network', '/network', '#network-graph svg circle', async () => {
+    await pause(1500);
+    await page.click('#network-graph svg circle');
+    await page.waitForSelector('#network-inspector-panel', { visible: true });
+    await page.waitForSelector('#network-context-results', { timeout: 25000 });
+    await page.evaluate(() => document.querySelector('#network-context-results').scrollIntoView({ block: 'nearest' }));
+    await page.waitForFunction(() => !/Loading context/i.test(document.querySelector('#network-context-results')?.innerText || 'Loading context'), { timeout: 25000 });
     await pause(2500);
-
-    await record(page, 'network', async () => {
-      await pause(5000);
-      const box = await page.$eval('#network-graph svg', (svg) => {
-        const circles = Array.from(svg.querySelectorAll('circle'));
-        const mid = svg.getBoundingClientRect();
-        const cx = mid.x + mid.width / 2;
-        const cy = mid.y + mid.height / 2;
-        let best = circles[0];
-        let bestD = Infinity;
-        for (const c of circles) {
-          const r = c.getBoundingClientRect();
-          const d =
-            (r.x + r.width / 2 - cx) ** 2 + (r.y + r.height / 2 - cy) ** 2;
-          if (d < bestD) {
-            bestD = d;
-            best = c;
-          }
-        }
-        const r = best.getBoundingClientRect();
-        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-      });
-      await page.mouse.click(box.x, box.y);
-      await pause(3500);
-    });
-    await pause(400);
-    await shot(page, 'network-inspector');
-
-    log('mcp');
-    await go(page, '/settings', 'form');
-    await page.evaluate(() => {
-      const el = Array.from(document.querySelectorAll('h2, h3, p, span, div, legend')).find(
-        (n) => /^\s*MCP\s*$/.test((n.textContent || '').trim())
-      );
-      el?.scrollIntoView({ block: 'center' });
-    });
-    await pause(300);
-    const mcp = await page.evaluateHandle(() => {
-      const h = Array.from(document.querySelectorAll('*')).find(
-        (n) => (n.textContent || '').trim() === 'MCP'
-      );
-      let n = h;
-      for (let i = 0; i < 10 && n; i++) {
-        if ((n.innerText || '').includes('CREATE TOKEN')) return n;
-        n = n.parentElement;
-      }
-      return h;
-    });
-    const mcpEl = mcp.asElement();
-    if (mcpEl) {
-      await mcpEl.screenshot({ path: join(OUT, 'mcp.png') });
-      log('png mcp');
-    } else {
-      await shot(page, 'mcp');
-    }
-
-    log('comment search');
-    await go(page, `/videos/${VIDEO_ID}`, '#comments-section-inner, [data-bind="commentSearch"]', 20000);
-    await page.evaluate(() => {
-      document.querySelector('#comments-section-inner, [data-bind="commentSearch"]')
-        ?.scrollIntoView({ block: 'center' });
-    });
-    await pause(400);
-    const searchSel = '[data-bind="commentSearch"]';
-    if (await page.$(searchSel)) {
-      await record(page, 'comments', async () => {
-        await page.click(searchSel);
-        await pause(200);
-        await page.type(searchSel, 'the', { delay: 60 });
-        await pause(2200);
-      });
-      await shot(page, 'comments-search');
-    }
-  } finally {
-    await browser.close();
-  }
-}
-
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+  });
+  await shot('network-inspector', '/network', '#network-inspector-panel');
+  capture.finish(['library', 'creators', 'clips', 'stitch', 'shows', 'network', 'settings', 'network-inspector'].map(name => name + '.png').concat(['library-navigation', 'cut-playback', 'theme-gallery', 'network'].flatMap(name => [name + '.webm', name + '.mp4'])));
+} finally { await capture.browser.close(); }

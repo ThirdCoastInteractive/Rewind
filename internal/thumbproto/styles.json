@@ -1,0 +1,15 @@
+{
+ "default": {"font":"fonts/Anton-Regular.ttf","size":150,"fill":"#FFFFFF","fill2":"#FFD400","gradient":null,
+   "outline":[["#000000",14]],"shadow":{"color":"#000000","offset":[8,10],"blur":8,"opacity":200},"glow":null,
+   "highlight_box":null,"rotate":-3,"accent":"#FFD400","bg_dim":0.0,"layout":{"subject":"left","host":"right_bottom","text":"top_right"}},
+ "kino": {"inherits":"default","fill":"#FFFFFF","fill2":"#FF2A2A","outline":[["#000000",16],["#FF2A2A",6]],
+   "glow":{"color":"#FF2A2A","radius":22,"opacity":170},"accent":"#FF2A2A","rotate":-4,"tag":"KINO CASINO"},
+ "kino.jer": {"inherits":"kino","fill":"#FFE14D","fill2":"#FFFFFF","gradient":["#FFF27A","#FF9F1A"],
+   "outline":[["#000000",18],["#B30000",7]],"highlight_box":{"color":"#E00000","pad":[22,4]},"accent":"#FFB000",
+   "layout":{"subject":"left_big","host":"right_bottom","text":"top_right"}},
+ "kino.dsp": {"inherits":"kino","fill":"#FFFFFF","fill2":"#34E1FF","gradient":["#FFFFFF","#7FE9FF"],
+   "outline":[["#000000",16],["#1565FF",7]],"glow":{"color":"#1E90FF","radius":26,"opacity":190},"accent":"#1E90FF","rotate":3,
+   "layout":{"subject":"left_big","host":"right_bottom","text":"top_right"}},
+ "lemonparty": {"inherits":"default","font":"fonts/BebasNeue-Regular.ttf","size":180,"fill":"#FFF200","fill2":"#FFFFFF",
+   "outline":[["#000000",14]],"glow":{"color":"#FFF200","radius":18,"opacity":120},"accent":"#FFF200","rotate":-2,"tag":"LEMON PARTY"}
+}

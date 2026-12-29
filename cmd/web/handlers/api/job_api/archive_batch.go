@@ -16,6 +16,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/events"
 )
 
 // HandleArchiveBatch serves POST /jobs/archive, archiving multiple completed download jobs at once.
@@ -76,10 +77,7 @@ func HandleStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			return c.String(500, "streaming unsupported")
 		}
 
-		c.Response().Header().Set(echo.HeaderContentType, "text/event-stream")
-		c.Response().Header().Set(echo.HeaderCacheControl, "no-cache")
-		c.Response().Header().Set(echo.HeaderConnection, "keep-alive")
-
+		common.SetSSEHeaders(c)
 		last := map[string]string{}
 
 		send := func(jobID, status, jobsHTML, homeHTML string) error {
@@ -103,9 +101,9 @@ func HandleStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			return nil
 		}
 
-		renderJobsCard := func(ctx context.Context, j *db.DownloadJob) (string, error) {
+		renderJobsCard := func(ctx context.Context, j *db.DownloadJob, duplicates int) (string, error) {
 			var buf bytes.Buffer
-			if err := templates.DownloadJobCard(j).Render(ctx, &buf); err != nil {
+			if err := templates.DownloadJobCard(j, duplicates).Render(ctx, &buf); err != nil {
 				return "", err
 			}
 			return buf.String(), nil
@@ -126,57 +124,75 @@ func HandleStream(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			return buf.String(), nil
 		}
 
+		// Subscribe before the first read so a commit during that read is not lost.
+		// download_jobs notifies inserts. jobs_ui notifies row changes, including status.
+		wake, unsubscribe := events.Default.Subscribe("download_jobs", "jobs_ui")
+		defer unsubscribe()
+
 		// Initial comment so proxies start streaming.
 		_, _ = fmt.Fprintf(w, ": connected\n\n")
 		flusher.Flush()
 
-		ticker := time.NewTicker(1200 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-c.Request().Context().Done():
+		read := func() error {
+			if c.Request().Context().Err() != nil {
 				return nil
-			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
-				dbJobs, err := dbc.Queries(ctx).ListRecentDownloadJobs(ctx)
-				cancel()
+			}
+			ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
+			dbJobs, err := dbc.Queries(ctx).ListRecentDownloadJobs(ctx)
+			cancel()
+			if err != nil {
+				return nil
+			}
+			for _, j := range dbJobs {
+				id := j.ID.String()
+				lastError := ""
+				if j.LastError != nil {
+					lastError = *j.LastError
+				}
+				fingerprint := fmt.Sprintf("%s|%d|%v|%v|%s|%t|%s|%d",
+					j.Status,
+					j.Attempts,
+					db.NilTimePtr(j.StartedAt),
+					db.NilTimePtr(j.FinishedAt),
+					lastError,
+					j.Refresh,
+					j.UpdatedAt.Time.UTC().Format(time.RFC3339Nano),
+					j.DuplicateCount,
+				)
+				if last[id] == fingerprint {
+					continue
+				}
+				last[id] = fingerprint
+
+				duplicates := 1
+				if j.DuplicateCount > 1 {
+					duplicates = int(j.DuplicateCount)
+				}
+				jobsHTML, err := renderJobsCard(c.Request().Context(), templates.DownloadJobFromListRow(j), duplicates)
 				if err != nil {
 					continue
 				}
-
-				for _, j := range dbJobs {
-					id := j.ID.String()
-					fingerprint := fmt.Sprintf("%s|%d|%v|%v|%s|%t|%s",
-						j.Status,
-						j.Attempts,
-						db.NilTimePtr(j.StartedAt),
-						db.NilTimePtr(j.FinishedAt),
-						func() string {
-							if j.LastError != nil {
-								return *j.LastError
-							}
-							return ""
-						}(),
-						j.Refresh,
-						j.UpdatedAt.Time.UTC().Format(time.RFC3339Nano),
-					)
-					if last[id] == fingerprint {
-						continue
-					}
-					last[id] = fingerprint
-
-					jobsHTML, err := renderJobsCard(c.Request().Context(), j)
-					if err != nil {
-						continue
-					}
-					homeHTML, err := renderHomeCard(c.Request().Context(), j)
-					if err != nil {
-						continue
-					}
-					_ = send(id, string(j.Status), jobsHTML, homeHTML)
+				homeHTML, err := renderHomeCard(c.Request().Context(), templates.DownloadJobFromListRow(j))
+				if err != nil {
+					continue
+				}
+				if err := send(id, string(j.Status), jobsHTML, homeHTML); err != nil {
+					return errJobStreamClosed
 				}
 			}
+			return nil
 		}
+		heartbeat := time.NewTicker(jobStreamHeartbeat)
+		defer heartbeat.Stop()
+		return streamOnNotify(c.Request().Context(), wake, heartbeat.C, 0, read, func() error {
+			if c.Request().Context().Err() != nil {
+				return nil
+			}
+			if _, err := fmt.Fprintf(w, ": keepalive\n\n"); err != nil {
+				return errJobStreamClosed
+			}
+			flusher.Flush()
+			return nil
+		})
 	}
 }

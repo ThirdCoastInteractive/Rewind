@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Rewind Video Archiver (v3)",
+  "name": "Rewind Video Archiver",
   "version": "0.1.0",
-  "description": "Archive the current tab to your self-hosted Rewind server",
+  "description": "Archive videos to your Rewind Library and save clips from YouTube, Twitch and Kick.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -20,6 +20,20 @@
   "background": {
     "service_worker": "service_worker.js"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://kick.com/*",
+        "https://*.kick.com/*",
+        "https://youtube.com/*",
+        "https://*.youtube.com/*",
+        "https://twitch.tv/*",
+        "https://*.twitch.tv/*"
+      ],
+      "js": ["common/rewind_common.js", "common/content_marks.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_title": "Rewind",
     "default_popup": "popup.html"

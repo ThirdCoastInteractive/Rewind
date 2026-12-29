@@ -3,6 +3,7 @@
 package encode
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,12 +16,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"thirdcoast.systems/rewind/internal/stitch"
 )
 
 func TestApplyCanonicalOverlaysFFmpegFixture(t *testing.T) {
 	ffmpeg := toolPath(t, "ffmpeg")
+	fontData, err := os.ReadFile(`C:\Windows\Fonts\consola.ttf`)
+	if err != nil {
+		t.Skip("Consolas fixture font is not installed")
+	}
 	dir := t.TempDir()
 	input := filepath.Join(dir, "input.mp4")
 	output := filepath.Join(dir, "output.mp4")
@@ -52,19 +58,21 @@ func TestApplyCanonicalOverlaysFFmpegFixture(t *testing.T) {
 	asset, _ := json.Marshal(map[string]any{"id": "asset-1", "path": assetPath, "hash": hex.EncodeToString(sum[:]), "size": len(data)})
 	snap := stitch.RenderSnapshot{Document: stitch.Document{Version: 1, Width: 100, Height: 100, Overlays: []stitch.Overlay{
 		{ID: "rect", Kind: "rectangle", X: 10, Y: 10, Width: 20, Height: 20, Color: "#ff0000", Background: "#ff0000", Opacity: 1, StartUS: 0, EndUS: 2_000_000, Visible: true, Z: 1},
-		{ID: "text", Kind: "text", Text: "hé", X: 45, Y: 40, Width: 30, Height: 20, Color: "#ffffff", Font: "Arial", FontSize: 16, Opacity: 1, StartUS: 0, EndUS: 2_000_000, Visible: true, Z: 2},
+		{ID: "text", Kind: "text", Text: "hé", X: 45, Y: 40, Width: 30, Height: 20, Color: "#ffffff", Font: "Consolas", FontSize: 16, Opacity: 1, StartUS: 0, EndUS: 2_000_000, Visible: true, Z: 2},
 		{ID: "image", Kind: "image", AssetID: "asset-1", X: 60, Y: 10, Width: 20, Height: 20, Opacity: .5, StartUS: 0, EndUS: 2_000_000, Visible: true, Z: 3},
-	}}, Assets: []json.RawMessage{asset}}
-	if err := applyCanonicalOverlays(context.Background(), output, snap); err != nil {
+	}}, Assets: []json.RawMessage{asset}, Fonts: []stitch.FontReference{{Family: "Consolas", Data: fontData}}}
+	ctx, cancel := boundedOverlayContext()
+	defer cancel()
+	if err := applyCanonicalOverlays(ctx, output, snap); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := os.Stat(output); err != nil || st.Size() == 0 {
 		t.Fatalf("output missing: %v", err)
 	}
 	probe := toolPath(t, "ffprobe")
-	out := runTool(t, probe, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", output)
-	if !strings.HasPrefix(strings.TrimSpace(out), "2.") {
-		t.Fatalf("duration=%q", out)
+	out := runTool(t, probe, "-v", "error", "-show_entries", "stream=width,height:format=duration", "-of", "default=noprint_wrappers=1", output)
+	if !strings.Contains(out, "width=100") || !strings.Contains(out, "height=100") || !strings.Contains(out, "duration=2.") {
+		t.Fatalf("rendered output metadata=%q", out)
 	}
 	frame := filepath.Join(dir, "frame.png")
 	runTool(t, ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", "1", "-i", output, "-frames:v", "1", frame)
@@ -109,6 +117,29 @@ func TestApplyCanonicalOverlaysFFmpegFixture(t *testing.T) {
 	black := decoded.At(95, 95)
 	if r, g, b, _ := black.RGBA(); r > 3000 || g > 3000 || b > 3000 {
 		t.Fatalf("outside pixel=%v", black)
+	}
+}
+
+func TestCanonicalCaptionSidecarsAreAcceptedByFFmpeg(t *testing.T) {
+	ffmpeg := toolPath(t, "ffmpeg")
+	dir := t.TempDir()
+	input := filepath.Join(dir, "input.mp4")
+	runTool(t, ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=160x90:r=24:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", input)
+	document := stitch.Document{Width: 160, Height: 90, Captions: []stitch.Caption{{ID: "cue", Text: "Sidecar caption", StartUS: 0, EndUS: 900_000}}}
+	for _, format := range []string{"srt", "vtt"} {
+		t.Run(format, func(t *testing.T) {
+			sidecar, err := CompileCanonicalCaptions(document, format, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "captions."+format)
+			if err := os.WriteFile(path, []byte(sidecar), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			filterPath := strings.ReplaceAll(filepath.ToSlash(path), ":", `\:`)
+			filter := "subtitles=filename='" + strings.ReplaceAll(filterPath, "'", "\\'") + "'"
+			runTool(t, ffmpeg, "-hide_banner", "-loglevel", "error", "-i", input, "-vf", filter, "-f", "null", "-")
+		})
 	}
 }
 
@@ -157,6 +188,63 @@ func TestCanonicalVectorGeometryPixels(t *testing.T) {
 		}
 		if !seen {
 			t.Fatalf("vector overlay %d produced no pixels in %v", i, region)
+		}
+	}
+}
+
+func TestBatchedOverlappingVectorOverlaysMatchSequentialASSPasses(t *testing.T) {
+	ffmpeg := toolPath(t, "ffmpeg")
+	dir := t.TempDir()
+	first := stitch.Overlay{ID: "lower", Kind: "rectangle", X: 20, Y: 20, Width: 50, Height: 50, Color: "#ff0000", Background: "#ff0000", Opacity: 1, StartUS: 500_000, EndUS: 1_500_000, Visible: true, Z: 1}
+	second := stitch.Overlay{ID: "upper", Kind: "rectangle", X: 40, Y: 40, Width: 50, Height: 50, Color: "#0000ff", Background: "#0000ff", Opacity: .5, StartUS: 1_000_000, EndUS: 2_000_000, Visible: true, Z: 2}
+
+	writeASS := func(name string, overlays ...stitch.Overlay) string {
+		t.Helper()
+		content, err := CompileCanonicalOverlays(stitch.Document{Width: 100, Height: 100, Overlays: overlays})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name+".ass")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	batched := writeASS("batched", first, second)
+	firstPass := writeASS("first", first)
+	secondPass := writeASS("second", second)
+	assFilter := func(path string) string {
+		path = strings.ReplaceAll(filepath.ToSlash(path), ":", `\:`)
+		path = strings.ReplaceAll(path, "'", "\\'")
+		return "ass=filename='" + path + "'"
+	}
+	render := func(filter string) []byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		args := []string{"-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=100x100:r=2:d=2", "-vf", filter, "-frames:v", "4", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"}
+		cmd := exec.CommandContext(ctx, ffmpeg, args...)
+		out, err := cmd.Output()
+		if err != nil {
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				t.Fatalf("ffmpeg raw render failed: %v\n%s", err, exitErr.Stderr)
+			}
+			t.Fatalf("ffmpeg raw render failed: %v", err)
+		}
+		return out
+	}
+	batchedPixels := render(assFilter(batched))
+	sequentialPixels := render(assFilter(firstPass) + "," + assFilter(secondPass))
+	const frameBytes = 100 * 100 * 3
+	if len(batchedPixels) != frameBytes*4 || len(sequentialPixels) != frameBytes*4 {
+		t.Fatalf("raw frame bytes: batched=%d sequential=%d, want %d each", len(batchedPixels), len(sequentialPixels), frameBytes*4)
+	}
+	if !bytes.Equal(batchedPixels, sequentialPixels) {
+		for frame := 0; frame < 4; frame++ {
+			start, end := frame*frameBytes, (frame+1)*frameBytes
+			if !bytes.Equal(batchedPixels[start:end], sequentialPixels[start:end]) {
+				t.Fatalf("batched and sequential ASS differ at frame %d (t=%.1fs)", frame, float64(frame)/2)
+			}
 		}
 	}
 }
@@ -266,9 +354,22 @@ func toolPath(t *testing.T, name string) string {
 }
 func runTool(t *testing.T, path string, args ...string) string {
 	t.Helper()
-	out, err := exec.Command(path, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if strings.EqualFold(filepath.Base(path), "ffmpeg.exe") || strings.EqualFold(filepath.Base(path), "ffmpeg") {
+		args = append([]string{"-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"}, args...)
+		if len(args) > 0 {
+			args = append(args[:len(args)-1], append([]string{"-threads:v", "1", "-threads:a", "1"}, args[len(args)-1:]...)...)
+		}
+	}
+	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s: %v\n%s", path, err, out)
 	}
 	return string(out)
+}
+
+func boundedOverlayContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	return context.WithValue(ctx, overlayThreadLimitKey{}, 1), cancel
 }

@@ -1,3 +1,5 @@
+> Historical design. Not the install or the running stack.
+
 # Proposal: Universal Source Types for Stitch & Compose
 
 ## Summary

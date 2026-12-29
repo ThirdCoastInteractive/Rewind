@@ -2,20 +2,43 @@ package content
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
+	"github.com/starfederation/datastar-go/datastar"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/timeline"
 	"thirdcoast.systems/rewind/internal/topics"
 	"thirdcoast.systems/rewind/internal/wiki"
 )
+
+func formatWikiRange(start, end float64) string {
+	return fmt.Sprintf("%s–%s", formatWikiClock(start), formatWikiClock(end))
+}
+
+func formatWikiClock(sec float64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	t := int(sec + 0.5)
+	h := t / 3600
+	m := (t % 3600) / 60
+	s := t % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%d:%02d", m, s)
+}
 
 func wikiStore(dbc *db.DatabaseConnection) *wiki.Store {
 	return wiki.New(dbc)
@@ -31,34 +54,35 @@ func HandleWikiIndex(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.H
 		ctx := c.Request().Context()
 		store := wiki.NewForContext(dbc, ctx)
 		q := strings.TrimSpace(c.QueryParam("q"))
+		if c.QueryParam("results") != "1" {
+			return renderWikiHome(c, store, dbc, username, q)
+		}
 		var recent []wiki.Page
 		var hits []wiki.SearchHit
 		if q != "" {
-			hits, _ = store.Search(ctx, q, "", 40)
+			hits, err = store.Search(ctx, q, "", 40)
 		} else {
-			recent, _ = store.ListRecent(ctx, 30)
+			recent, err = store.ListRecent(ctx, 30)
 		}
-		trees := make([]templates.WikiTreeSummary, 0, len(wiki.Trees))
-		for _, t := range wiki.Trees {
-			pages, _ := store.ListByTree(ctx, t)
-			samples := make([]string, 0, 3)
-			for _, p := range pages {
-				if len(samples) >= 3 {
-					break
-				}
-				if title := strings.TrimSpace(p.Title); title != "" {
-					samples = append(samples, title)
-				}
+		if err != nil {
+			return err
+		}
+		if c.QueryParam("results") == "1" {
+			sse := datastar.NewSSE(c.Response(), c.Request())
+			if err := sse.PatchElementTempl(templates.WikiIndexResults(recent, hits, q)); err != nil {
+				return err
 			}
-			trees = append(trees, templates.WikiTreeSummary{
-				Tree:    t,
-				Label:   wiki.TreeLabel(t),
-				Count:   len(pages),
-				Blurb:   wiki.TreeBlurb(t),
-				Samples: samples,
-			})
+			if err := sse.PatchSignals([]byte(`{"wikiLoading":false,"wikiFailed":false}`)); err != nil {
+				return err
+			}
+			href := "/wiki"
+			if q != "" {
+				href += "?q=" + url.QueryEscape(q)
+			}
+			encoded, _ := json.Marshal(href)
+			return sse.ExecuteScript("window.RewindWiki?.applied(" + string(encoded) + ")")
 		}
-		return templates.WikiIndex(username, trees, recent, hits, q).Render(ctx, c.Response())
+		return nil
 	}
 }
 
@@ -66,7 +90,7 @@ func HandleWikiIndex(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.H
 // Nested slugs use Echo's * catch-all (e.g. ben-avery/2026-09-03/edit).
 func HandleWikiPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		_, username, err := common.RequireSessionUser(c, sm)
+		userID, username, err := common.RequireSessionUser(c, sm)
 		if err != nil {
 			return c.Redirect(http.StatusFound, "/login")
 		}
@@ -80,21 +104,24 @@ func HandleWikiPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Ha
 		if action == "show" && (slug == "" || slug == "index") {
 			if slug == "index" {
 				if page, err := store.Get(c.Request().Context(), tree, "index"); err == nil {
-					return renderWikiShow(c, store, dbc, username, page)
+					return renderWikiShow(c, store, dbc, userID, username, page)
 				}
 			}
-			return renderWikiTree(c, store, username, tree)
+			return renderWikiTree(c, store, dbc, userID, username, tree)
 		}
 		if slug == "" {
 			return c.Redirect(http.StatusFound, "/wiki")
 		}
 		switch action {
 		case "edit":
+			if page, err := store.Get(c.Request().Context(), tree, slug); err == nil && page.Status == wiki.StatusArchived {
+				return renderWikiGone(c, store, dbc, userID, username, page)
+			}
 			return renderWikiEdit(c, store, username, tree, slug, "", 0)
 		case "history":
 			return renderWikiHistory(c, store, username, tree, slug)
 		default:
-			return renderWikiShowBySlug(c, store, dbc, username, tree, slug)
+			return renderWikiShowBySlug(c, store, dbc, userID, username, tree, slug)
 		}
 	}
 }
@@ -136,6 +163,9 @@ func HandleWikiSave(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Ha
 			},
 		})
 		if err != nil {
+			if errors.Is(err, wiki.ErrDeleted) {
+				return echo.NewHTTPError(http.StatusConflict, "this page is deleted; restore it before editing")
+			}
 			if errors.Is(err, wiki.ErrConflict) {
 				cur, _ := store.Get(ctx, tree, slug)
 				msg := "Revision conflict — reload and retry. Current revision: " + strconv.Itoa(int(cur.Revision))
@@ -147,33 +177,48 @@ func HandleWikiSave(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Ha
 	}
 }
 
-func renderWikiTree(c echo.Context, store *wiki.Store, username, tree string) error {
+func renderWikiTree(c echo.Context, store *wiki.Store, dbc *db.DatabaseConnection, userID pgtype.UUID, username, tree string) error {
+	if tree == wiki.TreeTopic {
+		return renderTopicIndex(c, store, dbc, userID, username)
+	}
 	ctx := c.Request().Context()
 	pages, err := store.ListByTree(ctx, tree)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	return templates.WikiTreeIndex(username, tree, pages).Render(ctx, c.Response())
+	return templates.WikiTreeIndex(username, tree, pages, loadWikiNav(ctx, store, dbc, tree, "")).Render(ctx, c.Response())
 }
 
-func renderWikiShowBySlug(c echo.Context, store *wiki.Store, dbc *db.DatabaseConnection, username, tree, slug string) error {
+func renderWikiShowBySlug(c echo.Context, store *wiki.Store, dbc *db.DatabaseConnection, userID pgtype.UUID, username, tree, slug string) error {
 	ctx := c.Request().Context()
 	page, err := store.Get(ctx, tree, slug)
 	if err != nil {
 		if errors.Is(err, wiki.ErrNotFound) {
-			return templates.WikiMissing(username, tree, slug).Render(ctx, c.Response())
+			return templates.WikiMissing(username, tree, slug, loadWikiNav(ctx, store, dbc, tree, "")).Render(ctx, c.Response())
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	return renderWikiShow(c, store, dbc, username, page)
+	return renderWikiShow(c, store, dbc, userID, username, page)
 }
 
-func renderWikiShow(c echo.Context, store *wiki.Store, dbc *db.DatabaseConnection, username string, page wiki.Page) error {
+func renderWikiShow(c echo.Context, store *wiki.Store, dbc *db.DatabaseConnection, userID pgtype.UUID, username string, page wiki.Page) error {
 	ctx := c.Request().Context()
+	if page.Status == wiki.StatusArchived {
+		return renderWikiGone(c, store, dbc, userID, username, page)
+	}
+	nav := loadWikiNav(ctx, store, dbc, page.Tree, "")
+	if page.Tree == wiki.TreeTopic {
+		return renderTopicPage(c, store, dbc, username, page, nav)
+	}
+	if page.Tree == wiki.TreeClipping || page.Tree == wiki.TreeCreator {
+		return renderGuidePage(c, store, dbc, username, page, nav)
+	}
 	page = wiki.DecorateMedia(page, wikiClipLookup(ctx, dbc))
+	page.HTML = wiki.PaintPersonSwatches(page.HTML, nav.PersonColors)
 	view := templates.WikiView{
 		Page: page,
 		TOC:  wiki.ArticleHeadings(page.HTML),
+		Nav:  nav,
 	}
 	if parentSlug := wiki.ParentSlug(page.Slug); parentSlug != "" {
 		if parent, err := store.Get(ctx, page.Tree, parentSlug); err == nil {
@@ -226,6 +271,34 @@ func renderWikiShow(c echo.Context, store *wiki.Store, dbc *db.DatabaseConnectio
 				view.RelatedTopics = append(view.RelatedTopics, templates.WikiRelatedTopic{Slug: t.Slug, Title: t.Title, Count: t.Count})
 			}
 		}
+		if clips, err := topics.New(dbc).LoadCrossClips(ctx, page.Slug); err == nil {
+			for _, c := range clips {
+				label := strings.TrimSpace(c.Hook)
+				if label == "" {
+					label = strings.TrimSpace(c.Title)
+				}
+				if label == "" {
+					label = "Moment"
+				}
+				meta := strings.TrimSpace(c.Uploader)
+				if vt := strings.TrimSpace(c.VideoTitle); vt != "" {
+					if meta != "" {
+						meta += " · "
+					}
+					meta += vt
+				}
+				view.CrossClips = append(view.CrossClips, templates.WikiCrossClip{
+					Label:   label,
+					Meta:    meta,
+					Range:   formatWikiRange(c.Start, c.End),
+					Poster:  "/api/videos/" + c.VideoID + "/thumbnail",
+					Stream:  "/api/videos/" + c.VideoID + "/stream",
+					WebPath: "/videos/" + c.VideoID + "?t=" + strconv.FormatFloat(c.Start, 'f', 3, 64),
+					Start:   strconv.FormatFloat(c.Start, 'f', 3, 64),
+					End:     strconv.FormatFloat(c.End, 'f', 3, 64),
+				})
+			}
+		}
 	}
 	return templates.WikiShow(username, view).Render(ctx, c.Response())
 }
@@ -250,7 +323,7 @@ func renderWikiEdit(c echo.Context, store *wiki.Store, username, tree, slug, for
 	if expected > 0 {
 		page.Revision = int32(expected)
 	}
-	return templates.WikiEdit(username, page, formErr).Render(ctx, c.Response())
+	return templates.WikiEdit(username, page, formErr, loadWikiNav(ctx, store, nil, tree, "")).Render(ctx, c.Response())
 }
 
 func renderWikiHistory(c echo.Context, store *wiki.Store, username, tree, slug string) error {
@@ -258,7 +331,7 @@ func renderWikiHistory(c echo.Context, store *wiki.Store, username, tree, slug s
 	page, err := store.Get(ctx, tree, slug)
 	if err != nil {
 		if errors.Is(err, wiki.ErrNotFound) {
-			return templates.WikiMissing(username, tree, slug).Render(ctx, c.Response())
+			return templates.WikiMissing(username, tree, slug, loadWikiNav(ctx, store, nil, tree, "")).Render(ctx, c.Response())
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
@@ -266,7 +339,7 @@ func renderWikiHistory(c echo.Context, store *wiki.Store, username, tree, slug s
 	if err != nil && !errors.Is(err, wiki.ErrNotFound) {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	return templates.WikiHistory(username, page, revs).Render(ctx, c.Response())
+	return templates.WikiHistory(username, page, revs, loadWikiNav(ctx, store, nil, tree, "")).Render(ctx, c.Response())
 }
 
 // splitWikiRest peels /edit or /history off a catch-all path.
@@ -298,15 +371,18 @@ func wikiClipLookup(ctx context.Context, dbc *db.DatabaseConnection) wiki.ClipLo
 			return wiki.ClipRef{}, false
 		}
 		clip, err := q.GetClip(ctx, pid)
-		if err != nil || clip == nil {
-			return wiki.ClipRef{}, false
+		if err == nil && clip != nil {
+			return wiki.ClipRef{
+				VideoID: clip.VideoID.String(),
+				Title:   clip.Title,
+				Start:   clip.StartTs,
+				End:     clip.EndTs,
+			}, true
 		}
-		return wiki.ClipRef{
-			VideoID: clip.VideoID.String(),
-			Title:   clip.Title,
-			Start:   clip.StartTs,
-			End:     clip.EndTs,
-		}, true
+		if videoID, title, start, end, ok := timeline.LookupMoment(ctx, dbc, id); ok {
+			return wiki.ClipRef{VideoID: videoID, Title: title, Start: start, End: end}, true
+		}
+		return wiki.ClipRef{}, false
 	}
 }
 

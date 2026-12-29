@@ -15,62 +15,69 @@ templ Index(username string) {
 	}
 }
 
+// HomeLoadError distinguishes an unavailable database from an empty archive.
+templ HomeLoadError(id string, retryURL string) {
+	<div id={ id } class="border border-white/20 p-4 mb-4" role="status">
+		<p class="text-sm">Archive data is temporarily unavailable. This does not mean your archive is empty.</p>
+		<button type="button" class="mt-3 px-3 py-2 border border-white/40 text-xs" data-on:click={ fmt.Sprintf("@get('%s', {filterSignals:{include:/^$/}})", retryURL) }>Retry</button>
+	</div>
+}
+
 templ IndexContent() {
 	{{ accessLevel, _ := ctx.Value(ctxkeys.AccessLevel).(string) }}
 	{{ registrationEnabled, _ := ctx.Value(ctxkeys.RegistrationEnabled).(bool) }}
 	{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 	@Container("") {
-		<div class="mb-6 border-b-2 border-white/10 pb-4">
+		<div class="archive-heading">
 			<h1 class="page-heading tracking-tight mb-1">
 				if liveProduct {
 					REWIND LIVE
 				} else {
-					REWIND
+					Your archive
 				}
 			</h1>
-			<p class="font-mono text-xs text-white/60 max-w-3xl">
+			<p class="font-sans text-xs text-white/60 max-w-3xl">
 				if liveProduct {
 					Stream everywhere. Archive everything. Clip without downloads.
-				} else {
-					Your archive at a glance.
+				} else if accessLevel == "unauthenticated" {
+					Sign in to manage your video archive.
 				}
 			</p>
 		</div>
 		if liveProduct && accessLevel == "unauthenticated" {
 			<div class="flex gap-3 mb-8">
-				<a href="/login" class="px-4 py-2 text-xs font-mono uppercase tracking-wider border-2 border-white/40 bg-white text-black hover:bg-white/80">Log in</a>
+				<a href="/login" class="px-4 py-2 text-xs font-sans uppercase tracking-wider border-2 border-white/40 bg-white text-black hover:bg-white/80">Log in</a>
 				if registrationEnabled {
-					<a href="/register" class="px-4 py-2 text-xs font-mono uppercase tracking-wider border-2 border-white/40">Create account</a>
+					<a href="/register" class="px-4 py-2 text-xs font-sans uppercase tracking-wider border-2 border-white/40">Create account</a>
 				}
 			</div>
 		}
 		if accessLevel != "unauthenticated" {
 			if !liveProduct {
 				<!-- Archive a URL (video, playlist, or channel) -->
-				<form method="post" action="/archive" class="mb-8">
-					<label class="block font-mono text-xs uppercase tracking-wider text-white/40 mb-2">Archive a video, playlist, or channel</label>
-					<div class="flex gap-2">
-						<input
-							type="url"
-							name="url"
-							required
-							placeholder="https://youtube.com/watch?v=…  ·  /playlist?list=…  ·  /@channel"
-							class="flex-1 px-3 py-2 text-sm font-mono border-2 bg-black text-white border-white/20 focus:border-white/40 outline-none"
-						/>
-						<button type="submit" class="px-4 py-2 text-xs font-mono uppercase tracking-wider border-2 border-white/40 bg-white text-black hover:bg-white/80 transition-colors">
-							Archive
-						</button>
+				<form method="post" action="/archive" class="archive-capture">
+					<label for="archive-url">Archive a video, playlist, or channel</label>
+					<div class="archive-entry">
+						<input id="archive-url" type="url" name="url" required placeholder="Paste a link" aria-describedby="archive-help" autocomplete="url"/>
+						<button type="submit">Archive</button>
 					</div>
-					<p class="font-mono text-xs text-white/30 mt-1">
-						Playlist or channel URLs batch-archive every video; already-archived videos are skipped.
-					</p>
+					<p id="archive-help">Try a single video first. Playlist and channel links add every video. Rewind skips videos already in your archive.</p>
 				</form>
+				<nav aria-label="Get started" class="flex flex-wrap gap-4 mb-4 text-sm">
+					<a class="underline" href="/clipping">Clipping workspace</a>
+					<a class="underline" href="/upload">Upload a recording</a>
+					if accessLevel == "admin" {
+						<a class="underline" href="/clipping?view=setup">Setup guide</a>
+						<a class="underline" href="/models">Choose processing models</a>
+					}
+					<a class="underline" href="/settings?section=connections#connect-agent">Connect an agent</a>
+				</nav>
 			}
 			<!-- Stats row -->
 			<div
 				id="home-stats"
-				class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-8"
-				data-init="@get('/api/home/stats')"
+				class="archive-stats"
+				data-on-intersect__once="@get('/api/home/stats', {filterSignals:{include:/^$/}})"
 			>
 				@homeStatSkeleton()
 				@homeStatSkeleton()
@@ -80,25 +87,31 @@ templ IndexContent() {
 			</div>
 			<!-- Recent Videos (tabbed: Archived / Published) -->
 			<div class="mb-8">
-				<div class="section-header">
-					<div class="flex items-center gap-1">
+				<div class="section-header archive-section">
+					<div class="flex items-center gap-1" role="group" aria-label="Order recent videos">
 						<button
 							class="home-tab tab-btn-active"
 							data-home-tab="archived"
+							type="button"
+							aria-controls="home-panel-archived"
+							aria-pressed="true"
 							onclick="switchHomeTab('archived')"
 						>
-							Recently Archived
+							Recently archived
 						</button>
 						<button
 							class="home-tab tab-btn-inactive"
 							data-home-tab="published"
+							type="button"
+							aria-controls="home-panel-published"
+							aria-pressed="false"
 							onclick="switchHomeTab('published')"
 						>
-							Recently Published
+							Recently published
 						</button>
 					</div>
 					<a id="home-videos-view-all" href="/videos?sort=newest" class="section-header-link" data-transition>
-						VIEW ALL →
+						All videos →
 					</a>
 				</div>
 				<!-- Archived panel (default, loads immediately) -->
@@ -108,9 +121,9 @@ templ IndexContent() {
 					<div
 						id="recently-archived"
 						class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4"
-						data-init="@get('/api/videos/recent')"
+						data-on-intersect__once="@get('/api/videos/recent', {filterSignals:{include:/^$/}})"
 					>
-						for i := 0; i < 6; i++ {
+						for i := 0; i < 5; i++ {
 							@VideoCardSkeleton()
 						}
 					</div>
@@ -123,26 +136,26 @@ templ IndexContent() {
 					<div
 						id="recently-published"
 						class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4"
-						data-init="@get('/api/home/recent-published')"
+						data-on-intersect__once="@get('/api/home/recent-published', {filterSignals:{include:/^$/}})"
 					>
-						for i := 0; i < 6; i++ {
+						for i := 0; i < 5; i++ {
 							@VideoCardSkeleton()
 						}
 					</div>
 				</div>
 			</div>
-			<!-- Recent Clips -->
+			<!-- Recent clips -->
 			<div class="mb-8">
-				<div class="section-header">
-					<h2 class="section-header-title">Recent Clips</h2>
-					<a href="/videos" class="section-header-link" data-transition>
-						VIEW ALL →
+				<div class="section-header archive-section">
+					<h2 class="section-header-title">Recent clips</h2>
+					<a href="/clips" class="section-header-link" data-transition>
+						All clips →
 					</a>
 				</div>
 				<div
 					id="recent-clips"
 					class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
-					data-init="@get('/api/home/recent-clips')"
+					data-on-intersect__once="@get('/api/home/recent-clips', {filterSignals:{include:/^$/}})"
 				>
 					for i := 0; i < 4; i++ {
 						@clipCardSkeleton()
@@ -154,8 +167,8 @@ templ IndexContent() {
 				@components.CardBody(true) {
 					<div class="text-center py-6">
 						<i class="fa-sharp fa-solid fa-video mx-auto text-white/20 mb-4 text-4xl" aria-hidden="true"></i>
-						<h2 class="font-mono font-bold text-lg uppercase tracking-tight text-white mb-2">AUTHENTICATION REQUIRED</h2>
-						<p class="font-mono text-xs text-white/60 mb-4 max-w-md mx-auto">
+						<h2 class="font-sans font-bold text-lg uppercase tracking-tight text-white mb-2">AUTHENTICATION REQUIRED</h2>
+						<p class="font-sans text-xs text-white/60 mb-4 max-w-md mx-auto">
 							Log in or create an account to access your video archive.
 						</p>
 						<div class="flex flex-col sm:flex-row justify-center gap-3">
@@ -177,6 +190,7 @@ templ IndexContent() {
 		function switchHomeTab(tab) {
 			document.querySelectorAll('.home-tab').forEach(t => {
 				const isActive = t.getAttribute('data-home-tab') === tab;
+				t.setAttribute('aria-pressed', String(isActive));
 				t.classList.toggle('tab-btn-active', isActive);
 				t.classList.toggle('tab-btn-inactive', !isActive);
 			});
@@ -190,7 +204,7 @@ templ IndexContent() {
 
 // HomeStatsRow renders the stats row, replacing the skeleton placeholders
 templ HomeStatsRow(stats *db.GetHomeStatsRow) {
-	<div id="home-stats" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-8">
+	<div id="home-stats" class="archive-stats">
 		@homeStatCard("VIDEOS", format.Itoa64(stats.VideoCount), "film")
 		@homeStatCard("CLIPS", format.Itoa64(stats.ClipCount), "scissors")
 		@homeStatCard("STITCHES", format.Itoa64(stats.StitchCount), "timeline-arrow")
@@ -202,10 +216,10 @@ templ HomeStatsRow(stats *db.GetHomeStatsRow) {
 templ homeStatCard(label, value, icon string) {
 	<div class="border-2 border-white/10 p-3">
 		<div class="flex items-center gap-2 mb-1">
-			<i class={ "fa-sharp fa-solid fa-" + icon, "text-white/30 text-xs" } aria-hidden="true"></i>
-			<span class="font-mono text-xs text-white/30 uppercase tracking-wider">{ label }</span>
+			<i class={ "fa-sharp fa-solid fa-" + icon, "text-muted text-xs" } aria-hidden="true"></i>
+			<span class="font-sans text-xs text-muted uppercase tracking-wider">{ label }</span>
 		</div>
-		<div class="font-mono text-lg font-bold text-white">{ value }</div>
+		<div class="font-sans text-lg font-bold text-white">{ value }</div>
 	</div>
 }
 
@@ -261,7 +275,7 @@ templ clipCard(clip *db.ListRecentClipsRow) {
 				<i class="fa-sharp fa-solid fa-scissors text-sm" aria-hidden="true"></i>
 			</div>
 			<div class="flex-1 min-w-0">
-				<h3 class="font-mono text-sm font-bold text-white truncate group-hover:text-white/90">
+				<h3 class="font-sans text-sm font-bold text-white truncate group-hover:text-white/90">
 					if clip.ClipTitle != "" {
 						{ clip.ClipTitle }
 					} else {
@@ -272,7 +286,7 @@ templ clipCard(clip *db.ListRecentClipsRow) {
 					<span>{ format.Duration(clip.Duration) }</span>
 					<span>{ fmt.Sprintf("%.1f", clip.StartTs) }s – { fmt.Sprintf("%.1f", clip.EndTs) }s</span>
 				</div>
-				<div class="font-mono text-xs text-white/40 truncate mt-0.5" title={ clip.VideoTitle }>
+				<div class="font-sans text-xs text-white/40 truncate mt-0.5" title={ clip.VideoTitle }>
 					{ clip.VideoTitle }
 				</div>
 			</div>
@@ -295,6 +309,7 @@ templ clipCardSkeleton() {
 
 // RecentVideosGrid is kept for the recently-archived SSE handler
 templ RecentVideosGrid(videos []*db.Video) {
+	{{ live, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
 	<div
 		id="recently-archived"
 		class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4"
@@ -304,7 +319,15 @@ templ RecentVideosGrid(videos []*db.Video) {
 				@RecentVideoCard(video)
 			}
 		} else {
-			@EmptyState("video", "No videos", "Archive some videos to see them here.")
+			if live {
+				@EmptyState("video", "No videos", "Archive some videos to see them here.")
+			} else {
+				<div class="col-span-full p-4 border border-white/20 text-sm">
+					<h2 class="font-bold mb-2">Make your first clip</h2>
+					<p>Paste a video link above or <a class="underline" href="/upload">upload a recording</a>. Track progress in <a class="underline" href="/jobs">Downloads</a>. Choose <strong>Open in Cut</strong> on the finished video to set the start and end.</p>
+					<p class="mt-2">For searchable speech, an administrator can install the Whisper model in Admin → Instance → Models &amp; ML. You can cut video without a transcript.</p>
+				</div>
+			}
 		}
 	</div>
 }

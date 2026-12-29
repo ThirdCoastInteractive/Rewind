@@ -1,0 +1,107 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+templ CreativeResearch() {
+	<template id="creative-research-template">
+		<div class="cr-grid" data-signals="{_writingBoard:false}">
+			@components.Panel("Writing", "", nil) {
+				<form class="cr-stack" data-write>
+					<div class="cr-grid">
+						@components.FieldSelect(components.FieldOptions{ID: "creative-document", Label: "Document"}, "item", nil) {
+							<option value="">New document</option>
+						}
+						@components.FieldSelect(components.FieldOptions{ID: "creative-document-kind", Label: "Type"}, "kind", nil) {
+							<option value="writing">Draft</option>
+							<option value="preference">Editorial preference</option>
+							<option value="lore">Lore</option>
+						}
+					</div>
+					@components.FieldInput(components.FieldOptions{ID: "creative-document-title", Label: "Title", Required: true}, "title", "text", "Working title", nil)
+					@components.FieldTextarea(components.FieldOptions{ID: "creative-document-text", Label: "Text", Required: true}, "body", 9, "Write a treatment, a line or a creative decision.", nil)
+					@components.Disclosure("Link a show or person", false, nil) {
+						<div class="cr-grid">
+							@components.FieldInput(components.FieldOptions{ID: "creative-document-show", Label: "Show"}, "show", "text", "Show name", nil)
+							@components.FieldInput(components.FieldOptions{ID: "creative-document-person", Label: "Person ID"}, "person_id", "text", "Person UUID", nil)
+						</div>
+					}
+					@components.Toolbar("Writing actions", nil) {
+						@components.FormButton("primary", "sm", "", false) {
+							Save draft
+						}
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"data-branch": ""}) {
+							Save as alternate
+						}
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", Icon: "magnifying-glass"}, templ.Attributes{"data-search": "", "data-on:click": "$_writingBoard = false"}) {
+							Find callbacks to selection
+						}
+					}
+					<div class="cr-stack" data-comments hidden>
+						<div class="cr-row">
+							<span data-document-status></span>
+							@components.FieldInput(components.FieldOptions{ID: "creative-document-note"}, "note", "text", "Feedback on selected text", templ.Attributes{"aria-label": "Feedback"})
+							@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"data-comment": ""}) {
+								Comment
+							}
+						</div>
+						<div class="cr-stack" data-thread></div>
+					</div>
+				</form>
+			}
+			<div class="cr-stack">
+				@components.Toolbar("Research tools", nil) {
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "magnifying-glass"}, templ.Attributes{"aria-controls": "creative-archive-search", "data-attr:aria-pressed": "String(!$_writingBoard)", "data-on:click": "$_writingBoard = false"}) {
+						Search archive
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "images"}, templ.Attributes{"aria-controls": "creative-board", "data-attr:aria-pressed": "String($_writingBoard)", "data-on:click": "$_writingBoard = true"}) {
+						Reference board
+					}
+				}
+				<div id="creative-archive-search" class="cr-stack" data-show="!$_writingBoard">
+					<form data-find class="cr-stack">
+						@components.FieldInput(components.FieldOptions{ID: "creative-phrase", Label: "Phrase"}, "q", "search", "Search for a line or a running joke", nil)
+						@components.FieldInput(components.FieldOptions{ID: "creative-creator", Label: "Creator ID", Help: "To discover recurring phrases, enter a creator UUID and leave the phrase blank."}, "creator_id", "text", "Optional for phrase searches", nil)
+						@components.CheckboxField(components.FieldOptions{ID: "creative-rank", Label: "Rank up to eight recordings by clarity and intensity", Help: "Flags overlapping speech and detected music."}, "audio_rank", false, nil)
+						@components.Toolbar("Search performances", nil) {
+							@components.FormButton("primary", "sm", "", false) {
+								Find performances
+							}
+							@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"data-discover": ""}) {
+								Discover recurring phrases
+							}
+						}
+					</form>
+					<div data-results class="cr-stack" aria-live="polite"></div>
+				</div>
+				<div id="creative-board" class="cr-stack" data-show="$_writingBoard" style="display:none">
+					<form class="cr-stack" data-board>
+						<div class="cr-grid">
+							@components.FieldSelect(components.FieldOptions{ID: "creative-board-select", Label: "Board"}, "board", nil) {
+								<option value="">New board</option>
+							}
+							@components.FieldInput(components.FieldOptions{ID: "creative-board-title", Label: "Board name", Required: true}, "title", "text", "Name this board", nil)
+						</div>
+						@components.FieldSelect(components.FieldOptions{ID: "creative-board-source", Label: "Add item"}, "source", templ.Attributes{"data-source": ""})
+						@components.Toolbar("Board actions", nil) {
+							@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Icon: "thumbtack"}, templ.Attributes{"data-pin": ""}) {
+								Pin item
+							}
+							@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-tidy": ""}) {
+								Arrange in grid
+							}
+							@components.FormButton("primary", "sm", "", false) {
+								Save layout
+							}
+						}
+					</form>
+					<div class="cr-board" role="region" aria-label="Pinned references"></div>
+					<p class="ui-field-help">Drag a pin by its title to move it.</p>
+				</div>
+			</div>
+		</div>
+		<section class="cr-stack" data-notes-section>
+			<h2 class="sub-heading">Saved lore and preferences</h2>
+			<div class="cr-grid" data-notes></div>
+		</section>
+	</template>
+}

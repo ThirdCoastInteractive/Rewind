@@ -149,92 +149,111 @@ func DefaultParamsJS(filterType string) string {
 	return result
 }
 
+const filterSignalInclude = `/_filterStack|_filterOp|_filterType|_filterIndex|_filterDir|_filterKey|_filterValue|_filterParams|_selectedClipId/`
+
+func filterPostExpr(cfg FilterConfig) string {
+	return fmt.Sprintf("@post('%s',{filterSignals:{include:%s,exclude:/^$/}})", cfg.ActionURL, filterSignalInclude)
+}
+
+func previewStackExpr(index int, key, valueExpr string) string {
+	quoted := jsQuote(key)
+	return fmt.Sprintf(
+		"let s=[...($_filterStack||[])].filter(f=>f&&typeof f==='object'); if(s[%d]){s[%d]={...s[%d],params:{...(s[%d].params||{}),[%s]:%s}}; window.cutEditor?.filterPreview?.apply(s)}",
+		index, index, index, index, quoted, valueExpr,
+	)
+}
+
+func jsQuote(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	return string(b)
+}
+
 // FilterAddExpr returns the DataStar expression for adding a filter.
 func FilterAddExpr(filterType string, cfg FilterConfig) string {
 	return FilterAddExprWithParams(filterType, DefaultParamsJS(filterType), cfg)
 }
 
-// FilterAddExprWithParams is FilterAddExpr with an explicit JS params object.
+// FilterAddExprWithParams asks the server to append one filter.
 func FilterAddExprWithParams(filterType, paramsJS string, cfg FilterConfig) string {
 	return fmt.Sprintf(
-		"$_filterStack=[...$_filterStack.filter(f=>f&&typeof f==='object'),{type:'%s',params:%s}]; $%s=true; var d=el.closest('details'); if(d) d.open=false; @post('%s',{filterSignals:{include:/_filterStack|_selectedClipId/,exclude:/^$/}})",
-		filterType, paramsJS, cfg.DirtySignal, cfg.ActionURL,
+		"$_filterOp='add'; $_filterType=%s; $_filterParams=%s; $%s=true; var d=el.closest('details'); if(d) d.open=false; %s",
+		jsQuote(filterType), paramsJS, cfg.DirtySignal, filterPostExpr(cfg),
 	)
 }
 
-// FilterRemoveExpr returns the DataStar expression for removing a filter.
+// FilterRemoveExpr asks the server to drop one filter.
 func FilterRemoveExpr(index int, cfg FilterConfig) string {
 	return fmt.Sprintf(
-		"$_filterStack=$_filterStack.filter((f,i)=>i!==%d&&f&&typeof f==='object'); $%s=true; @post('%s',{filterSignals:{include:/_filterStack|_selectedClipId/,exclude:/^$/}})",
-		index, cfg.DirtySignal, cfg.ActionURL,
+		"$_filterOp='remove'; $_filterIndex=%d; $%s=true; %s",
+		index, cfg.DirtySignal, filterPostExpr(cfg),
 	)
 }
 
-// FilterMoveExpr returns the expression for moving a filter up or down.
+// FilterMoveExpr asks the server to swap one filter with its neighbor.
 func FilterMoveExpr(index, direction int, cfg FilterConfig) string {
-	newIdx := index + direction
 	return fmt.Sprintf(
-		"let s=[...$_filterStack.filter(f=>f&&typeof f==='object')]; [s[%d],s[%d]]=[s[%d],s[%d]]; $_filterStack=s; $%s=true; @post('%s',{filterSignals:{include:/_filterStack|_selectedClipId/,exclude:/^$/}})",
-		index, newIdx, newIdx, index, cfg.DirtySignal, cfg.ActionURL,
+		"$_filterOp='move'; $_filterIndex=%d; $_filterDir=%d; $%s=true; %s",
+		index, direction, cfg.DirtySignal, filterPostExpr(cfg),
 	)
 }
 
-// FilterParamRangeExpr returns the expression for range slider input changes.
+// FilterParamRangeExpr previews a slider and records the value for the next post.
 func FilterParamRangeExpr(index int, key string) string {
 	return fmt.Sprintf(
-		"let v=parseFloat(evt.target.value); let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:v}}; $_filterStack=s; window.cutEditor?.filterPreview?.updateParam(%d,'%s',v)",
-		index, index, index, key, index, key,
+		"let v=parseFloat(evt.target.value); if(!isFinite(v)) return; window.cutEditor?.filterPreview?.updateParam(%d,%s,v); $_filterOp='set'; $_filterIndex=%d; $_filterKey=%s; $_filterValue=v",
+		index, jsQuote(key), index, jsQuote(key),
 	)
 }
 
-// FilterParamDialUpdateExpr returns a JS snippet for the dial widget's
-// onChange callback. It receives the new numeric value and writes it into
-// the signal, mirroring FilterParamRangeExpr but without evt.target.
+// FilterParamDialUpdateExpr previews a dial value without writing the stack signal.
 func FilterParamDialUpdateExpr(index int, key string) string {
 	return fmt.Sprintf(
-		"function(v){let s=[...$_filterStack].filter(f=>f&&typeof f==='object');s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:v}};$_filterStack=s;window.cutEditor?.filterPreview?.updateParam(%d,'%s',v)}",
-		index, index, index, key, index, key,
+		"function(v){window.cutEditor?.filterPreview?.updateParam(%d,%s,v)}",
+		index, jsQuote(key),
 	)
 }
 
-// FilterParamSelectExpr returns the expression for select input changes.
+// FilterParamSelectExpr previews a choice and records it for the next post.
 func FilterParamSelectExpr(index int, key string) string {
 	return fmt.Sprintf(
-		"let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:evt.target.value}}; $_filterStack=s; window.cutEditor?.filterPreview?.apply($_filterStack)",
-		index, index, index, key,
+		"%s; $_filterOp='set'; $_filterIndex=%d; $_filterKey=%s; $_filterValue=evt.target.value",
+		previewStackExpr(index, key, "evt.target.value"), index, jsQuote(key),
 	)
 }
 
-// FilterParamSetValueExpr returns a DataStar expression for setting a param to
-// a literal value (used by icon_select and position_grid button clicks).
+// FilterParamSetValueExpr asks the server to store one literal param.
 func FilterParamSetValueExpr(index int, key, value string, cfg FilterConfig) string {
+	quoted := jsQuote(value)
 	return fmt.Sprintf(
-		"let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:'%s'}}; $_filterStack=s; window.cutEditor?.filterPreview?.apply($_filterStack); $%s=true; @post('%s',{filterSignals:{include:/_filterStack|_selectedClipId/,exclude:/^$/}})",
-		index, index, index, key, value, cfg.DirtySignal, cfg.ActionURL,
+		"%s; $_filterOp='set'; $_filterIndex=%d; $_filterKey=%s; $_filterValue=%s; $%s=true; %s",
+		previewStackExpr(index, key, quoted), index, jsQuote(key), quoted, cfg.DirtySignal, filterPostExpr(cfg),
 	)
 }
 
-// FilterParamNumberExpr returns the expression for number input changes.
+// FilterParamNumberExpr previews a number and records it for the next post.
 func FilterParamNumberExpr(index int, key string) string {
 	return fmt.Sprintf(
-		"let v=parseFloat(evt.target.value); if(!isFinite(v))return; let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:v}}; $_filterStack=s; window.cutEditor?.filterPreview?.updateParam(%d,'%s',v)",
-		index, index, index, key, index, key,
+		"let v=parseFloat(evt.target.value); if(!isFinite(v)) return; window.cutEditor?.filterPreview?.updateParam(%d,%s,v); $_filterOp='set'; $_filterIndex=%d; $_filterKey=%s; $_filterValue=v",
+		index, jsQuote(key), index, jsQuote(key),
 	)
 }
 
-// FilterParamTextExpr returns the expression for text input changes.
+// FilterParamTextExpr previews text and records it for the next post.
 func FilterParamTextExpr(index int, key string) string {
 	return fmt.Sprintf(
-		"let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:evt.target.value}}; $_filterStack=s; window.cutEditor?.filterPreview?.apply($_filterStack)",
-		index, index, index, key,
+		"%s; $_filterOp='set'; $_filterIndex=%d; $_filterKey=%s; $_filterValue=evt.target.value",
+		previewStackExpr(index, key, "evt.target.value"), index, jsQuote(key),
 	)
 }
 
-// FilterParamColorExpr returns the expression for color picker input changes.
+// FilterParamColorExpr previews a color and records it for the next post.
 func FilterParamColorExpr(index int, key string) string {
 	return fmt.Sprintf(
-		"let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...(s[%d].params||{}),%s:evt.target.value}}; $_filterStack=s; window.cutEditor?.filterPreview?.apply($_filterStack)",
-		index, index, index, key,
+		"%s; $_filterOp='set'; $_filterIndex=%d; $_filterKey=%s; $_filterValue=evt.target.value",
+		previewStackExpr(index, key, "evt.target.value"), index, jsQuote(key),
 	)
 }
 
@@ -257,22 +276,18 @@ func FilterParamSyncExpr(index int, key, defaultVal string) string {
 	)
 }
 
-// FilterPresetExpr returns the expression for preset selection changes.
+// FilterPresetExpr previews a preset and records its params for the next post.
 func FilterPresetExpr(index int) string {
 	return fmt.Sprintf(
-		"let p=JSON.parse(el.dataset.presets)[evt.target.value]; if(p){let s=[...$_filterStack].filter(f=>f&&typeof f==='object'); s[%d]={...s[%d],params:{...p,_preset:evt.target.value}}; $_filterStack=s; window.cutEditor?.filterPreview?.apply($_filterStack)}",
-		index, index,
+		"let p=JSON.parse(el.dataset.presets)[evt.target.value]; if(p){let params={...p,_preset:evt.target.value}; let s=[...($_filterStack||[])].filter(f=>f&&typeof f==='object'); if(s[%d]){s[%d]={...s[%d],params}; window.cutEditor?.filterPreview?.apply(s)} $_filterOp='preset'; $_filterIndex=%d; $_filterParams=params}",
+		index, index, index, index,
 	)
 }
 
-// FilterParamSaveExpr returns a DataStar expression that marks dirty and
-// re-renders filter cards via SSE. Does NOT persist to the database
-// - filter_stack is saved only through the unified SAVE button.
+// FilterParamSaveExpr marks the clip dirty and posts the recorded filter op.
+// The database write still happens through the unified SAVE button.
 func FilterParamSaveExpr(cfg FilterConfig) string {
-	return fmt.Sprintf(
-		"$%s=true; @post('%s',{filterSignals:{include:/_filterStack|_selectedClipId/,exclude:/^$/}})",
-		cfg.DirtySignal, cfg.ActionURL,
-	)
+	return fmt.Sprintf("$%s=true; %s", cfg.DirtySignal, filterPostExpr(cfg))
 }
 
 // FilterPresetDataAttr serialises a preset map to JSON for a data- attribute.
@@ -288,13 +303,16 @@ func IconForFilterType(t string) string {
 		"rotate": "rotate", "hflip": "arrows-left-right", "vflip": "arrows-up-down", "pad": "border-all",
 		"brightness": "sun", "contrast": "circle-half-stroke", "saturation": "palette",
 		"gamma": "sliders", "color_balance": "swatchbook", "curves": "bezier-curve", "grayscale": "droplet-slash",
-		"sepia": "image", "sharpen": "diamond", "denoise": "wand-magic-sparkles",
-		"vignette": "bullseye", "color_temp": "temperature-half", "lift_gamma_gain": "sliders",
+		"sepia": "image", "negative": "circle-half-stroke", "hue": "droplet", "vibrance": "wand-magic",
+		"sharpen": "diamond", "blur": "circle", "deband": "bars",
+		"vignette": "bullseye", "pixelate": "border-all", "mosaic": "border-all", "noise": "braille", "ffmpeg": "code",
+		"color_temp": "temperature-half", "lift_gamma_gain": "sliders",
 		"lut": "film", "exposure": "sun",
 		"speed": "gauge-high", "fade_in": "right-long",
 		"fade_out": "left-long", "reverse": "backward",
 		"volume": "volume-high", "normalize": "chart-bar", "equalizer": "sliders", "bass": "speaker",
-		"treble": "music", "compressor": "compress", "noise_gate": "volume-off", "highpass": "filter", "lowpass": "filter",
+		"treble": "music", "compressor": "compress", "noise_gate": "volume-off", "denoise": "wand-magic-sparkles",
+		"phone": "phone", "deesser": "microphone", "highpass": "filter", "lowpass": "filter",
 		"audio_fade_in": "volume-low", "audio_fade_out": "volume-xmark", "mute": "volume-xmark",
 		"text": "font",
 	}
@@ -311,13 +329,16 @@ func LabelForFilterType(t string) string {
 		"rotate": "Rotate", "hflip": "Flip H", "vflip": "Flip V", "pad": "Pad / Letterbox",
 		"brightness": "Brightness", "contrast": "Contrast", "saturation": "Saturation",
 		"gamma": "Gamma", "color_balance": "Color Balance", "curves": "Curves", "grayscale": "Grayscale",
-		"sepia": "Sepia", "sharpen": "Sharpen", "denoise": "Denoise",
-		"vignette": "Vignette", "color_temp": "Color Temperature", "lift_gamma_gain": "Lift / Gamma / Gain",
+		"sepia": "Sepia", "negative": "Negative", "hue": "Hue", "vibrance": "Vibrance",
+		"sharpen": "Sharpen", "blur": "Blur", "deband": "Deband",
+		"vignette": "Vignette", "pixelate": "Pixelate", "mosaic": "Mosaic", "noise": "Film noise", "ffmpeg": "FFmpeg chain",
+		"color_temp": "Color Temperature", "lift_gamma_gain": "Lift / Gamma / Gain",
 		"lut": "LUT Preset", "exposure": "Exposure",
 		"speed": "Speed", "fade_in": "Fade In",
 		"fade_out": "Fade Out", "reverse": "Reverse",
 		"volume": "Volume", "normalize": "Normalize", "equalizer": "Equalizer", "bass": "Bass",
-		"treble": "Treble", "compressor": "Compressor", "noise_gate": "Noise Gate", "highpass": "High Pass",
+		"treble": "Treble", "compressor": "Compressor", "noise_gate": "Noise Gate", "denoise": "Denoise",
+		"phone": "Phone", "deesser": "De-esser", "highpass": "High Pass",
 		"lowpass": "Low Pass", "audio_fade_in": "Audio Fade In",
 		"audio_fade_out": "Audio Fade Out", "mute": "Mute Audio", "text": "Text",
 	}
@@ -334,13 +355,13 @@ func CategoryForFilterType(t string) string {
 	case "crop", "scale", "transpose", "rotate", "hflip", "vflip", "pad":
 		return "spatial"
 	case "brightness", "contrast", "saturation", "gamma", "color_balance",
-		"curves", "grayscale", "sepia", "sharpen", "denoise", "vignette",
-		"color_temp", "lift_gamma_gain", "lut", "exposure":
+		"curves", "grayscale", "sepia", "negative", "hue", "vibrance", "sharpen", "blur", "deband", "vignette", "pixelate", "mosaic", "noise",
+		"color_temp", "lift_gamma_gain", "lut", "exposure", "ffmpeg":
 		return "color"
 	case "speed", "fade_in", "fade_out", "reverse":
 		return "temporal"
 	case "volume", "normalize", "equalizer", "bass", "treble", "compressor",
-		"noise_gate", "highpass", "lowpass", "audio_fade_in", "audio_fade_out", "mute":
+		"noise_gate", "denoise", "phone", "deesser", "highpass", "lowpass", "audio_fade_in", "audio_fade_out", "mute":
 		return "audio"
 	case "text":
 		return "overlay"
@@ -379,6 +400,20 @@ func ParamsForFilterType(filterType string, cropOptions []FilterOption) []Filter
 				{Value: "teal_orange", Label: "Teal & Orange"},
 			},
 		}}
+	case "hue":
+		return []FilterParam{{Key: "h", Label: "Degrees", Type: FilterParamRange, Min: -180, Max: 180, Step: 1, DefaultVal: "0", Decimals: 0, HintMin: "cool", HintMax: "warm"}}
+	case "vibrance":
+		return []FilterParam{{Key: "intensity", Label: "Amount", Type: FilterParamRange, Min: -2, Max: 2, Step: 0.01, DefaultVal: "0", Decimals: 2, HintMin: "muted", HintMax: "vivid"}}
+	case "blur":
+		return []FilterParam{{Key: "sigma", Label: "Sigma", Type: FilterParamRange, Min: 0, Max: 20, Step: 0.1, DefaultVal: "1", Decimals: 1, HintMin: "clear", HintMax: "soft"}}
+	case "deband":
+		return []FilterParam{{Key: "threshold", Label: "Amount", Type: FilterParamRange, Min: 0.01, Max: 0.1, Step: 0.005, DefaultVal: "0.02", Decimals: 3, HintMin: "light", HintMax: "strong"}}
+	case "pixelate", "mosaic":
+		return []FilterParam{{Key: "width", Label: "Size", Type: FilterParamRange, Min: 2, Max: 64, Step: 1, DefaultVal: "16", Decimals: 0, HintMin: "fine", HintMax: "blocky"}}
+	case "noise":
+		return []FilterParam{{Key: "alls", Label: "Amount", Type: FilterParamRange, Min: 0, Max: 40, Step: 1, DefaultVal: "12", Decimals: 0, HintMin: "clean", HintMax: "grain"}}
+	case "ffmpeg":
+		return []FilterParam{{Key: "chain", Label: "Chain", Type: FilterParamText, DefaultVal: "", Placeholder: "eq=gamma=1.2,gblur=sigma=0.6"}}
 	case "sharpen":
 		return []FilterParam{{Key: "amount", Label: "Amount", Type: FilterParamRange, Min: 0, Max: 5, Step: 0.1, DefaultVal: "1.5", Decimals: 1, HintMin: "soft", HintMax: "sharp"}}
 	case "vignette":
@@ -488,14 +523,9 @@ func ParamsForFilterType(filterType string, cropOptions []FilterOption) []Filter
 			},
 		}}
 	case "denoise":
-		return []FilterParam{{
-			Key: "strength", Label: "Level", Type: FilterParamIconSelect, DefaultVal: "medium",
-			Options: []FilterOption{
-				{Value: "light", Label: "Light", Icon: "feather"},
-				{Value: "medium", Label: "Medium", Icon: "wand-magic-sparkles"},
-				{Value: "heavy", Label: "Heavy", Icon: "shield-halved"},
-			},
-		}}
+		return []FilterParam{{Key: "nr", Label: "Amount", Type: FilterParamRange, Min: 1, Max: 40, Step: 1, DefaultVal: "12", Decimals: 0, HintMin: "light", HintMax: "strong"}}
+	case "deesser":
+		return []FilterParam{{Key: "i", Label: "Amount", Type: FilterParamRange, Min: 0, Max: 1, Step: 0.05, DefaultVal: "0.4", Decimals: 2, HintMin: "off", HintMax: "strong"}}
 	case "normalize":
 		return []FilterParam{
 			{

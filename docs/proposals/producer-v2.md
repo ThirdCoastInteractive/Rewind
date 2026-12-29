@@ -1,3 +1,5 @@
+> Historical design. Not the install or the running stack.
+
 # Proposal: Producer v2 - Self-Hosted Live Production
 
 ## Summary

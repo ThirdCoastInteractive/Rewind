@@ -1,0 +1,92 @@
+import { test, expect } from '@playwright/test';
+import { login } from './helpers';
+test.skip(process.env.WEBSERVER_PORT !== '19115', 'Disposable preview fixture only.');
+
+test('Wiki search retains focused input, prior results on failure, and one-step query history', async ({page}) => {
+  await login(page); await page.goto('/wiki');
+  const input=page.getByRole('searchbox',{name:'Search wiki'});
+  await input.evaluate(el=>(window as any).__wikiInput=el);
+  await input.fill('contrast'); await input.press('Enter');
+  await expect(page).toHaveURL(/q=contrast/);
+  await expect(input).toBeFocused();
+  expect(await input.evaluate(el=>el===(window as any).__wikiInput)).toBe(true);
+  const prior=await page.locator('#wiki-search-results').innerHTML();
+  let fail=true;
+  await page.route('**/wiki?**',route=>new URL(route.request().url()).searchParams.get('results')==='1'&&fail?route.fulfill({status:500,body:'fixture failure'}):route.continue());
+  await input.fill('missing fixture phrase'); await input.press('Enter');
+  await expect(page.getByRole('alert').filter({hasText:'Search failed'})).toBeVisible();
+  expect(await page.locator('#wiki-search-results').innerHTML()).toBe(prior);
+  await expect(page).toHaveURL(/q=contrast/);
+  fail=false; await page.getByRole('button',{name:'Retry',exact:true}).click();
+  await expect(page).toHaveURL(/q=missing\+fixture\+phrase/);
+  await expect(page.getByRole('alert').filter({hasText:'Search failed'})).toBeHidden();
+  await page.goBack(); await expect(page).toHaveURL(/q=contrast/);
+  await expect(input).toHaveValue('contrast');
+  expect(await input.evaluate(el=>el===(window as any).__wikiInput)).toBe(true);
+});
+
+test('Wiki topic filtering patches results while retaining the focused search', async ({ page }) => {
+  await login(page);
+  await page.goto('/wiki/topic');
+  const filter = page.getByRole('searchbox', { name: 'Filter topics' });
+  await filter.evaluate(el => ((window as any).__wikiTopicInput = el));
+
+  const request = page.waitForResponse(response => new URL(response.url()).searchParams.get('results') === '1' && new URL(response.url()).pathname === '/wiki/topic');
+  await filter.fill('missing-topic-fixture');
+  const response = await request;
+  expect(response.headers()['content-type']).toContain('text/event-stream');
+  expect(await response.text()).toContain('id="wiki-topic-results"');
+  await expect(page).toHaveURL(/q=missing-topic-fixture/);
+  await expect(filter).toHaveValue('missing-topic-fixture');
+  await expect(page.getByText('No topics match.', { exact: true })).toBeVisible();
+  await expect(filter).toBeFocused();
+  expect(await filter.evaluate(el => el === (window as any).__wikiTopicInput)).toBe(true);
+  await page.goBack();
+  await expect(filter).toHaveValue('');
+  expect(await filter.evaluate(el => el === (window as any).__wikiTopicInput)).toBe(true);
+});
+
+test('Network group results retain controls, graph zoom and failure state', async ({page})=>{
+  await login(page); await page.goto('/network');
+  const select=page.locator('#network-bundle');
+  await select.evaluate(el=>(window as any).__networkSelect=el);
+  const bundle=await select.locator('option').evaluateAll(options=>options.map(o=>(o as HTMLOptionElement).value).find(Boolean));
+  expect(bundle,'Network gate requires a populated disposable creator group').toBeTruthy();
+  await page.locator('#network-filter').fill('Stan');
+  const graph=page.locator('#network-graph');
+  await graph.hover(); await page.mouse.wheel(0,-100);
+  const transform=await graph.locator('svg > g').getAttribute('transform');
+  const oldData=await page.locator('#network-graph-data').getAttribute('data-graph');
+  let fail=true;
+  await page.route('**/network?**',route=>new URL(route.request().url()).searchParams.get('results')==='1'&&fail?route.fulfill({status:500,body:'fixture failure'}):route.continue());
+  await select.selectOption(bundle!);
+  await expect(page.getByRole('alert').filter({hasText:'Could not load connections'})).toBeVisible();
+  expect(await page.locator('#network-graph-data').getAttribute('data-graph')).toBe(oldData);
+  fail=false; await page.getByRole('button',{name:'Retry',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:'Could not load connections'})).toBeHidden();
+  await expect(page).toHaveURL(new RegExp('bundle='+bundle));
+  await expect(page.getByRole('status').filter({hasText:'Loading connections'})).toBeHidden();
+  expect(await select.evaluate(el=>el===(window as any).__networkSelect)).toBe(true);
+  await expect(page.locator('#network-filter')).toHaveValue('Stan');
+  expect(await graph.locator('svg > g').getAttribute('transform')).toBe(transform);
+  await page.goBack(); await expect(page).toHaveURL(/\/network$/);
+  await expect(select).toHaveValue('');
+  expect(await select.evaluate(el=>el===(window as any).__networkSelect)).toBe(true);
+  expect(await graph.locator('svg > g').getAttribute('transform')).toBe(transform);
+});
+test('Investigate watch actions preserve mounted dossier and expose retryable failures',async({page})=>{
+ await login(page); await page.goto('/investigate/commenters/73000000-0000-0000-0000-000000000001');
+ await expect(page.locator('.entity-card-title.text-lg').filter({hasText:'Scoped action QA commenter'})).toBeVisible();
+ await page.locator('#investigate-graph').evaluate(el=>(window as any).__investigateGraph=el);
+ const unwatch=page.getByRole('button',{name:'Unwatch',exact:true});
+ if(await unwatch.count())await unwatch.click();
+ let fail=true;
+ await page.route('**/api/investigate/commenters/**/watch',route=>fail?route.fulfill({status:500,body:'fixture failure'}):route.continue());
+ await page.getByRole('button',{name:'Watch',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'Could not complete action'})).toBeVisible();
+ fail=false;await page.getByRole('button',{name:'Watch',exact:true}).click();
+ await expect(unwatch).toBeVisible();
+ expect(await page.locator('#investigate-graph').evaluate(el=>el===(window as any).__investigateGraph)).toBe(true);
+ await unwatch.click();await expect(page.getByRole('button',{name:'Watch',exact:true})).toBeVisible();
+ expect(await page.locator('#investigate-graph').evaluate(el=>el===(window as any).__investigateGraph)).toBe(true);
+});

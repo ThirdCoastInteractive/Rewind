@@ -1,0 +1,90 @@
+{
+ "style": "kino.dsp",
+ "out": "/workspace/rewind/thumbs/09b87860-b5f0-54c2-a83a-2dc6f713ca7d/v2_pay_to_watch.jpg",
+ "layers": [
+  {
+   "type": "frame",
+   "t": 16744,
+   "crop": [
+    0,
+    150,
+    1180,
+    820
+   ],
+   "box": [
+    0,
+    0,
+    1280,
+    720
+   ],
+   "focus": [
+    0.55,
+    0.3
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 16744,
+   "crop": [
+    1435,
+    563,
+    1920,
+    900
+   ],
+   "box": [
+    880,
+    410,
+    370,
+    280
+   ],
+   "border": "accent",
+   "border_w": 8,
+   "rotate": 3
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "PAY",
+     null
+    ],
+    [
+     "TO",
+     "fill2"
+    ]
+   ],
+   "xy": [
+    30,
+    20
+   ],
+   "size": 180,
+   "maxw": 560
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "WATCH",
+     "box"
+    ]
+   ],
+   "xy": [
+    40,
+    210
+   ],
+   "size": 170,
+   "maxw": 560,
+   "effect": {
+    "highlight_box": {
+     "color": "#1565FF",
+     "pad": [
+      22,
+      4
+     ]
+    },
+    "gradient": null,
+    "fill": "#FFFFFF"
+   }
+  }
+ ]
+}

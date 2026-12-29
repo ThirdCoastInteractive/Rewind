@@ -1,0 +1,79 @@
+package templates
+
+import "fmt"
+
+type VideoPersonFace struct {
+	ID, PersonID, Name string
+	At                 float64
+}
+
+// VideoPeopleControl keeps face assignment alongside the current player.
+templ VideoPeopleControl(video VideoDetail) {
+	<details class="border border-white/20 p-3 mt-3" data-preserve-attr="open">
+		<summary class="cursor-pointer font-semibold">People in this video · assign or merge</summary>
+		<div id="video-people" data-on-intersect__once={ fmt.Sprintf("@get('/videos/%s/people', {filterSignals:{include:/^$/}})", video.ID) }>Loading people…</div>
+	</details>
+}
+
+// VideoPeople lists one representative per group, plus individual unassigned detections.
+templ VideoPeople(videoID string, faces []VideoPersonFace, canWrite, more bool, page int) {
+	<div id="video-people" class="mt-3">
+		<button type="button" class="btn-ghost btn-sm" data-on:click={ fmt.Sprintf("@get('/videos/%s/people?page=%d', {filterSignals:{include:/^$/}})", videoID, page) }>Refresh people</button>
+		if len(faces)==0 {
+			<p class="text-sm text-muted">No current face detections. Use Find people in Processing to scan this video.</p>
+		}
+		<div class="grid grid-cols-2 md:grid-cols-3 gap-3 mt-3">
+			for _, face := range faces {
+				<article class="border border-white/20 p-2">
+					<button type="button" class="block w-full" aria-label={ "Show face at " + personTime(face.At) } data-on:click={ fmt.Sprintf("const v=document.querySelector('[data-watch-page] video'); if(v){v.pause();v.currentTime=%f;v.scrollIntoView({block:'center'})}", face.At) }>
+						<img class="w-20 h-20 object-cover mx-auto" src={ templ.SafeURL("/api/faces/" + face.ID + "/preview") } alt={ face.Name } loading="lazy" onerror="this.hidden=true"/>
+						<span class="text-xs">{ personTime(face.At) } · Show in player</span>
+					</button>
+					if canWrite {
+						if face.PersonID!="" {
+							@PersonQuickName(face.PersonID, face.Name, "", nil)
+						} else {
+							@VideoFaceName(face.ID, "", "", nil)
+						}
+					} else {
+						<p>{ face.Name }</p>
+					}
+				</article>
+			}
+		</div>
+		<nav class="flex gap-3 mt-3" aria-label="Video people pages">
+			if page>1 {
+				<button class="btn-ghost btn-sm" data-on:click={ fmt.Sprintf("@get('/videos/%s/people?page=%d', {filterSignals:{include:/^$/}})", videoID, page-1) }>Previous</button>
+			}
+			if more {
+				<button class="btn-ghost btn-sm" data-on:click={ fmt.Sprintf("@get('/videos/%s/people?page=%d', {filterSignals:{include:/^$/}})", videoID, page+1) }>Next</button>
+			}
+		</nav>
+	</div>
+}
+
+// VideoFaceName names an ungrouped face without leaving playback.
+templ VideoFaceName(id, name, notice string, matches []PersonDirectory) {
+	<div id={ "video-face-name-" + id }>
+		<form method="post" action={ templ.SafeURL("/faces/" + id + "/name") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+			<label for={ "person-name-" + id }>Assign or name</label>
+			@PersonNameInput(id, name)
+			<button class="btn-ghost btn-sm" type="submit">Save name</button>
+		</form>
+		if notice!="" {
+			<p class="text-sm" role="status">{ notice }</p>
+		}
+		for _,match:=range matches {
+			<form method="post" action={ templ.SafeURL("/faces/" + id + "/name") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+				<input type="hidden" name="name" value={ name }/>
+				<input type="hidden" name="person_id" value={ match.ID }/>
+				<button type="submit" class="btn-ghost btn-sm">Assign to { match.Name }</button>
+			</form>
+		}
+	</div>
+}
+
+// VideoFaceNameSaved replaces only the edited face's form.
+templ VideoFaceNameSaved(id, personID, name string) {
+	<div id={ "video-face-name-" + id } role="status">Assigned to <a href={ templ.SafeURL("/people/" + personID) }>{ name }</a>.</div>
+}

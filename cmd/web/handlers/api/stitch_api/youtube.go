@@ -10,8 +10,10 @@ import (
 )
 
 type youtubeRequest struct {
-	Description string   `json:"description"`
-	Tags        []string `json:"tags"`
+	Description string                   `json:"description"`
+	Tags        []string                 `json:"tags"`
+	Playlist    *string                  `json:"playlist,omitempty"`
+	Chapters    *[]stitch.YouTubeChapter `json:"chapters,omitempty"`
 }
 
 func editorYouTube(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
@@ -31,7 +33,30 @@ func editorYouTube(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Han
 		if req.Tags == nil {
 			req.Tags = []string{}
 		}
-		snap, err := stitch.NewStore(dbc).SetYouTube(c.Request().Context(), owner, project, req.Description, req.Tags)
+		store := stitch.NewStore(dbc)
+		ctx := c.Request().Context()
+		var snap stitch.Snapshot
+		if req.Chapters == nil && req.Playlist == nil {
+			snap, err = store.SetYouTube(ctx, owner, project, req.Description, req.Tags)
+		} else {
+			chapters := []stitch.YouTubeChapter{}
+			playlist := ""
+			if req.Chapters == nil || req.Playlist == nil {
+				current, getErr := store.Get(ctx, owner, project)
+				if getErr != nil {
+					return editorError(c, getErr)
+				}
+				chapters = current.Chapters
+				playlist = current.Playlist
+			}
+			if req.Chapters != nil {
+				chapters = *req.Chapters
+			}
+			if req.Playlist != nil {
+				playlist = *req.Playlist
+			}
+			snap, err = store.SetYouTubePackaging(ctx, owner, project, req.Description, req.Tags, chapters, playlist)
+		}
 		if err != nil {
 			return editorError(c, err)
 		}

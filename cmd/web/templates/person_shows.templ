@@ -1,0 +1,56 @@
+package templates
+
+import "strconv"
+
+templ PersonShowEditor(view PersonHub) {
+	<style>
+ .person-shows{margin:0 0 20px;border:1px solid rgb(255 255 255/.16)}.person-shows>summary{padding:12px 16px;font-size:15px;font-weight:500;cursor:pointer}.person-shows>summary span{font-size:13px;color:rgb(255 255 255/.5);margin-left:10px}.person-shows-body{padding:0 16px 16px;max-width:760px}.person-show-form{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-top:14px}.person-show-form label{display:grid;gap:6px;font-size:13px}.person-show-form .person-show-name{flex:1;min-width:200px}.person-show-form .form-input{font-size:15px}.person-show-form button{min-height:40px}.person-show-create{margin-top:18px;font-size:13px}.person-show-create>summary{cursor:pointer;text-decoration:underline;text-underline-offset:3px;color:rgb(255 255 255/.65)}.person-show-notice{font-size:13px;line-height:1.6;margin-bottom:12px}
+ </style>
+	if view.ShowLinkNotice!="" {
+		<p role="status" class="person-show-notice">{ view.ShowLinkNotice }</p>
+	}
+	<details id="person-shows" class="person-shows" open?={ len(view.Person.Shows)==0 || view.ShowLinkError!="" }>
+		<summary>Shows <span>{ strconv.Itoa(len(view.Person.Shows)) } linked</span></summary>
+		<div class="person-shows-body">
+			<p class="people-muted">Add the shows this person appears on. A person can be linked to more than one show.</p>
+			<p class="people-muted">Episodes can be assigned to a show on their video pages.</p>
+			if view.ShowLinkError!="" {
+				<p role="alert" class="person-show-notice">{ view.ShowLinkError }</p>
+			}
+			if len(view.ShowOptions)>0 {
+				<form method="POST" action={ "/people/" + view.Person.ID + "/shows" } class="person-show-form">
+					<label class="person-show-name">
+						Existing show
+						<select class="form-input" name="show_id" required>
+							<option value="">Choose a show</option>
+							for _,show:=range view.ShowOptions {
+								<option value={ show.ID }>{ show.Name }</option>
+							}
+						</select>
+					</label>
+					@personShowRole()
+					<button type="submit" class="btn-primary btn-sm">Link show</button>
+				</form>
+			}
+			<details class="person-show-create" open?={ len(view.ShowOptions)==0 }>
+				<summary>Create a new show</summary>
+				<form method="POST" action={ "/people/" + view.Person.ID + "/shows" } class="person-show-form">
+					<label class="person-show-name">Show name<input class="form-input" name="new_show_name" maxlength="120" required placeholder="Show name"/></label>
+					@personShowRole()
+					<button type="submit" class="btn-primary btn-sm">Create and link</button>
+				</form>
+			</details>
+		</div>
+	</details>
+}
+
+templ personShowRole() {
+	<label>
+		Role
+		<select class="form-input" name="role">
+			<option value="guest" selected>Guest</option>
+			<option value="host">Host</option>
+			<option value="co-host">Co-host</option>
+		</select>
+	</label>
+}

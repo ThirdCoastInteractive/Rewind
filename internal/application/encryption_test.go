@@ -7,8 +7,8 @@ import (
 )
 
 func TestInitEncryptionManager_DefaultCipher(t *testing.T) {
-	// 32-byte key => 64 hex chars
-	t.Setenv("ENCRYPTION_KEY", "0000000000000000000000000000000000000000000000000000000000000000")
+	// 32-byte key => 64 hex chars. The all-zero example is rejected.
+	t.Setenv("ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	t.Setenv("ENCRYPTION_CIPHER", "")
 
 	mgr, err := InitEncryptionManager()
@@ -17,7 +17,7 @@ func TestInitEncryptionManager_DefaultCipher(t *testing.T) {
 }
 
 func TestInitEncryptionManager_SpecificCiphers(t *testing.T) {
-	key := "0000000000000000000000000000000000000000000000000000000000000000"
+	key := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	cases := []string{"chacha20-poly1305", "xchacha20-poly1305", "aes-256-gcm"}
 	for _, cipher := range cases {
@@ -53,8 +53,14 @@ func TestInitEncryptionManager_Errors(t *testing.T) {
 	})
 
 	t.Run("unsupported cipher", func(t *testing.T) {
-		t.Setenv("ENCRYPTION_KEY", "0000000000000000000000000000000000000000000000000000000000000000")
+		t.Setenv("ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 		t.Setenv("ENCRYPTION_CIPHER", "totally-not-a-cipher")
+		_, err := InitEncryptionManager()
+		require.Error(t, err)
+	})
+
+	t.Run("published zero key", func(t *testing.T) {
+		t.Setenv("ENCRYPTION_KEY", "0000000000000000000000000000000000000000000000000000000000000000")
 		_, err := InitEncryptionManager()
 		require.Error(t, err)
 	})

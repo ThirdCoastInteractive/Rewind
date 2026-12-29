@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,9 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"thirdcoast.systems/rewind/internal/runtimecfg"
-	"time"
-
-	"thirdcoast.systems/rewind/pkg/ffmpeg"
+	"thirdcoast.systems/rewind/pkg/captions"
 )
 
 type seekLevelSpec struct {
@@ -151,43 +149,103 @@ func writeSeekManifest(path string, levels []seekLevelSpec) error {
 	return os.WriteFile(path, b, 0644)
 }
 
-// verifySeekAssetsDetailed checks which seek levels exist and are valid.
-// Returns a map of level name -> exists, or nil if no manifest exists.
-func verifySeekAssetsDetailed(videoPath string) (map[string]bool, error) {
+// seekVerifyError is a published level the verifier still rejects.
+// The ingest job must fail with the level names and must not be marked succeeded.
+type seekVerifyError struct {
+	Levels []string
+}
+
+func (e *seekVerifyError) Error() string {
+	if e == nil || len(e.Levels) == 0 {
+		return "verifier rejected seek"
+	}
+	return "verifier rejected seek: " + strings.Join(e.Levels, ", ")
+}
+
+// seekCheckDuration is the duration shared by generation and catchup when the
+// archive already knows one. Unknown duration is 0 so the 2ms cue-end check
+// is skipped instead of compared with a second probe.
+func seekCheckDuration(durationSeconds *int32) float64 {
+	if durationSeconds != nil && *durationSeconds > 0 {
+		return float64(*durationSeconds)
+	}
+	return 0
+}
+
+// verifySeekAssetsDetailed checks every configured level and referenced sprite.
+// duration is seekCheckDuration of the known length; 0 skips the cue-end check.
+func verifySeekAssetsDetailed(videoPath string, duration float64, contexts ...context.Context) (map[string]bool, error) {
+	return verifySeekLevels(videoPath, seekLevelsFromEnv(contexts...), duration)
+}
+
+func verifySeekLevels(videoPath string, expected []seekLevelSpec, duration float64) (map[string]bool, error) {
 	seekDir, err := seekDirForVideoPath(videoPath)
 	if err != nil {
 		return nil, err
 	}
-
-	manifestPath := filepath.Join(seekDir, "seek.json")
-	manifest, err := loadSeekManifest(manifestPath)
+	manifest, err := loadSeekManifest(filepath.Join(seekDir, "seek.json"))
 	if err != nil {
 		return nil, err
 	}
-
-	levels := make(map[string]bool)
-	for _, lvl := range manifest.Levels {
-		vttPath := filepath.Join(seekDir, filepath.FromSlash(lvl.VTTPath))
-		levelDir := filepath.Dir(vttPath)
-		firstSheet := filepath.Join(levelDir, "seek-000.jpg")
-
-		// Level is valid if both VTT and first sprite sheet exist
-		vttExists := false
-		sheetExists := false
-		if _, err := os.Stat(vttPath); err == nil {
-			vttExists = true
-		}
-		if _, err := os.Stat(firstSheet); err == nil {
-			sheetExists = true
-		}
-
-		levels[lvl.Name] = vttExists && sheetExists
+	if manifest.Format != seekFormatV1 {
+		return nil, errors.New("unsupported seek manifest format")
 	}
-
+	levels := make(map[string]bool, len(expected))
+	for _, want := range expected {
+		levels[want.Name] = false
+		for _, stored := range manifest.Levels {
+			if stored == want {
+				levels[want.Name] = verifySeekLevel(seekDir, want, duration)
+				break
+			}
+		}
+	}
 	return levels, nil
 }
 
+func verifySeekLevel(seekDir string, level seekLevelSpec, duration float64) bool {
+	if !reSeekLevelSafe.MatchString(level.Name) || level.IntervalSeconds <= 0 || level.ThumbWidth <= 0 || level.ThumbHeight <= 0 || level.Cols <= 0 || level.Rows <= 0 {
+		return false
+	}
+	vttPath := filepath.Join(seekDir, filepath.FromSlash(level.VTTPath))
+	file, err := os.Open(vttPath)
+	if err != nil {
+		return false
+	}
+	doc, parseErr := captions.Parse(file)
+	_ = file.Close()
+	if parseErr != nil || len(doc.Cues) == 0 {
+		return false
+	}
+	end := doc.Cues[len(doc.Cues)-1].End
+	if duration > 0 && math.Abs(duration-end) > .002 {
+		return false
+	}
+	if len(doc.Cues) != seekCueCount(end, level.IntervalSeconds) {
+		return false
+	}
+	previousSheet := -1
+	for index, cue := range doc.Cues {
+		sheet, x, y := seekCellOrigin(index, level.Cols, level.Rows, level.ThumbWidth, level.ThumbHeight)
+		want := fmt.Sprintf("seek-%03d.jpg#xywh=%d,%d,%d,%d", sheet, x, y, level.ThumbWidth, level.ThumbHeight)
+		if cue.Text != want || math.Abs(cue.Start-float64(index)*level.IntervalSeconds) > .002 || math.Abs(cue.End-math.Min(end, float64(index+1)*level.IntervalSeconds)) > .002 {
+			return false
+		}
+		if sheet != previousSheet {
+			if !completeJPEG(filepath.Join(filepath.Dir(vttPath), fmt.Sprintf("seek-%03d.jpg", sheet))) {
+				return false
+			}
+			previousSheet = sheet
+		}
+	}
+	return true
+}
+
 func ensureSeekAssets(ctx context.Context, ffmpegSrc, videoDir string, durationSeconds *int32) (bool, error) {
+	return ensureSeekAssetsWithRunner(ctx, ffmpegSrc, videoDir, durationSeconds, runFFmpegSeekSheets)
+}
+
+func ensureSeekAssetsWithRunner(ctx context.Context, ffmpegSrc, videoDir string, durationSeconds *int32, runSheets func(context.Context, string, seekLevelSpec, string) error) (bool, error) {
 	seekDir, err := seekDirForVideoDir(videoDir)
 	if err != nil {
 		return false, err
@@ -198,15 +256,33 @@ func ensureSeekAssets(ctx context.Context, ffmpegSrc, videoDir string, durationS
 
 	manifestPath := filepath.Join(seekDir, "seek.json")
 	levels := seekLevelsFromEnv(ctx)
+	dur, err := resolveDurationSeconds(ctx, ffmpegSrc, durationSeconds)
+	if err != nil {
+		return false, err
+	}
 
-	// Check which levels currently exist
+	// Check which levels currently exist. Only a level that verifies is kept.
 	existingLevels := make(map[string]bool)
+	verified := map[string]bool{}
 	if m, err := loadSeekManifest(manifestPath); err == nil && m.Format == seekFormatV1 {
-		// Manifest exists and is correct format - check individual levels
-		detailed, err := verifySeekAssetsDetailed(filepath.Join(videoDir, "x"))
+		detailed, err := verifySeekLevels(filepath.Join(videoDir, "x"), levels, dur)
 		if err == nil {
 			existingLevels = detailed
 		}
+	}
+	for _, lvl := range levels {
+		if existingLevels[lvl.Name] {
+			verified[lvl.Name] = true
+		}
+	}
+	writeReady := func() error {
+		ready := make([]seekLevelSpec, 0, len(levels))
+		for _, lvl := range levels {
+			if verified[lvl.Name] {
+				ready = append(ready, lvl)
+			}
+		}
+		return writeSeekManifest(manifestPath, ready)
 	}
 
 	// Determine which levels need to be generated
@@ -222,85 +298,161 @@ func ensureSeekAssets(ctx context.Context, ffmpegSrc, videoDir string, durationS
 		return false, nil
 	}
 
-	dur, err := resolveDurationSeconds(ctx, ffmpegSrc, durationSeconds)
-	if err != nil {
-		return false, err
-	}
-
-	// Generate only missing levels (incremental approach)
-	for _, lvl := range levelsToGenerate {
+	// Each finished level is published on its own. Work files live under
+	// {videoDir}/.seek-work so a restart keeps closed sheets.
+	for i, lvl := range levelsToGenerate {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		levelCtx := withSeekLevelProgress(ctx, len(levels)-len(levelsToGenerate)+i, len(levels))
 		if !reSeekLevelSafe.MatchString(lvl.Name) {
-			return false, fmt.Errorf("invalid seek level name: %q", lvl.Name)
+			return true, fmt.Errorf("invalid seek level name: %q", lvl.Name)
 		}
 		if lvl.IntervalSeconds <= 0 || lvl.ThumbWidth <= 0 || lvl.ThumbHeight <= 0 || lvl.Cols <= 0 || lvl.Rows <= 0 {
-			return false, fmt.Errorf("invalid seek level: %+v", lvl)
+			return true, fmt.Errorf("invalid seek level: %+v", lvl)
 		}
 
-		vttAbs := filepath.Join(seekDir, filepath.FromSlash(lvl.VTTPath))
-		levelDir := filepath.Dir(vttAbs)
-		if err := os.MkdirAll(levelDir, 0755); err != nil {
-			return false, fmt.Errorf("mkdir seek level dir: %w", err)
+		workDir := seekWorkDir(videoDir, lvl.Name)
+		if err := os.MkdirAll(workDir, 0755); err != nil {
+			return true, fmt.Errorf("mkdir seek work dir: %w", err)
 		}
-
-		// Remove stale outputs for this level.
-		_ = os.Remove(vttAbs)
-		if matches, _ := filepath.Glob(filepath.Join(levelDir, "seek-*.jpg")); len(matches) > 0 {
-			for _, p := range matches {
-				_ = os.Remove(p)
+		pattern := filepath.Join(workDir, "seek-%03d.jpg")
+		if err := runSheets(levelCtx, ffmpegSrc, lvl, pattern); err != nil {
+			return true, fmt.Errorf("generate seek sheets for level %s: %w", lvl.Name, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		if err := validateSeekSheetSet(workDir, lvl, dur); err != nil {
+			return true, fmt.Errorf("validate seek sheets for level %s: %w", lvl.Name, err)
+		}
+		if err := writeSeekVTT(filepath.Join(workDir, "seek.vtt"), lvl, dur); err != nil {
+			return true, fmt.Errorf("write seek vtt for level %s: %w", lvl.Name, err)
+		}
+		sheets := seekSheetCount(seekCueCount(dur, lvl.IntervalSeconds), lvl.Cols*lvl.Rows)
+		if err := publishSeekLevel(ctx, workDir, seekDir, lvl, sheets); err != nil {
+			return true, fmt.Errorf("publish seek level %s: %w", lvl.Name, err)
+		}
+		if !verifySeekLevel(seekDir, lvl, dur) {
+			delete(verified, lvl.Name)
+			if err := writeReady(); err != nil {
+				return true, fmt.Errorf("write seek manifest: %w", err)
 			}
+			return true, &seekVerifyError{Levels: []string{lvl.Name}}
 		}
-
-		// Generate sheets
-		pattern := filepath.Join(levelDir, "seek-%03d.jpg")
-		if err := runFFmpegSeekSheets(ctx, ffmpegSrc, lvl, pattern); err != nil {
-			slog.Warn("seek sheet generation failed", "video", ffmpegSrc, "level", lvl.Name, "error", err)
-			continue
+		verified[lvl.Name] = true
+		if err := writeReady(); err != nil {
+			return true, fmt.Errorf("write seek manifest: %w", err)
 		}
-
-		// Generate VTT mapping
-		if err := writeSeekVTT(vttAbs, lvl, dur); err != nil {
-			slog.Warn("seek vtt generation failed", "video", ffmpegSrc, "level", lvl.Name, "error", err)
-			continue
+		setIngestPercent(ctx, 100*float64(len(verified))/float64(len(levels)))
+		if err := os.RemoveAll(workDir); err != nil {
+			return true, fmt.Errorf("remove seek work dir: %w", err)
 		}
-
-		// Tiny pause between levels to reduce bursty CPU.
-		select {
-		case <-ctx.Done():
-			return true, ctx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-
-	if err := writeSeekManifest(manifestPath, levels); err != nil {
-		return true, fmt.Errorf("write seek manifest: %w", err)
 	}
 
 	return true, nil
 }
 
-func runFFmpegSeekSheets(ctx context.Context, videoPath string, lvl seekLevelSpec, outPattern string) error {
-	// Build complex filter chain: fps → scale → crop → tile
-	// Note: Scale with force_original_aspect_ratio=increase + crop ensures exact dimensions
-	vf := fmt.Sprintf(
-		"fps=1/%g,scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,tile=%dx%d",
-		lvl.IntervalSeconds,
-		lvl.ThumbWidth,
-		lvl.ThumbHeight,
-		lvl.ThumbWidth,
-		lvl.ThumbHeight,
-		lvl.Cols,
-		lvl.Rows,
-	)
-
-	result := ffmpeg.RunCapture(ctx, videoPath, outPattern,
-		ffmpeg.Filter(vf),
-		ffmpeg.Quality(4),
-		ffmpeg.ExtraArgs("-start_number", "0"),
-	)
-	if result.Logs != "" {
-		slog.Info("ffmpeg seek sheet output", "level", lvl.Name, "logs", result.Logs)
+// finishSeekAssets generates seek sheets, then requires every configured level
+// to verify. succeeded is false when err is set, including a skipped level.
+func finishSeekAssets(ctx context.Context, ffmpegSrc, videoDir string, durationSeconds *int32, runSheets func(context.Context, string, seekLevelSpec, string) error) (succeeded bool, err error) {
+	if _, err := ensureSeekAssetsWithRunner(ctx, ffmpegSrc, videoDir, durationSeconds, runSheets); err != nil {
+		return false, err
 	}
-	return result.Err
+	missing, err := unverifiedSeekLevels(ctx, videoDir, durationSeconds)
+	if err != nil {
+		return false, err
+	}
+	if len(missing) > 0 {
+		return false, &seekVerifyError{Levels: missing}
+	}
+	return true, nil
+}
+
+func unverifiedSeekLevels(ctx context.Context, videoDir string, durationSeconds *int32) ([]string, error) {
+	levels := seekLevelsFromEnv(ctx)
+	got, err := verifySeekLevels(filepath.Join(videoDir, "x"), levels, seekCheckDuration(durationSeconds))
+	if err != nil {
+		return nil, err
+	}
+	missing := make([]string, 0)
+	for _, lvl := range levels {
+		if !got[lvl.Name] {
+			missing = append(missing, lvl.Name)
+		}
+	}
+	return missing, nil
+}
+
+func seekCueCount(durationSeconds, interval float64) int {
+	if durationSeconds <= 0 || interval <= 0 {
+		return 0
+	}
+	cueCount := int(durationSeconds / interval)
+	if durationSeconds-interval*float64(cueCount) > 0.0001 {
+		cueCount++
+	}
+	if cueCount < 1 {
+		cueCount = 1
+	}
+	return cueCount
+}
+
+func seekSheetCount(cueCount, framesPerSheet int) int {
+	if cueCount < 1 || framesPerSheet < 1 {
+		return 0
+	}
+	return (cueCount + framesPerSheet - 1) / framesPerSheet
+}
+
+func seekWorkDir(videoDir, level string) string {
+	return filepath.Join(videoDir, ".seek-work", level)
+}
+
+func publishSeekLevel(ctx context.Context, workDir, seekDir string, lvl seekLevelSpec, sheets int) error {
+	if sheets < 1 {
+		return errors.New("seek level produced no sheets")
+	}
+	levelDir := filepath.Join(seekDir, filepath.Dir(filepath.FromSlash(lvl.VTTPath)))
+	staged := make([]string, 0, sheets+1)
+	targets := make([]string, 0, sheets+1)
+	for i := 0; i < sheets; i++ {
+		name := fmt.Sprintf("seek-%03d.jpg", i)
+		staged = append(staged, filepath.Join(workDir, name))
+		targets = append(targets, filepath.Join(levelDir, name))
+	}
+	staged = append(staged, filepath.Join(workDir, "seek.vtt"))
+	targets = append(targets, filepath.Join(seekDir, filepath.FromSlash(lvl.VTTPath)))
+	return publishStagedAssets(ctx, staged, targets)
+}
+
+func validateSeekSheetSet(levelDir string, lvl seekLevelSpec, durationSeconds float64) error {
+	interval := float64(lvl.IntervalSeconds)
+	if durationSeconds <= 0 || interval <= 0 || lvl.Cols <= 0 || lvl.Rows <= 0 {
+		return errors.New("invalid duration or sheet grid")
+	}
+	cueCount := seekCueCount(durationSeconds, interval)
+	framesPerSheet := lvl.Cols * lvl.Rows
+	expectedSheets := seekSheetCount(cueCount, framesPerSheet)
+	for index := 0; index < expectedSheets; index++ {
+		path := filepath.Join(levelDir, fmt.Sprintf("seek-%03d.jpg", index))
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("expected sprite %s: %w", filepath.Base(path), err)
+		}
+		if !completeJPEG(path) {
+			return fmt.Errorf("expected sprite %s to be a complete JPEG", filepath.Base(path))
+		}
+	}
+	return nil
+}
+
+func runFFmpegSeekSheets(ctx context.Context, videoPath string, lvl seekLevelSpec, outPattern string) error {
+	dur, err := resolveDurationSeconds(ctx, videoPath, nil)
+	if err != nil {
+		return err
+	}
+	gop := probeKeyframeGap(ctx, videoPath)
+	return generateSeekSheets(ctx, videoPath, filepath.Dir(outPattern), lvl, dur, gop, runFFmpegArgs)
 }
 
 func writeSeekVTT(path string, lvl seekLevelSpec, durationSeconds float64) error {
@@ -315,13 +467,9 @@ func writeSeekVTT(path string, lvl seekLevelSpec, durationSeconds float64) error
 	if framesPerSheet <= 0 {
 		return errors.New("invalid grid")
 	}
-
-	cueCount := int(durationSeconds / interval)
-	if durationSeconds-interval*float64(cueCount) > 0.0001 {
-		cueCount++
-	}
+	cueCount := seekCueCount(durationSeconds, interval)
 	if cueCount < 1 {
-		cueCount = 1
+		return errors.New("invalid duration")
 	}
 
 	var b strings.Builder
@@ -376,8 +524,8 @@ func formatVTTTime(seconds float64) string {
 }
 
 func resolveDurationSeconds(ctx context.Context, videoPath string, durationSeconds *int32) (float64, error) {
-	if durationSeconds != nil && *durationSeconds > 0 {
-		return float64(*durationSeconds), nil
+	if d := seekCheckDuration(durationSeconds); d > 0 {
+		return d, nil
 	}
 	// Fallback to ffprobe.
 	cmd := exec.CommandContext(ctx, "ffprobe",

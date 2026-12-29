@@ -1,0 +1,171 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/b0f3352c/thumb_916.jpg",
+ "video": "2e5534ff-816e-5b30-a2df-c24300328c87",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#D63BC0",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#D63BC0"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#170616"
+  },
+  {
+   "type": "frame",
+   "t": 3700.1,
+   "crop": [
+    297.3,
+    0.0,
+    1622.7,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 3690.7,
+   "crop": [
+    864.0,
+    274.3,
+    1920.0,
+    886.8
+   ],
+   "box": [
+    40,
+    1300,
+    1000,
+    580
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#D63BC0",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "TACO BELL AI",
+     "#FF4FD8"
+    ]
+   ],
+   "xy": [
+    540,
+    870
+   ],
+   "size": 197,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "GOT DARK?!",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    540,
+    1071
+   ],
+   "size": 202,
+   "anchor": "center",
+   "effect": {}
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#D63BC0"
+  }
+ ]
+}

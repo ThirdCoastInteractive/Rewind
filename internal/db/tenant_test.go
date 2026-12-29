@@ -21,7 +21,7 @@ func TestParseTenantInvalid(t *testing.T) {
 }
 
 func TestListVideosPaginatedSQLScopesTenant(t *testing.T) {
-	if !strings.Contains(listVideosPaginated, "v.tenant_id =") {
+	if !strings.Contains(listLibraryMatches, "v.tenant_id =") || !strings.Contains(listLibraryCards, "v.tenant_id =") {
 		t.Fatal("paginated list must fail-closed on tenant_id")
 	}
 }

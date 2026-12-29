@@ -1,0 +1,94 @@
+{
+ "style": "kino.dsp",
+ "out": "/workspace/rewind/thumbs/09b87860-b5f0-54c2-a83a-2dc6f713ca7d/v1_600_goal.jpg",
+ "layers": [
+  {
+   "type": "bgblur",
+   "t": 17574
+  },
+  {
+   "type": "frame",
+   "t": 17574,
+   "crop": [
+    150,
+    230,
+    1050,
+    830
+   ],
+   "box": [
+    0,
+    0,
+    860,
+    720
+   ],
+   "focus": [
+    0.5,
+    0.3
+   ],
+   "vignette": true
+  },
+  {
+   "type": "bar",
+   "box": [
+    852,
+    0,
+    14,
+    720
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 16003,
+   "crop": [
+    1435,
+    225,
+    1920,
+    563
+   ],
+   "box": [
+    885,
+    390,
+    370,
+    290
+   ],
+   "border": "accent",
+   "border_w": 8,
+   "rotate": -2
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "$600",
+     null
+    ]
+   ],
+   "xy": [
+    1070,
+    10
+   ],
+   "size": 190,
+   "anchor": "center",
+   "maxw": 400
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "OR ELSE",
+     "fill2"
+    ]
+   ],
+   "xy": [
+    1070,
+    200
+   ],
+   "size": 130,
+   "anchor": "center",
+   "maxw": 400,
+   "effect": {
+    "rotate": -3
+   }
+  }
+ ]
+}

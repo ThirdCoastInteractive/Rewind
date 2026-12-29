@@ -12,7 +12,7 @@ import (
 
 // Default is the User-Agent used when the USER_AGENT environment variable is
 // unset or empty. Keep this in sync with the USER_AGENT value in .env.example.
-const Default = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+const Default = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
 
 // Get returns the configured User-Agent: the USER_AGENT environment variable
 // when it is set to a non-empty value, otherwise Default. It never returns an

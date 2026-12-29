@@ -1,0 +1,519 @@
+package templates
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/internal/stitch"
+	ffmpeg "thirdcoast.systems/rewind/pkg/ffmpeg"
+)
+
+// stitchLiveRateSelect is the preview speed control shared by the editor and review queue.
+templ stitchLiveRateSelect() {
+	<select data-transport-rate aria-label="Playback speed">
+		<option value="1" selected>1x</option>
+		<option value="1.25">1.25x</option>
+		<option value="1.5">1.5x</option>
+		<option value="2">2x</option>
+		<option value="3">3x</option>
+	</select>
+}
+
+templ stitchLiveTransportButtons() {
+	<button type="button" data-transport="start" title="Go to start" aria-label="Go to start"><i class="fa-sharp fa-solid fa-backward-step" aria-hidden="true"></i></button>
+	<button type="button" data-transport="prev" title="Previous frame" aria-label="Previous frame"><i class="fa-sharp fa-solid fa-caret-left" aria-hidden="true"></i></button>
+	<button type="button" class="transport-play" data-transport="play" title="Play" aria-label="Play"><i class="fa-sharp fa-solid fa-play" aria-hidden="true"></i></button>
+	<button type="button" data-transport="next" title="Next frame" aria-label="Next frame"><i class="fa-sharp fa-solid fa-caret-right" aria-hidden="true"></i></button>
+	<button type="button" data-transport="end" title="Go to end" aria-label="Go to end"><i class="fa-sharp fa-solid fa-forward-step" aria-hidden="true"></i></button>
+}
+
+templ stitchLiveMuteControl() {
+	<button type="button" data-transport-mute aria-label="Mute preview" aria-pressed="false" title="Mute preview"><i class="fa-sharp fa-solid fa-volume-high" aria-hidden="true"></i></button>
+}
+
+templ stitchLiveCaptionsControl() {
+	<button type="button" data-transport-captions aria-label="Turn captions off" aria-pressed="true" title="Captions on in preview only"><i class="fa-sharp fa-solid fa-closed-captioning" aria-hidden="true"></i></button>
+}
+
+// StitchLiveTransport is the review preview transport: play, frame step, timeline scrub, audio, and speed.
+templ StitchLiveTransport(timeline stitch.Timeline) {
+	<div class="stitch-transport">
+		<div class="stitch-review-timeline" data-transport-scrub role="slider" tabindex="-1" aria-disabled="true" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="Loading video" aria-label="Seek video" title="Seek · Arrow keys: 5 seconds · Shift + arrows: 30 seconds · Home / End">
+			<div class="stitch-review-timeline-track" aria-hidden="true">
+				<div class="progress-fill"></div>
+				for _, interval := range timeline.CensorIntervals {
+					<span class="stitch-live-bleep" style={ stitchBleepStyle(interval, timeline.DurationUS) }></span>
+				}
+				<span class="stitch-review-playhead" data-transport-playhead></span>
+			</div>
+		</div>
+		<div class="transport-buttons">
+			@stitchLiveTransportButtons()
+			<div class="transport-audio-controls" aria-label="Preview audio controls">
+				@stitchLiveMuteControl()
+				<label class="transport-volume"><span class="sr-only">Preview volume</span><input type="range" min="0" max="1" step="0.01" value="1" data-transport-volume aria-label="Preview volume"/><output data-transport-volume-value>100%</output></label>
+				@stitchLiveCaptionsControl()
+				@stitchLiveRateSelect()
+			</div>
+			<span data-transport-time></span>
+		</div>
+	</div>
+}
+
+// StitchLivePreview renders a source-backed preview and server-resolved pane states.
+templ StitchLivePreview(revision int64, timeline stitch.Timeline, previewError string, sourceWidth, sourceHeight int) {
+	{{ canvasWidth, canvasHeight := stitchPreviewDimensions(timeline, sourceWidth, sourceHeight) }}
+	<div id="stitch-live-preview" class="stitch-live-preview" data-live-preview data-canvas-width={ strconv.Itoa(canvasWidth) } data-canvas-height={ strconv.Itoa(canvasHeight) } data-preview-unavailable={ strconv.FormatBool(previewError != "") } data-censor-mode={ timeline.CensorMode } data-censor-tone-hz={ strconv.FormatFloat(timeline.CensorToneHz, 'f', -1, 64) } data-censor-clip-id={ timeline.CensorClipID } data-timeline-revision={ strconv.FormatInt(revision, 10) } data-duration-us={ strconv.FormatInt(timeline.DurationUS, 10) } data-fps={ strconv.FormatFloat(timeline.FPS, 'f', -1, 64) }>
+		@templ.Raw(fmt.Sprintf(`<style id="stitch-preview-sizing">#stitch-preview{--stitch-aspect:%g}</style>`, float64(canvasWidth)/float64(canvasHeight)))
+		<div class="stitch-live-canvas" style={ fmt.Sprintf("aspect-ratio:%d/%d;container-type:size", canvasWidth, canvasHeight) }>
+			for _, effect := range timeline.Effects {
+				<span hidden data-live-effect={ effect.Kind } data-start-us={ strconv.FormatInt(effect.StartUS, 10) } data-end-us={ strconv.FormatInt(effect.EndUS, 10) }></span>
+			}
+			for _, segment := range timeline.Segments {
+				<div id={ "stitch-live-segment-" + segment.ID } data-live-segment data-segment-id={ segment.ID } data-segment-type={ segment.Type } data-start-us={ strconv.FormatInt(segment.StartUS, 10) } data-end-us={ strconv.FormatInt(segment.EndUS, 10) } data-source-in-us={ strconv.FormatInt(segment.SourceInUS, 10) } data-gain-db={ strconv.FormatFloat(segment.GainDB, 'g', -1, 64) } data-source-url={ segment.SourceURL } data-audio-split={ strconv.FormatBool(segment.AudioSplit) } data-audio-in-us={ strconv.FormatInt(segment.AudioSourceInUS, 10) } data-audio-start-us={ strconv.FormatInt(segment.AudioStartUS, 10) } data-audio-end-us={ strconv.FormatInt(segment.AudioEndUS, 10) } data-source-rate={ strconv.FormatFloat(segment.SourceRate, 'g', -1, 64) } data-transition-kind={ stitchLiveTransitionKind(segment.Transition) } data-transition-duration-us={ stitchLiveTransitionDuration(segment.Transition) } data-video-id={ segment.VideoID } data-preview-filter={ segment.PreviewFilter } data-inherit-picture-look={ strconv.FormatBool(segment.InheritPictureLook) } hidden>
+					if segment.Type == "title" || segment.Type == "gap" {
+						<div class="stitch-live-title-card" data-live-title-card>{ stitchLiveTitle(segment) }</div>
+					}
+					if len(segment.CameraSpans) > 0 {
+						for _, span := range segment.CameraSpans {
+							<div data-live-state data-start-us={ strconv.FormatInt(span.StartUS, 10) } data-end-us={ strconv.FormatInt(span.EndUS, 10) } data-video-id={ segment.VideoID } hidden>
+								@StitchLivePaneStates(span.Panes, float64(canvasWidth)/float64(canvasHeight))
+							</div>
+						}
+					} else {
+						for _, span := range segment.LayoutSpans {
+							<div data-live-state data-start-us={ strconv.FormatInt(span.StartUS, 10) } data-end-us={ strconv.FormatInt(span.EndUS, 10) } data-video-id={ segment.VideoID } hidden>
+								@StitchLivePaneStates(span.Panes, float64(canvasWidth)/float64(canvasHeight))
+							</div>
+						}
+					}
+					if len(segment.LayoutSpans) == 0 && len(segment.CameraSpans) == 0 && segment.SourceURL != "" {
+						<div data-live-state data-start-us={ strconv.FormatInt(segment.StartUS, 10) } data-end-us={ strconv.FormatInt(segment.EndUS, 10) } data-video-id={ segment.VideoID } hidden>
+							@StitchLivePaneStates([]stitch.TimelinePane{{Crop: stitch.TeaserCrop{X: 0, Y: 0, Width: 1, Height: 1}, Width: 1, Height: 1}}, float64(canvasWidth)/float64(canvasHeight))
+						</div>
+					}
+				</div>
+			}
+			<div id="stitch-live-panes" class="stitch-live-panes" data-live-panes data-ignore-morph>
+				for _, layer := range []string{"primary", "secondary"} {
+					<div class="stitch-live-layer" data-live-layer={ layer } hidden?={ layer == "secondary" }>
+						for pane := 0; pane < 3; pane++ {
+							<div id={ "stitch-live-" + layer + "-pane-" + strconv.Itoa(pane) } class="stitch-live-pane" data-live-pane data-pane-slot={ strconv.Itoa(pane) } hidden>
+								<video id={ "stitch-live-" + layer + "-video-" + strconv.Itoa(pane) } playsinline preload="none" data-live-video data-preview-video data-audio-pane={ strconv.Itoa(pane) }></video>
+							</div>
+						}
+					</div>
+				}
+			</div>
+			<div class="stitch-live-overlays" data-live-overlays style={ fmt.Sprintf("--overlay-px:%.8fcqh", 100/float64(canvasHeight)) }>
+				for _, overlay := range timeline.Overlays {
+					if overlay.Visible && overlay.EndUS > overlay.StartUS {
+						<div
+							class="stitch-live-overlay"
+							data-live-overlay
+							data-overlay-id={ overlay.ID }
+							if overlay.Font != "" && (overlay.Kind == "text" || overlay.Kind == "callout" || overlay.Kind == stitch.SourceTimestamp || overlay.Kind == stitch.DeadAirTally) {
+								data-overlay-font={ overlay.Font }
+							}
+							data-start-us={ strconv.FormatInt(overlay.StartUS, 10) }
+							data-end-us={ strconv.FormatInt(overlay.EndUS, 10) }
+							style={ stitchLiveOverlayStyle(overlay, canvasWidth, canvasHeight) }
+							if overlay.Effect != "" {
+								data-effect={ overlay.Effect }
+								data-effect-amount={ strconv.FormatFloat(float64(overlay.Amount), 'f', -1, 64) }
+								data-rest-x={ strconv.FormatFloat(overlay.X, 'f', -1, 64) }
+								data-rest-y={ strconv.FormatFloat(overlay.Y, 'f', -1, 64) }
+								if len(overlay.Keyframes) > 0 {
+									data-keyframes={ stitchLiveOverlayKeyframesJSON(overlay) }
+								}
+							}
+							hidden
+						>
+							if overlay.Kind == stitch.SourceTimestamp || overlay.Kind == stitch.DeadAirTally {
+								<div class="stitch-live-overlay-text" data-clock-spans={ clockSpanJSON(timeline.OverlayClocks[overlay.Kind]) } data-clock-label={ overlayClockLabel(overlay) }></div>
+							} else {
+								@StitchLiveOverlay(overlay, canvasWidth, canvasHeight)
+							}
+						</div>
+					}
+				}
+			</div>
+			<div class="stitch-live-captions" data-live-captions>
+				for _, caption := range timeline.PreviewCaptions {
+					<div class="stitch-live-caption-cue" data-live-caption data-caption-id={ caption.ID } data-start-us={ strconv.FormatInt(caption.StartUS, 10) } data-end-us={ strconv.FormatInt(caption.EndUS, 10) } data-highlight-color={ caption.Style.HighlightColor } style={ stitchCaptionStyle(caption.Style, canvasWidth, canvasHeight) } hidden>
+						if caption.Style.WordHighlight && len(caption.Words) > 0 {
+							for _, word := range caption.Words {
+								<span data-live-word data-start-us={ strconv.FormatInt(word.StartUS, 10) } data-end-us={ strconv.FormatInt(word.EndUS, 10) }>{ word.Text }</span>
+							}
+						} else {
+							{ caption.Text }
+						}
+					</div>
+				}
+			</div>
+		</div>
+		<div data-live-bleeps hidden>
+			for _, interval := range timeline.CensorIntervals {
+				<span data-live-bleep data-start-us={ strconv.FormatInt(interval.StartUS, 10) } data-end-us={ strconv.FormatInt(interval.EndUS, 10) }></span>
+			}
+		</div>
+		if previewError != "" {
+			<p class="stitch-preview-empty" data-preview-empty>{ "Live preview unavailable: " + previewError }</p>
+		}
+		if timeline.WordTimingNote != "" {
+			<p class="stitch-word-timing-note" data-word-timing-note>{ timeline.WordTimingNote }</p>
+		}
+		<span class="sr-only" data-live-preview-error role="status"></span>
+	</div>
+}
+
+// StitchPictureReadout names the look and transition of the clip under the playhead.
+// The player shows that look. This line does not cover the picture.
+templ StitchPictureReadout() {
+	<p class="stitch-picture-readout" data-stitch-look-preview>
+		<span data-look-scope>No look</span>
+		<span data-look-transition>Cut</span>
+		<span data-look-gaps hidden></span>
+		<span class="stitch-look-stale" data-look-stale hidden role="status">Behind the saved project.</span>
+	</p>
+}
+
+func stitchLiveTransitionKind(transition *stitch.Transition) string {
+	if transition == nil {
+		return ""
+	}
+	return transition.Kind
+}
+
+func stitchLiveTransitionDuration(transition *stitch.Transition) string {
+	if transition == nil {
+		return "0"
+	}
+	return strconv.FormatInt(transition.DurationUS, 10)
+}
+
+func clockSpanJSON(spans []stitch.ClockSpan) string {
+	b, _ := json.Marshal(spans)
+	return string(b)
+}
+
+func overlayClockLabel(o stitch.Overlay) string {
+	if o.Text != "" {
+		return o.Text
+	}
+	if o.Kind == stitch.SourceTimestamp {
+		return "Source"
+	}
+	return "Dead air"
+}
+
+templ StitchLiveOverlay(overlay stitch.Overlay, canvasWidth, canvasHeight int) {
+	switch overlay.Kind {
+		case "text":
+			<div class="stitch-live-overlay-text">{ overlay.Text }</div>
+		case "callout":
+			<div class="stitch-live-overlay-callout">{ overlay.Text }</div>
+		case "rectangle", "rect", "ellipse", "polygon":
+			if overlay.Effect == "pixelate" || overlay.Effect == "mosaic" {
+				<canvas class="stitch-live-region-effect" aria-hidden="true"></canvas>
+			} else if overlay.Effect != "blur" && overlay.Effect != "delogo" {
+				if overlay.Kind == "ellipse" {
+					<div class="stitch-live-overlay-ellipse"></div>
+				} else if overlay.Kind == "polygon" {
+					<div class="stitch-live-overlay-unavailable">Overlay { overlay.ID }: unsupported kind { overlay.Kind }</div>
+				} else {
+					<div class="stitch-live-overlay-rectangle"></div>
+				}
+			}
+		case "arrow":
+			<svg class="stitch-live-overlay-vector" viewBox={ fmt.Sprintf("0 0 %g %g", maxFloat(overlay.Width, 1), maxFloat(overlay.Height, 1)) } preserveAspectRatio="none" style={ stitchLiveVectorStyle(overlay, true) } aria-hidden="true"><line x1="0" y1="0" x2={ strconv.FormatFloat(maxFloat(overlay.Width, 1), 'f', -1, 64) } y2={ strconv.FormatFloat(maxFloat(overlay.Height, 1), 'f', -1, 64) }></line><polygon points={ stitchLiveArrowHead(overlay) }></polygon></svg>
+		case "freehand":
+			<svg class="stitch-live-overlay-vector" viewBox={ fmt.Sprintf("0 0 %g %g", maxFloat(overlay.Width, 1), maxFloat(overlay.Height, 1)) } preserveAspectRatio="none" style={ stitchLiveVectorStyle(overlay, false) } aria-hidden="true"><polyline points={ stitchLiveOverlayPoints(overlay) }></polyline></svg>
+		case "image":
+			<img class="stitch-live-overlay-image" data-overlay-asset={ overlay.AssetID } alt="Overlay image unavailable" decoding="async" draggable="false"/>
+		default:
+			<div class="stitch-live-overlay-unavailable">Overlay { overlay.ID }: unsupported kind { overlay.Kind }</div>
+	}
+}
+
+func stitchLiveTitle(segment stitch.TimelineSegment) string {
+	if segment.Type == "gap" {
+		return ""
+	}
+	if segment.Text != "" {
+		return segment.Text
+	}
+	var legacy struct {
+		Text  string `json:"text"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(segment.Legacy, &legacy) != nil {
+		return ""
+	}
+	if legacy.Text != "" {
+		return legacy.Text
+	}
+	return legacy.Title
+}
+
+templ StitchLivePaneStates(panes []stitch.TimelinePane, canvasAspect float64) {
+	for index, pane := range panes {
+		<div data-live-pane-state data-pane-index={ strconv.Itoa(index) } data-crop-x={ fmt.Sprintf("%f", pane.Crop.X) } data-crop-y={ fmt.Sprintf("%f", pane.Crop.Y) } data-crop-width={ fmt.Sprintf("%f", pane.Crop.Width) } data-crop-height={ fmt.Sprintf("%f", pane.Crop.Height) } data-left={ fmt.Sprintf("%f", pane.Left) } data-top={ fmt.Sprintf("%f", pane.Top) } data-width={ fmt.Sprintf("%f", pane.Width) } data-height={ fmt.Sprintf("%f", pane.Height) } data-anchor={ pane.Anchor } data-pane-style={ stitchPaneStyle(pane, canvasAspect) } data-video-style={ stitchVideoStyle(pane, canvasAspect) }></div>
+	}
+}
+
+func stitchPaneStyle(pane stitch.TimelinePane, canvasAspect float64) string {
+	if pane.Anchor == "bottom-right" {
+		aspect := pane.AspectRatio
+		if aspect <= 0 {
+			aspect = canvasAspect
+		}
+		return fmt.Sprintf("right:0;bottom:0;width:%g%%;height:auto;aspect-ratio:%g", pane.Width*100, aspect)
+	}
+	return fmt.Sprintf("left:%g%%;top:%g%%;width:%g%%;height:%g%%", pane.Left*100, pane.Top*100, pane.Width*100, pane.Height*100)
+}
+
+func stitchVideoStyle(pane stitch.TimelinePane, canvasAspect float64) string {
+	crop := pane.Crop
+	if crop.Width <= 0 || crop.Height <= 0 || pane.SourceWidth <= 0 || pane.SourceHeight <= 0 {
+		return ""
+	}
+	paneAspect := canvasAspect
+	if pane.Height > 0 {
+		paneAspect = pane.Width * canvasAspect / pane.Height
+	}
+	fit := pane.Fit
+	if fit == "" {
+		fit = "cover"
+	}
+	placement, err := ffmpeg.ResolveCropPlacement(pane.SourceWidth, pane.SourceHeight, crop.X, crop.Y, crop.Width, crop.Height, paneAspect, fit)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("left:%g%%;top:%g%%;width:%g%%;height:%g%%;object-fit:fill", placement.Left*100, placement.Top*100, placement.Width*100, placement.Height*100)
+}
+
+func stitchCaptionStyle(style stitch.CaptionStyle, canvasWidth, canvasHeight int) string {
+	if canvasWidth <= 0 {
+		canvasWidth = 1920
+	}
+	if canvasHeight <= 0 {
+		canvasHeight = 1080
+	}
+	color := style.Color
+	if color == "" {
+		color = "#fff"
+	}
+	background := style.Background
+	if background == "" {
+		background = "transparent"
+	}
+	fontSize := style.FontSize
+	if fontSize <= 0 {
+		fontSize = 48
+	}
+	x, y := style.X, style.Y
+	if x == 0 && y == 0 && !style.PositionSet {
+		x, y = float64(canvasWidth)/2, float64(canvasHeight)-48
+	}
+	if style.SafeArea {
+		x = max(float64(canvasWidth)*.1, min(x, float64(canvasWidth)*.9))
+		y = max(float64(canvasHeight)*.1, min(y, float64(canvasHeight)*.9))
+	}
+	align := "translate(-50%,-100%)"
+	if stitch.CaptionUsesCenterAlignment(canvasHeight, y) {
+		align = "translate(-50%,-50%)"
+	}
+	font := style.Font
+	if font == "" {
+		font = "var(--stitch-project-caption-font, Tomorrow)"
+	}
+	fontFamily := strconv.Quote(font)
+	if strings.HasPrefix(font, "var(") {
+		fontFamily = font
+	}
+	maxWidth := "100%"
+	if style.SafeArea {
+		maxWidth = "84%"
+	}
+	if style.MaxCharsPerLine > 0 {
+		maxWidth = fmt.Sprintf("min(%s,%dch)", maxWidth, style.MaxCharsPerLine)
+	}
+	highlightColor := style.HighlightColor
+	if highlightColor == "" {
+		highlightColor = "#ffd166"
+	}
+	css := fmt.Sprintf("left:%g%%;top:%g%%;transform:%s;color:%s;background:%s;font-family:%s;font-size:max(8px,%gcqh);font-weight:%s;max-width:%s;white-space:pre-line;text-align:center;letter-spacing:%gcqh;line-height:%g;--stitch-highlight-color:%s", x*100/float64(canvasWidth), y*100/float64(canvasHeight), align, color, background, fontFamily, fontSize*100/float64(canvasHeight), map[bool]string{true: "700", false: "400"}[style.Bold], maxWidth, style.LetterSpacing*100/float64(canvasHeight), maxFloat(style.LineHeight, 1), highlightColor)
+	outlineWidth, outlineColor := style.OutlineWidth, style.OutlineColor
+	if style.Bold && outlineWidth <= 0 {
+		outlineWidth, outlineColor = stitch.HeavyOutlineWidth(canvasWidth), "#000000"
+	}
+	if outlineWidth > 0 && outlineColor != "" {
+		css += fmt.Sprintf(";-webkit-text-stroke:%gcqh %s", outlineWidth*100/float64(canvasHeight), outlineColor)
+	}
+	if style.MaxLines > 0 {
+		css += fmt.Sprintf(";display:-webkit-box;-webkit-line-clamp:%d;-webkit-box-orient:vertical;overflow:hidden", style.MaxLines)
+	}
+	if style.Shadow.Blur > 0 || style.Shadow.DX != 0 || style.Shadow.DY != 0 {
+		shadowColor := style.Shadow.Color
+		if shadowColor == "" {
+			shadowColor = "#000"
+		}
+		css += fmt.Sprintf(";text-shadow:%gcqh %gcqh %gcqh %s", style.Shadow.DX*100/float64(canvasHeight), style.Shadow.DY*100/float64(canvasHeight), style.Shadow.Blur*100/float64(canvasHeight), shadowColor)
+	}
+	return css
+}
+
+func stitchLiveOverlayStyle(overlay stitch.Overlay, canvasWidth, canvasHeight int) string {
+	if canvasWidth <= 0 {
+		canvasWidth = 1920
+	}
+	if canvasHeight <= 0 {
+		canvasHeight = 1080
+	}
+	left := overlay.X / float64(canvasWidth) * 100
+	top := overlay.Y / float64(canvasHeight) * 100
+	width := overlay.Width / float64(canvasWidth) * 100
+	height := overlay.Height / float64(canvasHeight) * 100
+	size := overlay.FontSize
+	if size <= 0 {
+		size = 48
+		if overlay.Kind == "callout" {
+			size = 42
+		}
+	}
+	fontSize := size / float64(canvasHeight) * 100
+	color := liveOverlayColor(overlay.Color, "#ffffff")
+	background := liveOverlayColor(overlay.Background, "transparent")
+	// The ASS text renderer draws outlined glyphs. Only the shapes and
+	// callouts paint a background, even if a text layer has a stored fill.
+	switch overlay.Kind {
+	case "callout":
+		background = liveOverlayColor(overlay.Background, "#13241f")
+	case "rectangle", "rect", "ellipse":
+		color = liveOverlayColor(overlay.Color, "#57d5b2")
+	default:
+		background = "transparent"
+	}
+	if overlay.Effect != "" {
+		background = "transparent"
+	}
+	font := strings.ReplaceAll(strings.ReplaceAll(overlay.Font, "\\", "\\\\"), "\"", "\\\"")
+	css := fmt.Sprintf("left:%.6f%%;top:%.6f%%;width:%.6f%%;height:%.6f%%;opacity:%.4f;z-index:%d;transform:rotate(%.4fdeg);color:%s;background:%s;font-family:\"%s\";font-size:%.4fcqh", left, top, width, height, clampLiveOverlay(overlay.Opacity, 0, 1), overlay.Z, overlay.Rotation, color, background, font, fontSize)
+	return css + stitchLiveOverlayEffectStyle(overlay, canvasWidth)
+}
+
+func stitchLiveOverlayEffectStyle(overlay stitch.Overlay, canvasWidth int) string {
+	if overlay.Effect == "" {
+		return ""
+	}
+	var css strings.Builder
+	switch overlay.Effect {
+	case "blur":
+		sigma := float64(overlay.Amount) / float64(canvasWidth) * 100
+		fmt.Fprintf(&css, ";backdrop-filter:blur(%.4fcqw);-webkit-backdrop-filter:blur(%.4fcqw)", sigma, sigma)
+	case "delogo":
+		css.WriteString(";backdrop-filter:blur(0.8000cqw);-webkit-backdrop-filter:blur(0.8000cqw)")
+	case "pixelate", "mosaic":
+		css.WriteString(";overflow:hidden;background:transparent")
+	}
+	switch overlay.Kind {
+	case "ellipse":
+		css.WriteString(";border-radius:50%;overflow:hidden")
+	case "polygon":
+		css.WriteString(";overflow:hidden")
+		if clip := stitchLivePolygonClip(overlay); clip != "" {
+			css.WriteByte(';')
+			css.WriteString(clip)
+		}
+	}
+	return css.String()
+}
+
+func stitchLivePolygonClip(overlay stitch.Overlay) string {
+	if overlay.Width <= 0 || overlay.Height <= 0 || len(overlay.Points) == 0 {
+		return ""
+	}
+	parts := make([]string, len(overlay.Points))
+	for i, point := range overlay.Points {
+		x := (point.X - overlay.X) / overlay.Width * 100
+		y := (point.Y - overlay.Y) / overlay.Height * 100
+		parts[i] = fmt.Sprintf("%.4f%% %.4f%%", x, y)
+	}
+	return "clip-path:polygon(" + strings.Join(parts, ",") + ")"
+}
+
+func stitchLiveOverlayKeyframesJSON(overlay stitch.Overlay) string {
+	raw, err := json.Marshal(overlay.Keyframes)
+	if err != nil || len(overlay.Keyframes) == 0 {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func liveOverlayColor(value, defaultColor string) string {
+	if len(value) == 7 && value[0] == '#' {
+		for _, r := range value[1:] {
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+				return defaultColor
+			}
+		}
+		return value
+	}
+	return defaultColor
+}
+
+func stitchLiveOverlayPoints(overlay stitch.Overlay) string {
+	points := make([]string, 0, len(overlay.Points))
+	for _, point := range overlay.Points {
+		points = append(points, strconv.FormatFloat(point.X, 'f', -1, 64)+","+strconv.FormatFloat(point.Y, 'f', -1, 64))
+	}
+	return strings.Join(points, " ")
+}
+
+func stitchLiveVectorStyle(overlay stitch.Overlay, filled bool) string {
+	color := liveOverlayColor(overlay.Color, "#57d5b2")
+	fill := "none"
+	if filled {
+		fill = color
+	}
+	return "stroke:" + color + ";stroke-width:8;stroke-linecap:square;stroke-linejoin:miter;fill:" + fill
+}
+
+func stitchLiveArrowHead(overlay stitch.Overlay) string {
+	return fmt.Sprintf("%g,%g %g,%g %g,%g", overlay.Width, overlay.Height, overlay.Width-34, overlay.Height-10, overlay.Width-18, overlay.Height-34)
+}
+
+func maxLiveOverlayCanvas(value int) int {
+	if value > 0 {
+		return value
+	}
+	return 1920
+}
+
+func clampLiveOverlay(value, low, high float64) float64 {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}
+
+func maxFloat(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func stitchBleepStyle(interval stitch.TimelineCensorInterval, durationUS int64) string {
+	if durationUS <= 0 {
+		return ""
+	}
+	left := float64(interval.StartUS) * 100 / float64(durationUS)
+	width := float64(interval.EndUS-interval.StartUS) * 100 / float64(durationUS)
+	return fmt.Sprintf("left:%g%%;width:max(1px,%g%%)", left, width)
+}

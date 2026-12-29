@@ -91,6 +91,35 @@ func File(id string) string {
 	return ""
 }
 
+// Lookup resolves an uploaded or seeded bed without creating its directory.
+// Unlike File, it never accepts a caller-provided absolute path.
+func Lookup(id string) (Bed, bool) {
+	want := slug(strings.TrimSuffix(strings.TrimSpace(id), filepath.Ext(strings.TrimSpace(id))))
+	if want == "" {
+		return Bed{}, false
+	}
+	entries, err := os.ReadDir(Dir())
+	if err != nil {
+		return Bed{}, false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if !audioExt[ext] || slug(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))) != want {
+			continue
+		}
+		path := filepath.Join(Dir(), entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() < 256 || info.Size() > 40<<20 {
+			return Bed{}, false
+		}
+		return Bed{ID: want, Name: displayName(want), Path: path, Ext: ext}, true
+	}
+	return Bed{}, false
+}
+
 func slug(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	var b strings.Builder

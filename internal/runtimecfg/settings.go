@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
@@ -18,66 +19,6 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/useragent"
 )
-
-// Definition describes a live setting and the service that imports its bootstrap value.
-type Definition struct {
-	Key     string   `json:"key"`
-	Group   string   `json:"group"`
-	Label   string   `json:"label"`
-	Kind    string   `json:"kind"`
-	Default any      `json:"default"`
-	Env     string   `json:"env,omitempty"`
-	Owner   string   `json:"owner"`
-	Min     float64  `json:"min,omitempty"`
-	Max     float64  `json:"max,omitempty"`
-	Choices []string `json:"choices,omitempty"`
-}
-
-// Registry is the complete allowlist of live configuration keys.
-var Registry = []Definition{
-	{"agent.model", "Agent", "Agent model", "string", "qwen3.5:4b", "AGENT_MODEL", "ml", 0, 0, nil},
-	{"agent.max_calls", "Agent", "Tool calls per run", "number", 64, "", "web", 1, 1000, nil},
-	{"agent.max_minutes", "Agent", "Minutes per run", "number", 30, "", "web", 1, 240, nil},
-	{"agent.context_tokens", "Agent", "Context tokens", "number", 16384, "", "web", 4096, 131072, nil},
-	{"agent.temperature", "Agent", "Temperature", "number", 0.2, "", "web", 0, 2, nil},
-	{"agent.max_output", "Agent", "Output tokens per step", "number", 2048, "", "web", 256, 8192, nil},
-	{"agent.concurrency", "Agent", "Concurrent conversations", "number", 2, "", "web", 1, 8, nil},
-	{"ml.concurrent", "Models & ML", "Concurrent jobs per ML kind", "number", 2, "", "ml", 1, 8, nil},
-	{"ml.resident", "Models & ML", "Resident Ollama models", "number", 2, "OLLAMA_MAX_LOADED_MODELS", "ml", 1, 8, nil},
-	{"ml.keep_alive", "Models & ML", "Idle residency seconds", "number", 300, "", "ml", 0, 3600, nil},
-	{"ml.context_model", "Models & ML", "Context window model", "string", "qwen3.8:27b", "CONTEXT_MODEL", "ml", 0, 0, nil},
-	{"ml.challengers", "Models & ML", "Context model fallbacks (comma separated)", "string", "gemma4:26b,gemma4:12b,qwen3.5:4b", "CONTEXT_MODEL_CHALLENGERS", "ml", 0, 0, nil},
-	{"whisper.model", "Models & ML", "Whisper model", "string", "large-v3-turbo", "WHISPER_MODEL", "ml", 0, 0, []string{"tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"}},
-	{"whisper.language", "Models & ML", "Transcription language", "string", "en", "WHISPER_LANGUAGE", "ml", 0, 0, nil},
-	{"whisper.task", "Models & ML", "Transcription task", "string", "transcribe", "WHISPER_TASK", "ml", 0, 0, []string{"transcribe", "translate"}},
-	{"whisper.device", "Models & ML", "Whisper device", "string", "cpu", "WHISPER_DEVICE", "ml", 0, 0, []string{"cpu", "cuda", "auto"}},
-	{"whisper.timeout", "Models & ML", "Transcription timeout seconds (0 unlimited)", "number", 0, "WHISPER_TIMEOUT_SECONDS", "ml", 0, 86400, nil},
-	{"vision.device", "Models & ML", "Vision device", "string", "cpu", "VISION_DEVICE", "ml", 0, 0, []string{"cpu", "cuda"}},
-	{"vision.clip_model", "Models & ML", "Visual search model", "string", "ViT-B-32__openai", "", "ml", 0, 0, []string{"ViT-B-32__openai"}},
-	{"vision.backfill", "Models & ML", "Visual backfill enabled", "boolean", false, "VISUAL_BACKFILL_ENABLED", "ml", 0, 0, nil},
-	{"textcls.sentiment_model", "Models & ML", "Comment/speech sentiment model", "string", "twitter-roberta-sentiment", "", "ml", 0, 0, []string{"twitter-roberta-sentiment"}},
-	{"textcls.toxicity_model", "Models & ML", "Comment/speech toxicity model", "string", "unbiased-toxic-roberta", "", "ml", 0, 0, []string{"unbiased-toxic-roberta"}},
-	{"textcls.device", "Models & ML", "Text classifier device", "string", "cpu", "TEXTCLS_DEVICE", "ml", 0, 0, []string{"cpu", "cuda"}},
-	{"diarize.model", "Models & ML", "Diarization model", "string", "off", "DIARIZE_MODEL", "ml", 0, 0, []string{"off", "nemotron-3"}},
-	{"diarize.device", "Models & ML", "Diarization device", "string", "cpu", "DIARIZE_DEVICE", "ml", 0, 0, []string{"cpu", "cuda"}},
-	{"diarize.backfill", "Models & ML", "Diarization backfill", "boolean", false, "DIARIZE_BACKFILL", "ml", 0, 0, nil},
-	{"osint.toxicity_flag", "OSINT", "Toxicity flag threshold", "number", 0.7, "", "ml", 0, 1, nil},
-	{"osint.raid_ratio", "OSINT", "Raid burst vs median ratio", "number", 4, "", "ml", 1, 20, nil},
-	{"osint.style_min_n", "OSINT", "Min comments before style sock suggest", "number", 8, "", "ml", 3, 100, nil},
-	{"downloads.workers", "Downloads", "Download workers per container", "number", 2, "DOWNLOAD_WORKERS", "downloader", 1, 32, nil},
-	{"downloads.max_height", "Downloads", "Maximum video height (0 unlimited)", "number", 0, "", "web", 0, 8640, []string{"0", "360", "480", "720", "1080", "1440", "2160"}},
-	{"downloads.user_agent", "Downloads", "Download user agent", "string", "", "USER_AGENT", "downloader", 0, 0, nil},
-	{"processing.ingest_workers", "Processing & Exports", "Ingest workers per container", "number", 2, "INGEST_WORKERS", "ingest", 1, 32, nil},
-	{"processing.asset_workers", "Processing & Exports", "Asset generation workers per container", "number", 2, "ASSET_WORKERS", "ingest", 1, 32, nil},
-	{"processing.ffmpeg_threads", "Processing & Exports", "FFmpeg threads for ingest/assets (keeps the host decoder free)", "number", 2, "FFMPEG_THREADS", "ingest", 1, 8, nil},
-	{"processing.encoder_workers", "Processing & Exports", "Encoder workers per container", "number", 2, "ENCODER_WORKERS", "encoder", 1, 32, nil},
-	{"seek.xfine", "Processing & Exports", "Extra-fine seek previews", "boolean", false, "SEEK_ENABLE_XFINE", "ingest", 0, 0, nil},
-	{"seek.xxfine", "Processing & Exports", "Double-fine seek previews", "boolean", false, "SEEK_ENABLE_XXFINE", "ingest", 0, 0, nil},
-	{"seek.xxxfine", "Processing & Exports", "Triple-fine seek previews", "boolean", false, "SEEK_ENABLE_XXXFINE", "ingest", 0, 0, nil},
-	{"exports.format", "Processing & Exports", "Default export format", "string", "mp4", "", "web", 0, 0, []string{"mp4", "webm"}},
-	{"exports.quality", "Processing & Exports", "Default export quality", "string", "high", "", "web", 0, 0, []string{"high", "max"}},
-	{"exports.storage_bytes", "Processing & Exports", "Export storage limit bytes (0 unlimited)", "number", 0, "", "web", 0, 1e15, nil},
-}
 
 // Snapshot is an immutable settings view carried by a running operation.
 type Snapshot map[string]any
@@ -137,8 +78,16 @@ func Job(ctx context.Context, dbc *db.DatabaseConnection, kind string, id pgtype
 	return WithSnapshot(ctx, values), nil
 }
 
-// Value resolves the job snapshot before the process cache.
+// Value resolves the job snapshot before the process cache. Global ML pause is a
+// live control, so jobs captured before a pause cannot keep producing follow-ons.
 func Value(ctx context.Context, key string) any {
+	if key == "ml.paused" {
+		if live := current.Load(); live != nil {
+			if value, ok := live.(Snapshot)[key]; ok {
+				return value
+			}
+		}
+	}
 	if ctx != nil {
 		if s, ok := ctx.Value(snapshotKey{}).(Snapshot); ok {
 			if v, ok := s[key]; ok {
@@ -151,6 +100,12 @@ func Value(ctx context.Context, key string) any {
 
 // String returns a string setting.
 func String(ctx context.Context, key string) string { return fmt.Sprint(Value(ctx, key)) }
+
+// Bool returns a boolean setting.
+func Bool(ctx context.Context, key string) bool {
+	v, _ := Value(ctx, key).(bool)
+	return v
+}
 
 // Int returns an integral numeric setting.
 func Int(ctx context.Context, key string) int {
@@ -170,6 +125,19 @@ func Env(ctx context.Context, name string) string {
 	return os.Getenv(name)
 }
 
+// EnvSource reports whether Env resolves from a loaded runtime snapshot or the
+// process environment during bootstrap.
+func EnvSource(ctx context.Context, name string) string {
+	if current.Load() != nil || (ctx != nil && ctx.Value(snapshotKey{}) != nil) {
+		for _, d := range Registry {
+			if d.Env == name {
+				return "runtime settings"
+			}
+		}
+	}
+	return "environment bootstrap"
+}
+
 // Validate rejects unknown keys and invalid or unbounded values.
 func Validate(key string, value any) error {
 	for _, d := range Registry {
@@ -187,11 +155,20 @@ func Validate(key string, value any) error {
 			default:
 				return fmt.Errorf("%s must be numeric", key)
 			}
+			if key == LibraryMaxBytes {
+				// Above 2^53, converting to float64 can hide a fractional byte or overflow.
+				raw, err := json.Marshal(value)
+				n, ok := new(big.Rat).SetString(string(raw))
+				if err != nil || !ok || !n.IsInt() || !n.Num().IsInt64() || n.Sign() < 0 {
+					return fmt.Errorf("%s must be a whole byte count between 0 and %d", key, int64(math.MaxInt64))
+				}
+				return nil
+			}
 			f, err := strconv.ParseFloat(fmt.Sprint(value), 64)
 			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < d.Min || f > d.Max {
 				return fmt.Errorf("%s must be between %g and %g", key, d.Min, d.Max)
 			}
-			if key != "agent.temperature" && key != "osint.toxicity_flag" && f != math.Trunc(f) {
+			if !d.Fractional() && f != math.Trunc(f) {
 				return fmt.Errorf("%s must be an integer", key)
 			}
 		case "string":
@@ -208,7 +185,7 @@ func Validate(key string, value any) error {
 					return fmt.Errorf("unsupported %s", key)
 				}
 			}
-			if strings.HasSuffix(key, "model") && strings.TrimSpace(s) == "" {
+			if strings.HasSuffix(key, "model") && key != "clip_judgment.model" && (!strings.HasPrefix(key, "agent.") || key == "agent.model") && strings.TrimSpace(s) == "" {
 				return fmt.Errorf("model is required")
 			}
 		}
@@ -226,6 +203,10 @@ func Read(ctx context.Context, dbc *db.DatabaseConnection) (Snapshot, error) {
 	s := Defaults()
 	for _, r := range rows {
 		if _, known := s[r.Key]; !known {
+			continue
+		}
+		if r.Key == LibraryMaxBytes {
+			s[r.Key] = LibraryByteLimit(r.Value)
 			continue
 		}
 		var v any
@@ -262,7 +243,7 @@ func Save(ctx context.Context, dbc *db.DatabaseConnection, user pgtype.UUID, val
 		}
 		switch k {
 		case "downloads.max_height":
-			n, _ := strconv.Atoi(fmt.Sprint(v))
+			n, _ := strconv.ParseFloat(fmt.Sprint(v), 64)
 			e = q.UpsertMaxDownloadHeight(ctx, int32(n))
 		case "exports.storage_bytes":
 			f, _ := strconv.ParseFloat(fmt.Sprint(v), 64)

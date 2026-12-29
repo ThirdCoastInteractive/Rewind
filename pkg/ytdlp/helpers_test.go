@@ -57,6 +57,7 @@ func TestWrapExecError_TrimsOutput(t *testing.T) {
 	require.Equal(t, "err", ee.Stderr)
 	require.Equal(t, "boom", ee.Cause.Error())
 	require.Contains(t, ee.Error(), "yt-dlp")
+	require.Contains(t, ee.Error(), "err")
 }
 
 func TestClient_Update_UsesExec(t *testing.T) {

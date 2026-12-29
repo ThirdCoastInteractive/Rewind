@@ -113,10 +113,12 @@ func NewServer(dbc *db.DatabaseConnection, cfg *config.Config, providers ...*tur
 	}
 
 	// Pin ICE to a fixed UDP port range so it matches the container's published
-	// ports (docker-compose exposes 50000-50100/udp). Optionally advertise a
-	// 1:1 NAT IP (the host's reachable address) for remote/Docker setups.
+	// ports (docker-compose exposes 40000-40100/udp). 50000-50100 sits inside
+	// the Windows excluded-port block, so Docker cannot publish it.
+	// Optionally advertise a 1:1 NAT IP (the host's reachable address) for
+	// remote/Docker setups.
 	se := webrtc.SettingEngine{}
-	se.SetEphemeralUDPPortRange(50000, 50100)
+	se.SetEphemeralUDPPortRange(40000, 40100)
 	if natIP := strings.TrimSpace(os.Getenv("SFU_NAT_IP")); natIP != "" {
 		if err := se.SetICEAddressRewriteRules(webrtc.ICEAddressRewriteRule{
 			External:        []string{natIP},

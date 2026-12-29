@@ -1,0 +1,65 @@
+package templates
+
+import "fmt"
+
+templ PersonBatchMergePanel(view PersonBatchMergeView) {
+	<section id="people-batch-merge" aria-labelledby="people-batch-merge-title">
+		<div class="person-section-title"><h2 id="people-batch-merge-title">Merge selected people</h2></div>
+		<p class="people-muted">Choose source people and one keeper. Preview counts before confirming.</p>
+		if view.Error != "" {
+			<p role="alert" class="people-muted">{ view.Error }</p>
+		}
+		if view.Notice != "" {
+			<p role="status" class="people-muted">{ view.Notice }</p>
+		}
+		if view.Summary == nil {
+			<form method="POST" action="/people/merge/preview" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+				<fieldset>
+					<legend>Choose each personâ€™s role</legend>
+					<div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+						for _, person := range view.People {
+							<div class="person-reference">
+								if person.PortraitURL != "" {
+									<img src={ person.PortraitURL } alt="Person portrait" class="h-16 w-16 rounded-full object-cover" loading="lazy"/>
+								} else {
+									<div aria-hidden="true" class="flex h-16 w-16 items-center justify-center rounded-full bg-neutral-700 text-lg font-semibold">{ batchMergeInitial(person.Name) }</div>
+								}
+								if person.Name == "" {
+									<span>Unnamed person ({ fmt.Sprintf("%d", person.Appearances) } videos)</span>
+								} else {
+									<span>{ person.Name }</span>
+								}
+								<p class="people-small">{ fmt.Sprintf("%d appearances", person.Appearances) }</p>
+								<label class="people-small" for={ "merge-role-" + person.ID }>Merge role</label>
+								<select id={ "merge-role-" + person.ID } name="participant_roles">
+									<option value="skip">Leave unchanged</option>
+									<option value={ person.ID + ":source" } selected?={ batchMergeSelected(view.SelectedIDs, person.ID) }>Merge into keeper</option>
+									<option value={ person.ID + ":keeper" } selected?={ view.KeeperID == person.ID }>Keep this person</option>
+								</select>
+							</div>
+						}
+					</div>
+				</fieldset>
+				<button class="btn-ghost btn-sm" type="submit">Preview batch merge</button>
+			</form>
+		} else {
+			<div class="person-reference">
+				<p>{ fmt.Sprintf("Preview: %d selected source people will merge into %s. After the merge, the keeper will have evidence in %d unique videos, including %d aliases, %d show links, %d speaker identities, %d face assignments, %d voice references, and %d wiki pages.", len(view.Summary.SourceIDs), view.Summary.KeeperName, view.Summary.AffectedVideos, view.Summary.Aliases, view.Summary.Shows, view.Summary.Identities, view.Summary.FaceAssignments, view.Summary.VoiceReferences, view.Summary.WikiPages) }</p>
+				<p class="people-small">Sources: { batchMergeSourceNames(view.Summary.SourceNames) }</p>
+				<p class="people-small">Conflicts: { fmt.Sprintf("%d profiles, %d ranges, %d matches, %d proposals, %d campaigns", view.Summary.ProfileConflicts, view.Summary.ReferenceConflicts, view.Summary.MatchConflicts, view.Summary.ProposalConflicts, view.Summary.CampaignConflicts) }</p>
+				<form method="POST" action="/people/merge/apply" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+					<input type="hidden" name="keeper_id" value={ view.Summary.KeeperID }/>
+					for _, id := range view.Summary.SourceIDs {
+						<input type="hidden" name="source_ids" value={ id }/>
+					}
+					for _, snapshot := range view.Summary.Snapshots {
+						<input type="hidden" name="participant_versions" value={ batchMergeSnapshotValue(snapshot) }/>
+					}
+					<p role="alert" class="people-muted">This merge is final and cannot be undone.</p>
+					<button class="btn-danger btn-sm" type="submit">Confirm merge into { view.Summary.KeeperName }</button>
+					<a class="btn-ghost btn-sm" href="/people">Change selection</a>
+				</form>
+			</div>
+		}
+	</section>
+}

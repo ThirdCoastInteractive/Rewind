@@ -1,0 +1,184 @@
+package templates
+
+import (
+	"fmt"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/creative"
+)
+
+var creativeSections = []struct{ id, label string }{
+	{"home", "Overview"}, {"media", "Library"}, {"visual", "Cast & visuals"},
+	{"story", "Storyboard"}, {"audio", "Music & mix"}, {"branding", "Branding"},
+	{"research", "Writing & lore"}, {"history", "History"},
+}
+
+templ CreativeProduction(username string, projects []creative.Overview, current creative.Overview, tab, key string) {
+	@Layout("Creative", username) {
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/creative.css") }/>
+		@Container("wide") {
+			<div id="creative" data-src={ versionedAsset(ctx, "/static/dist/creative.js") } data-project={ current.ID }>
+				if current.ID == "" {
+					@creativeIndex(projects, key)
+				} else {
+					<div class="cr-shell">
+						<header class="cr-row mb-3">
+							<a href="/creative" data-transition class="text-muted hover:underline"><i class="fa-sharp fa-solid fa-chevron-left mr-1" aria-hidden="true"></i> Productions</a>
+							<h1 class="page-heading" data-title>{ current.Name }</h1>
+							@components.StatusBadge(fmt.Sprintf("Rev %d", current.Revision), "neutral", templ.Attributes{"data-revision": ""})
+							<div class="ml-auto cr-row">
+								@components.FieldSelect(components.FieldOptions{ID: "creative-switch"}, "project", templ.Attributes{"data-switch": "", "aria-label": "Switch production", "data-on:change": "window.location.assign('/creative?project='+el.value)"}) {
+									for _, project := range projects {
+										<option selected?={ current.ID == project.ID } value={ project.ID }>{ project.Name }</option>
+									}
+								}
+								@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", Icon: "rotate-right"}, templ.Attributes{"data-reload": ""}) {
+									Refresh
+								}
+							</div>
+						</header>
+						@components.TabList("Production tools", templ.Attributes{"data-tools": ""}) {
+							for _, section := range creativeSections {
+								@components.TabButton(components.TabOptions{ID: "creative-tab-" + section.id, Controls: "creative-panel", Selected: tab == section.id}, templ.Attributes{"data-tab": section.id, "data-on:click": "el.closest('#creative').dispatchEvent(new CustomEvent('creative-tab',{detail:el.dataset.tab}))"}) {
+									{ section.label }
+								}
+							}
+						}
+						<p class="cr-notice" role="status" aria-live="polite"></p>
+						<div id="creative-panel" class="mt-5" role="tabpanel" aria-labelledby={ "creative-tab-" + tab }>
+							<p class="text-muted">Opening production…</p>
+						</div>
+					</div>
+					@creativeOverview()
+					@creativeMedia()
+					@creativeBranding()
+					@CreativeResearch()
+					@CreativeStory()
+					@CreativeAudio()
+					@CreativeVisual()
+				}
+			</div>
+		}
+	}
+}
+
+templ creativeIndex(projects []creative.Overview, key string) {
+	<div class="cr-stack" data-signals="{creativeSearch:'', creativeCreating:false}">
+		<header class="cr-row">
+			<h1 class="page-heading">Productions</h1>
+			@components.StatusBadge(fmt.Sprint(len(projects)), "neutral", nil)
+		</header>
+		<form id="creative-new" method="post" action="/creative/new" class="cr-row" data-new data-indicator:creative-creating data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#creative-new',retry:'never'})">
+			@components.FieldInput(components.FieldOptions{ID: "creative-name", Required: true}, "name", "text", "Production name", templ.Attributes{"maxlength": "150", "aria-label": "Production name", "pattern": ".*\\S.*"})
+			<input type="hidden" name="key" value={ key }/>
+			@components.FormButtonWithOptions(components.ButtonOptions{Icon: "plus", PendingSignal: "creativeCreating", PendingLabel: "Creating…"}, templ.Attributes{"data-attr:disabled": "$creativeCreating"}) {
+				New production
+			}
+		</form>
+		if len(projects) == 0 {
+			@components.Panel("Start a production", "Give your project a name to collect footage, write a script or plan your first shot.", nil) {
+				<p class="text-muted">Your saved productions and review queue will appear here.</p>
+			}
+		} else {
+			@components.FieldInput(components.FieldOptions{ID: "creative-search"}, "search", "search", "Find a production", templ.Attributes{"data-bind:creative-search": "", "aria-label": "Find a production"})
+			<div class="divide-y divide-white/15 border-y border-white/15">
+				for _, p := range projects {
+					<a class="cr-row py-4 hover:bg-white/5" href={ "/creative?project=" + p.ID } data-transition data-open={ p.ID } data-name={ strings.ToLower(p.Name) } data-show="el.dataset.name.includes($creativeSearch.toLowerCase().trim())">
+						<strong class="flex-1">{ p.Name }</strong>
+						<span class="text-muted">{ fmt.Sprintf("%d ready · %d blocked",len(p.Ready),len(p.Blocked)) }</span>
+						if p.Review > 0 {
+							@components.StatusBadge(fmt.Sprintf("%d for review", p.Review), "active", nil)
+						}
+						<span class="text-muted">{ fmt.Sprintf("Rev %d · %s",p.Revision,p.Updated.Format("02 Jan 2006 15:04 MST")) }</span>
+						<i class="fa-sharp fa-solid fa-chevron-right" aria-hidden="true"></i>
+					</a>
+				}
+			</div>
+		}
+	</div>
+}
+
+templ creativeOverview() {
+	<template id="creative-overview">
+		<div class="cr-stats">
+			for _, metric := range []struct{ key, label string }{{"task","Tasks"},{"proposed","For review"},{"generation","Generations"},{"export","Exports"}} {
+				<button type="button" data-filter={ metric.key }><strong>0</strong> { metric.label }</button>
+			}
+		</div>
+		<div class="cr-stack" data-activity></div>
+		@components.Panel("Add work", "", nil) {
+			<form data-work class="cr-stack">
+				<div class="cr-row">
+					@components.FieldSelect(components.FieldOptions{ID: "creative-kind", Label: "Work type"}, "kind", nil) {
+						<option value="task">Task</option>
+						<option value="comment">Comment</option>
+						<option value="preference">Preference</option>
+						<option value="export">Export</option>
+					}
+					@components.FieldInput(components.FieldOptions{ID: "creative-note", Label: "Note", Required: true}, "name", "text", "Decision, task or note", nil)
+					@components.FieldInput(components.FieldOptions{ID: "creative-owner", Label: "Assignee"}, "owner", "text", "Optional", nil)
+					@components.FieldInput(components.FieldOptions{ID: "creative-priority", Label: "Priority", Value: "1"}, "priority", "number", "", templ.Attributes{"min": "0", "max": "10"})
+					@components.FormButton("primary", "md", "plus", false) {
+						Add
+					}
+				</div>
+				<details>
+					<summary>Dependencies, time or selection</summary>
+					<div class="cr-row">
+						@components.FieldSelect(components.FieldOptions{ID: "creative-refs", Label: "Related items"}, "refs", templ.Attributes{"multiple": "", "size": "3"})
+						@components.FieldInput(components.FieldOptions{ID: "creative-start", Label: "Start (s)"}, "start", "number", "", templ.Attributes{"min": "0", "step": "any"})
+						@components.FieldInput(components.FieldOptions{ID: "creative-end", Label: "End (s)"}, "end", "number", "", templ.Attributes{"min": "0", "step": "any"})
+						@components.FieldInput(components.FieldOptions{ID: "creative-region", Label: "Image region"}, "region", "text", "x,y,width,height (0–1)", nil)
+						@components.FieldInput(components.FieldOptions{ID: "creative-quote", Label: "Selected text"}, "quote", "text", "", nil)
+					</div>
+				</details>
+			</form>
+		}
+		<div class="cr-row">
+			<h2 class="sub-heading mr-auto">Project items</h2>
+			@components.FieldInput(components.FieldOptions{ID: "creative-query"}, "query", "search", "Find an item or owner", templ.Attributes{"aria-label": "Search items"})
+			@components.FieldSelect(components.FieldOptions{ID: "creative-filter"}, "filter", templ.Attributes{"data-kinds": "", "aria-label": "Filter items"}) {
+				<option value="">All items</option>
+				<option value="proposed">For review</option>
+			}
+		</div>
+		<div data-list></div>
+	</template>
+}
+
+templ creativeMedia() {
+	<template id="creative-library">
+		<div class="cr-grid">
+			@components.Panel("Upload files", "Up to 256 MB per file", nil) {
+				<form data-upload class="cr-stack">
+					<input type="file" accept="image/jpeg,image/png,image/webp,audio/*,video/mp4,video/webm" required multiple aria-label="Media files"/>
+					@components.FormButton("primary", "sm", "upload", false) {
+						Upload files
+					}
+				</form>
+			}
+			@components.Panel("Link archive footage", "Use a video already in Rewind.", nil) {
+				<form data-link class="cr-stack">
+					@components.FieldInput(components.FieldOptions{ID: "creative-source-name", Required: true}, "name", "text", "Title", templ.Attributes{"aria-label": "Title"})
+					@components.FieldInput(components.FieldOptions{ID: "creative-video-id", Required: true}, "video_id", "text", "Video UUID", templ.Attributes{"aria-label": "Video UUID"})
+					@components.FormButton("secondary", "sm", "link", false) {
+						Link video
+					}
+				</form>
+			}
+			@components.Panel("Reuse assets", "Search Rewind or copy from another production.", nil) {
+				<form data-find class="cr-stack">
+					@components.FieldInput(components.FieldOptions{ID: "creative-asset-search"}, "q", "search", "Rewind images and audio beds", templ.Attributes{"aria-label": "Search Rewind assets"})
+					@components.FormButton("secondary", "sm", "magnifying-glass", false) {
+						Search library
+					}
+					@components.FieldSelect(components.FieldOptions{ID: "creative-source-project"}, "project", templ.Attributes{"aria-label": "Copy from production"}) {
+						<option value="">Select production</option>
+					}
+				</form>
+			}
+		</div>
+		<div class="cr-row" data-results></div>
+		<div class="cr-grid" data-library></div>
+	</template>
+}

@@ -21,45 +21,47 @@ type ShowNoteData struct {
 }
 
 templ ShowNoteEditorPage(data ShowNoteData, username string) {
-	@LayoutFullscreen("Show Notes", username) {
+	@LayoutFullscreen("Shows", username) {
 		@ShowWorkspaceContent(data)
 	}
 }
 
 templ ShowNoteLibraryPage(notes []*db.ListShowNotesForUserRow, username string) {
-	@Layout("Show Notes", username) {
+	@Layout("Shows", username) {
 		@Container("normal") {
-			<div class="mb-8 flex justify-between items-center">
+			<div class="studio-library-heading mb-8 flex flex-wrap gap-4 justify-between items-center">
 				<div>
-					<h1 class="text-3xl font-mono uppercase tracking-wider text-white mb-2">Show Notes</h1>
-					<p class="text-white/60">Collaborative content outlines for live shows</p>
+					<h1 class="page-heading mb-2">Shows</h1>
+					<p class="text-white/60">Prepare the rundown, record with your room, and direct the live output.</p>
 				</div>
 				<form action="/show-notes" method="POST">
 					@components.FormButton("primary", "md", "fa-plus", true) {
-						New Show Note
+						New show
 					}
 				</form>
 			</div>
 			if len(notes) == 0 {
-				<div class="text-white/40 font-mono">No show notes yet. Create one to get started.</div>
+				<div class="studio-empty">No shows yet. Create a show to plan your segments and invite collaborators.</div>
 			} else {
-				<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+				<div class="show-library-grid">
 					for _, n := range notes {
-						<a
-							href={ templ.SafeURL("/show-notes/" + n.ID.String()) }
-							class="block border-2 border-white/10 hover:border-white/30 bg-neutral-900 p-4 transition-colors"
-						>
+						<article class="studio-project-card">
 							<div class="flex items-center justify-between mb-2 gap-2">
-								<span class="text-lg font-bold text-white truncate">{ n.Title }</span>
+								<a href={ templ.SafeURL("/show-notes/" + n.ID.String()) } class="studio-project-title">{ n.Title }</a>
 								if n.IsLive {
-									<span class="shrink-0 text-xs font-mono text-red-400 border border-red-400/50 px-1.5 py-0.5">LIVE</span>
+									<span class="shrink-0 text-xs font-sans text-red-400 border border-red-400/50 px-1.5 py-0.5">LIVE</span>
 								}
 							</div>
 							if n.Description != "" {
 								<p class="text-sm text-white/50 line-clamp-2">{ n.Description }</p>
 							}
-							<div class="text-xs font-mono text-white/30 mt-2">{ n.UpdatedAt.Time.Format("2006-01-02 15:04") }</div>
-						</a>
+							<div class="studio-project-meta mt-3">Updated { n.UpdatedAt.Time.Format("Jan 2, 2006 · 15:04") }</div>
+							<nav aria-label={ "Open " + n.Title } class="studio-project-actions">
+								<a href={ templ.SafeURL("/show-notes/" + n.ID.String() + "?layout=planning") }>Prepare</a>
+								<a href={ templ.SafeURL("/show-notes/" + n.ID.String() + "?layout=recording") }>Record</a>
+								<a href={ templ.SafeURL("/show-notes/" + n.ID.String() + "?layout=directing") }>Direct</a>
+							</nav>
+						</article>
 					}
 				</div>
 			}

@@ -1,0 +1,113 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+templ storyControl(key, label, icon, variant string) {
+	@components.ButtonWithOptions(components.ButtonOptions{Variant: variant, Size: "sm", Icon: icon}, templ.Attributes{"data-story": key}) {
+		{ label }
+	}
+}
+
+// CreativeStory is cloned after a production opens. The player handles media
+// clocks directly while Datastar keeps display preferences across revisions.
+templ CreativeStory() {
+	<template id="creative-story-template">
+		<div class="sb cr-stack" data-signals__ifmissing="{storyRuler: 'Timecode', storySnapOpen: false}">
+			<section class="sb-empty" data-story-empty>
+				<h2>Storyboard</h2>
+				<p>Arrange shots, time dialogue and preview the cut.</p>
+				<div class="cr-row">
+					@storyControl("start", "Create storyboard", "plus", "primary")
+					@storyControl("template", "Use Stitch template", "film", "secondary")
+				</div>
+			</section>
+			<div class="sb-page cr-stack" hidden>
+				<header class="cr-row sb-toolbar">
+					<select class="ui-control" name="board" aria-label="Storyboard"></select>
+					@storyControl("settings", "Board settings", "sliders", "ghost")
+					<details class="sb-menu">
+						<summary>More</summary>
+						<div class="cr-stack">
+							@storyControl("new", "New board", "plus", "ghost")
+							@storyControl("branch", "Branch", "code-branch", "ghost")
+							@storyControl("compare", "Compare", "columns", "ghost")
+							@storyControl("template", "Stitch template", "film", "ghost")
+						</div>
+					</details>
+					<span class="sb-total"></span>
+					@storyControl("link", "Insert existing", "", "secondary")
+					@storyControl("shot", "Add shot", "plus", "primary")
+				</header>
+				<p role="alert" class="ui-field-error sb-issue" hidden></p>
+				<div class="sb-layout">
+					<div class="sb-sequence cr-stack">
+						<div class="cr-row sb-views" role="group" aria-label="Storyboard view">
+							for _, mode := range []string{"Grid", "Strip", "Timeline", "Presentation"} {
+								@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-mode": mode, "aria-pressed": "false"}) {
+									{ mode }
+								}
+							}
+						</div>
+						<div class="sb-cards"></div>
+						<section class="sb-player cr-stack" aria-label="Animatic preview">
+							<div class="sb-screen">
+								<div class="sb-layers"></div>
+								<div class="sb-type"></div>
+								<div class="sb-sub"></div>
+							</div>
+							<div class="cr-row">
+								@storyControl("play", "Play", "", "secondary")
+								<input name="time" type="range" value="0" min="0" max="0" step="1000" aria-label="Scrub animatic"/>
+								<output class="sb-time"></output>
+								@storyControl("full", "Full screen", "expand", "ghost")
+							</div>
+							<div class="sb-ruler">
+								<canvas width="1500" height="90" aria-label="Shots, beats, waveform and script"></canvas>
+								<div class="sb-needle"></div>
+							</div>
+							<div class="cr-row">
+								<span class="sb-current"></span>
+								<select class="ui-control" name="units" data-bind:story-ruler aria-label="Time format">
+									<option>Timecode</option>
+									<option>Frames</option>
+									<option>Bars</option>
+								</select>
+								@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm", Icon: "magnet"}, templ.Attributes{"data-on:click": "$storySnapOpen = !$storySnapOpen", "data-attr:aria-expanded": "String($storySnapOpen)", "aria-controls": "story-snap-options"}) {
+									Snapping
+								}
+								@storyControl("cut", "Set shot end", "scissors", "secondary")
+							</div>
+							<div id="story-snap-options" class="sb-snaps cr-row" data-show="$storySnapOpen" style="display:none">
+								for _, k := range []string{"beat", "hit", "scene", "pause", "word", "section"} {
+									@components.CheckboxField(components.FieldOptions{ID: "story-snap-" + k, Label: k}, k, k == "beat" || k == "scene", nil)
+								}
+								@storyControl("snap", "Snap playhead", "", "secondary")
+							</div>
+						</section>
+					</div>
+					<aside class="cr-stack">
+						<section class="workspace-panel">
+							<header class="workspace-panel-header">Stitch</header>
+							<div class="p-3 cr-stack">
+								@storyControl("animatic", "Build animatic", "play", "secondary")
+								@storyControl("stitch", "Create Stitch cut", "film", "primary")
+								<small class="sb-approval"></small>
+								<div class="sb-output"></div>
+							</div>
+						</section>
+						<section class="workspace-panel">
+							<header class="workspace-panel-header">Script</header>
+							<div class="sb-lines p-2"></div>
+							@storyControl("script", "Add timed line", "plus", "ghost")
+						</section>
+						<details class="sb-review">
+							<summary></summary>
+							<div class="cr-stack"></div>
+						</details>
+					</aside>
+				</div>
+			</div>
+			<dialog class="sb sb-dialog"></dialog>
+		</div>
+	</template>
+}

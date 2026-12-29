@@ -5,6 +5,7 @@ import {
   timeFromEvent,
   computeContrastBorder,
 } from './utils.js';
+import { snapCandidateOffsets } from './silence-snap.js';
 
 /**
  * Timeline – overview/work timeline rendering + playheads.
@@ -15,6 +16,31 @@ import {
 export class Timeline {
   constructor(editor) {
     this.editor = editor;
+  }
+
+  paintCensorSpans(content, viewStart, viewEnd) {
+    const spans = this.editor.censorSpans || [];
+    const span = viewEnd - viewStart;
+    if (!content || !(span > 0)) return;
+    for (const s of spans) {
+      const a = Number(s.start);
+      const b = Number(s.end);
+      if (!isFiniteNumber(a) || !isFiniteNumber(b) || b <= a) continue;
+      if (b < viewStart || a > viewEnd) continue;
+      const leftT = Math.max(a, viewStart);
+      const rightT = Math.min(b, viewEnd);
+      const mark = document.createElement('div');
+      mark.className = 'censor-span pointer-events-none';
+      mark.title = s.word || '';
+      mark.style.position = 'absolute';
+      mark.style.bottom = '0';
+      mark.style.height = '4px';
+      mark.style.zIndex = '3';
+      mark.style.background = '#e23b4a';
+      mark.style.left = `${((leftT - viewStart) / span) * 100}%`;
+      mark.style.width = `${Math.max(0.2, ((rightT - leftT) / span) * 100)}%`;
+      content.appendChild(mark);
+    }
   }
 
   renderOverview() {
@@ -179,6 +205,8 @@ export class Timeline {
       }
     });
 
+    this.paintCensorSpans(content, ovStart, ovEnd);
+
     // Selection overlay (in/out points)
     if (isFiniteNumber(ed.inPoint) && isFiniteNumber(ed.outPoint)) {
       const selStart = clamp(Math.min(ed.inPoint, ed.outPoint), 0, ed.duration);
@@ -230,6 +258,8 @@ export class Timeline {
     win.appendChild(winHandleRight);
 
     content.appendChild(win);
+    this.appendSnapCandidates(content, ovStart, ovEnd);
+    this.appendSnapGhost(content, ovStart, ovEnd);
 
     // Label
     const label = mkDiv('absolute right-2 top-1 text-[10px] text-white/40 font-mono');
@@ -435,6 +465,8 @@ export class Timeline {
       content.appendChild(tick);
     });
 
+    this.paintCensorSpans(content, ed.workStart, ed.workEnd);
+
     // Selection overlay
     if (isFiniteNumber(ed.inPoint) && isFiniteNumber(ed.outPoint)) {
       const a = clamp(Math.min(ed.inPoint, ed.outPoint), ed.workStart, ed.workEnd);
@@ -474,10 +506,67 @@ export class Timeline {
       }
     }
 
+    this.appendSnapCandidates(content, ed.workStart, ed.workEnd);
+    this.appendSnapGhost(content, ed.workStart, ed.workEnd);
+
     // Window label
     const label = mkDiv('absolute right-2 top-1 text-[10px] text-white/40 font-mono');
     label.textContent = `${formatTime(ed.workStart)}–${formatTime(ed.workEnd)}`;
     content.appendChild(label);
+  }
+
+  appendSnapCandidates(parent, windowStart, windowEnd) {
+    const times = typeof this.editor.snapCandidateTimes === 'function'
+      ? this.editor.snapCandidateTimes()
+      : [];
+    const marks = snapCandidateOffsets(times, windowStart, windowEnd);
+    if (!marks.length) return;
+    const canvas = document.createElement('canvas');
+    canvas.className = 'cut-snap-grid';
+    canvas.dataset.snapCandidate = '1';
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = parent.clientWidth || parent.parentElement?.clientWidth || 1;
+    const cssH = parent.clientHeight || parent.parentElement?.clientHeight || 1;
+    const w = Math.max(1, Math.floor(cssW * dpr));
+    const h = Math.max(1, Math.floor(cssH * dpr));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext?.('2d');
+    if (ctx && typeof ctx.beginPath === 'function') {
+      ctx.strokeStyle = 'rgba(252, 211, 77, 0.8)';
+      ctx.lineWidth = Math.max(1, dpr);
+      for (const frac of marks) {
+        const x = Math.round(frac * (w - 1)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+    }
+    parent.appendChild(canvas);
+  }
+
+  appendSnapGhost(parent, windowStart, windowEnd) {
+    const ghost = this.editor.dragGhost;
+    if (!ghost || !isFiniteNumber(ghost.start) || !isFiniteNumber(ghost.end)) return;
+    const span = windowEnd - windowStart;
+    if (!(span > 0)) return;
+    const a = clamp(Math.min(ghost.start, ghost.end), windowStart, windowEnd);
+    const b = clamp(Math.max(ghost.start, ghost.end), windowStart, windowEnd);
+    if (!(b > a)) return;
+    const el = document.createElement('div');
+    el.className = 'cut-snap-ghost';
+    el.dataset.snapGhost = '1';
+    el.style.left = `${((a - windowStart) / span) * 100}%`;
+    el.style.width = `${((b - a) / span) * 100}%`;
+    parent.appendChild(el);
+    if (!isFiniteNumber(ghost.edge)) return;
+    const edge = document.createElement('div');
+    edge.className = 'cut-snap-ghost-edge';
+    edge.dataset.snapGhost = '1';
+    const edgeTime = clamp(ghost.edge, windowStart, windowEnd);
+    edge.style.left = `${((edgeTime - windowStart) / span) * 100}%`;
+    parent.appendChild(edge);
   }
 
   findClipByID(id) {

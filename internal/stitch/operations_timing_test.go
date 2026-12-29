@@ -13,6 +13,20 @@ func TestTrimSegmentPreservesGapPositionAndDropsOversizedTransition(t *testing.T
 	}
 }
 
+func TestLinkTimingAssignsGroupID(t *testing.T) {
+	d := Document{Version: CurrentVersion, FPS: 30, Width: 100, Height: 100, Segments: []Segment{{ID: "a", Type: "video", DurationUS: 1_000_000}, {ID: "b", Type: "video", StartUS: 1_000_000, DurationUS: 1_000_000}}}
+	out, changed, err := Apply(d, []Operation{{Type: "link_timing", Group: &Group{Members: []string{"a", "b"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.TimingLinks) != 1 || out.TimingLinks[0].ID == "" || len(out.TimingLinks[0].Members) != 2 {
+		t.Fatalf("group=%#v", out.TimingLinks)
+	}
+	if len(changed) == 0 || changed[0] != out.TimingLinks[0].ID {
+		t.Fatalf("changed=%v id=%s", changed, out.TimingLinks[0].ID)
+	}
+}
+
 func TestReorderRejectsExplicitTimingGroupConflict(t *testing.T) {
 	d := Document{Version: CurrentVersion, FPS: 30, Width: 100, Height: 100, Segments: []Segment{{ID: "a", Type: "video", DurationUS: 1_000_000}, {ID: "b", Type: "video", StartUS: 1_000_000, DurationUS: 1_000_000}}, TimingLinks: []Group{{ID: "g", Members: []string{"a", "b"}}}}
 	if _, _, err := Apply(d, []Operation{{Type: "reorder_segments", TargetID: "b", BeforeID: "a"}}); err == nil {

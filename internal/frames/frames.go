@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"thirdcoast.systems/rewind/internal/livedvr"
 	"thirdcoast.systems/rewind/pkg/plugin"
 	"time"
 
@@ -56,20 +57,66 @@ type Frame struct {
 
 // Service bounds decoding concurrency and caches disposable frame results in memory.
 type Service struct {
-	slots   chan struct{}
-	mu      sync.Mutex
-	cache   map[string]cached
-	flights map[string]chan struct{}
-	size    int
+	slots          chan struct{}
+	mu             sync.Mutex
+	cache          map[string]cached
+	references     map[string]cached
+	referenceOrder []string
+	flights        map[string]chan struct{}
+	size           int
 }
 type cached struct {
 	frame Frame
 	at    time.Time
 }
 
-// New creates a service with two decoder slots and a one-GiB, 24-hour cache.
+// maxParallelFrames, frameGrabTimeout and frameCallTimeout bound get_video_frames.
+// A long AV1 master made eight sequential grabs take about two minutes and
+// return no images (N-109).
+const (
+	maxParallelFrames = 4
+	frameGrabTimeout  = 10 * time.Second
+	frameCallTimeout  = 30 * time.Second
+)
+
+// New creates a service with four decoder slots and a one-GiB, 24-hour cache.
 func New() *Service {
-	return &Service{slots: make(chan struct{}, 2), cache: map[string]cached{}, flights: map[string]chan struct{}{}}
+	return &Service{slots: make(chan struct{}, maxParallelFrames), cache: map[string]cached{}, references: map[string]cached{}, flights: map[string]chan struct{}{}}
+}
+
+// CachedReference returns a frame already decoded in this process. It never reads media or invokes ffmpeg.
+func (s *Service) CachedReference(ref string) (Frame, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.references[ref]
+	if !ok || time.Since(c.at) >= 24*time.Hour {
+		delete(s.references, ref)
+		return Frame{}, false
+	}
+	return c.frame, true
+}
+
+func (s *Service) rememberReference(frame Frame) {
+	if frame.Reference == "" || len(frame.JPEG) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.references[frame.Reference]; !exists {
+		s.referenceOrder = append(s.referenceOrder, frame.Reference)
+	}
+	s.references[frame.Reference] = cached{frame: frame, at: time.Now()}
+	for len(s.referenceOrder) > 64 {
+		oldest := s.referenceOrder[0]
+		s.referenceOrder = s.referenceOrder[1:]
+		delete(s.references, oldest)
+	}
+}
+
+// CacheReference associates a validated stored reference with already decoded bytes.
+func (s *Service) CacheReference(ref string, frame Frame) {
+	frame.Reference = ref
+	s.rememberReference(frame)
 }
 
 // Default is shared by HTTP and MCP requests in the web process.
@@ -91,6 +138,13 @@ func Resolve(id, storedPath string, duration float64) (Asset, error) {
 		}
 	}
 	dir := filepath.Join(root, id)
+	if livedvr.IsPreview(id, storedPath) {
+		p, err := livedvr.LocalSource(id, storedPath)
+		if err != nil {
+			return Asset{}, ErrMediaUnavailable
+		}
+		return Asset{ID: id, Directory: filepath.Dir(p), File: p, Duration: duration}, nil
+	}
 	if p, found := plugin.LocalMaster(id); found {
 		return Asset{ID: id, Directory: filepath.Dir(p), File: p, Duration: duration}, nil
 	}
@@ -118,22 +172,55 @@ func Resolve(id, storedPath string, duration float64) (Asset, error) {
 }
 
 // Fingerprint changes when the source file or seek manifest is replaced.
+// Identity is path and size. Modification time is not included: Docker and
+// Windows mounts report a new mtime for an unchanged file, and that minted a
+// new visual job on every check. Sprite sheets under seek/ are omitted.
+// FFmpeg writes those JPEGs for the whole level before the VTT exists, and
+// hashing them aborts a visual index of the same video on every new sheet.
 func Fingerprint(a Asset) string {
+	return fingerprint(a, false)
+}
+
+// Describes reports whether stored identifies this asset. Indexes saved before
+// sprite sheets were excluded still match the older hash while those sheets
+// are unchanged.
+func Describes(a Asset, stored string) bool {
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return false
+	}
+	return stored == Fingerprint(a) || stored == fingerprint(a, true)
+}
+
+func fingerprint(a Asset, sprites bool) string {
 	h := sha256.New()
 	fmt.Fprint(h, a.ID)
 	paths := []string{a.File}
 	_ = filepath.WalkDir(filepath.Join(a.Directory, "seek"), func(path string, entry os.DirEntry, err error) error {
-		if err == nil && !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-			paths = append(paths, path)
+		if err != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil
 		}
+		if !sprites && spriteSheet(path) {
+			return nil
+		}
+		paths = append(paths, path)
 		return nil
 	})
 	for _, p := range paths {
 		if st, e := os.Stat(p); e == nil {
-			fmt.Fprintf(h, "|%s:%d:%d", p, st.Size(), st.ModTime().UnixNano())
+			fmt.Fprintf(h, "|%s:%d", p, st.Size())
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))[:24]
+}
+
+func spriteSheet(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		return true
+	default:
+		return false
+	}
 }
 
 // ParseReference validates a Rewind frame URI without trusting filesystem paths in it.
@@ -163,6 +250,18 @@ func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // Get returns individual frames, preserving request order and per-frame failures.
 func (s *Service) Get(ctx context.Context, a Asset, times []float64, quality string, width int) ([]Frame, error) {
+	return s.collect(ctx, a, times, quality, width, false)
+}
+
+// GetVideoFrames is the get_video_frames extractor. It reads a proxy when one
+// exists and otherwise seeks the archive file. It does not substitute a
+// seek-sprite sheet. At most four frames are grabbed at a time, and a
+// per-frame error is kept instead of dropping the images that succeeded.
+func (s *Service) GetVideoFrames(ctx context.Context, a Asset, times []float64, quality string, width int) ([]Frame, error) {
+	return s.collect(ctx, a, times, quality, width, true)
+}
+
+func (s *Service) collect(ctx context.Context, a Asset, times []float64, quality string, width int, preferFast bool) ([]Frame, error) {
 	if len(times) == 0 || len(times) > 32 {
 		return nil, fmt.Errorf("request 1–32 frames")
 	}
@@ -178,42 +277,160 @@ func (s *Service) Get(ctx context.Context, a Asset, times []float64, quality str
 	if width < 32 || width > 1920 {
 		return nil, fmt.Errorf("max_width must be 32–1920")
 	}
-	for _, t := range times {
-		if !finite(t) || t < 0 || (a.Duration > 0 && t >= a.Duration) {
-			return nil, fmt.Errorf("timestamp outside video duration")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, frameCallTimeout)
+	defer cancel()
+
+	file, source := a.File, "video_frame"
+	hasProxy := false
+	if preferFast && !livedvr.IsPreview(a.ID, a.File) {
+		if proxy, ok := findProxy(a); ok {
+			file, source, hasProxy = proxy, "proxy", true
+		} else if strings.TrimSpace(file) == "" {
+			return nil, fmt.Errorf("video %s: no proxy", a.ID)
 		}
 	}
 	var cues []tile
-	var err error
-	if quality == "preview" {
-		cues, err = readTiles(a)
+	if quality == "preview" && !preferFast {
+		loaded, err := readTiles(a)
 		if err != nil {
 			return nil, err
 		}
+		cues = loaded
 	}
-	decoded := map[string]image.Image{}
-	out := make([]Frame, 0, len(times))
+	useSprites := len(cues) > 0 && quality == "preview" && !preferFast
+
 	fp := Fingerprint(a)
-	for _, t := range times {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		key := fmt.Sprintf("%s/%s/%.6f/%d", fp, quality, t, width)
-		f, e := s.cached(ctx, key, func() (Frame, error) {
-			if quality == "preview" {
-				return preview(t, cues, decoded)
+	decoded := map[string]image.Image{}
+	var spriteMu sync.Mutex
+	out := make([]Frame, len(times))
+	sem := make(chan struct{}, maxParallelFrames)
+	var wg sync.WaitGroup
+	for i, t := range times {
+		wg.Add(1)
+		go func(i int, t float64) {
+			defer wg.Done()
+			finish := func(f Frame, err error) {
+				if err != nil {
+					switch {
+					case errors.Is(callCtx.Err(), context.DeadlineExceeded):
+						f.Error = "frame budget exceeded"
+					case f.Error == "":
+						f.Error = err.Error()
+					}
+				}
+				f.Requested = t
+				f.WebPath = fmt.Sprintf("/videos/%s?t=%.3f", a.ID, t)
+				f.Reference = fmt.Sprintf("rewind://video/%s/frame?t=%.6f&quality=%s&asset=%s", a.ID, t, quality, fp)
+				if err == nil {
+					s.rememberReference(f)
+				}
+				out[i] = f
 			}
-			return s.detail(ctx, a, t, width)
-		})
-		f.Requested = t
-		f.WebPath = fmt.Sprintf("/videos/%s?t=%.3f", a.ID, t)
-		f.Reference = fmt.Sprintf("rewind://video/%s/frame?t=%.6f&quality=%s&asset=%s", a.ID, t, quality, fp)
-		if e != nil {
-			f.Error = e.Error()
+			if !finite(t) || t < 0 || (a.Duration > 0 && t >= a.Duration) {
+				finish(Frame{}, fmt.Errorf("timestamp outside video duration"))
+				return
+			}
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-callCtx.Done():
+				finish(Frame{}, callCtx.Err())
+				return
+			}
+			mode := source + ":" + file
+			if useSprites {
+				mode = "sprite"
+			}
+			key := fmt.Sprintf("%s/%s/%.6f/%d/%s", fp, quality, t, width, mode)
+			f, err := s.cached(callCtx, key, func() (Frame, error) {
+				if useSprites {
+					spriteMu.Lock()
+					got, previewErr := preview(t, cues, decoded)
+					spriteMu.Unlock()
+					return got, previewErr
+				}
+				got, decErr := s.detailFile(callCtx, file, t, width, source)
+				if decErr != nil && preferFast && !hasProxy && a.ID != "" {
+					decErr = fmt.Errorf("video %s: %w", a.ID, decErr)
+				}
+				return got, decErr
+			})
+			finish(f, err)
+		}(i, t)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		for _, f := range out {
+			if f.Error == "" && len(f.JPEG) > 0 {
+				return out, nil
+			}
 		}
-		out = append(out, f)
+		return nil, ctx.Err()
 	}
 	return out, nil
+}
+
+// findProxy returns a seekable stand-in for the master. The short hover
+// preview is not a proxy: it only covers a few seconds.
+func findProxy(a Asset) (string, bool) {
+	dir := a.Directory
+	if dir == "" && a.File != "" {
+		dir = filepath.Dir(a.File)
+	}
+	if dir == "" {
+		return "", false
+	}
+	var names []string
+	if a.ID != "" {
+		for _, ext := range []string{".mp4", ".webm", ".mkv", ".mov"} {
+			names = append(names, a.ID+".proxy"+ext)
+		}
+	}
+	names = append(names, "proxy.mp4", "proxy.webm", "proxy.mkv", "proxy.mov")
+	for _, name := range names {
+		if p := filepath.Join(dir, name); regularVideo(p) && p != a.File {
+			return p, true
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "streams"))
+	if err != nil {
+		return "", false
+	}
+	var best string
+	var bestSize int64 = -1
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(entry.Name())) {
+		case ".mp4", ".webm", ".mkv", ".mov":
+		default:
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		p := filepath.Join(dir, "streams", entry.Name())
+		if p == a.File {
+			continue
+		}
+		if bestSize < 0 || info.Size() < bestSize {
+			best, bestSize = p, info.Size()
+		}
+	}
+	if best == "" {
+		return "", false
+	}
+	return best, true
+}
+
+func regularVideo(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }
 func (s *Service) cached(ctx context.Context, key string, fn func() (Frame, error)) (Frame, error) {
 	for {
@@ -449,26 +666,53 @@ func preview(t float64, cues []tile, decoded map[string]image.Image) (Frame, err
 
 var ptsPattern = regexp.MustCompile(`pts_time:([\-0-9.e+]+)`)
 
-func (s *Service) detail(ctx context.Context, a Asset, t float64, width int) (Frame, error) {
-	if a.File == "" {
+// detailArgs seeks on the input, then decodes a single frame. A select()
+// from t-2 keeps decoding until the timestamp matches, which on a long AV1
+// master runs until the grab is killed and returns no image.
+func detailArgs(file string, t float64, width int) []string {
+	return []string{
+		"-hide_banner", "-nostdin", "-loglevel", "info",
+		"-hwaccel", "none",
+		"-threads", "2",
+		"-ss", fmt.Sprintf("%.9f", t),
+		"-copyts", "-start_at_zero",
+		"-i", file,
+		"-map", "0:v:0", "-an",
+		"-vf", fmt.Sprintf("scale='min(%d,iw)':-2,showinfo", width),
+		"-frames:v", "1", "-vsync", "0",
+		"-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3",
+		"pipe:1",
+	}
+}
+
+func (s *Service) detailFile(ctx context.Context, file string, t float64, width int, source string) (Frame, error) {
+	if file == "" {
 		return Frame{}, ErrMediaUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	if source == "" {
+		source = "video_frame"
+	}
+	ctx, cancel := context.WithTimeout(ctx, frameGrabTimeout)
 	defer cancel()
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return Frame{}, fmt.Errorf("frame timed out")
+		}
 		return Frame{}, ctx.Err()
 	}
 	// -copyts retains source PTS; -start_at_zero maps a nonzero container origin to player time.
-	filter := fmt.Sprintf("select='gte(t,%.9f)',scale='min(%d,iw)':-2,showinfo", t, width)
-	args := []string{"-hide_banner", "-nostdin", "-loglevel", "info", "-ss", fmt.Sprintf("%.9f", math.Max(0, t-2)), "-copyts", "-start_at_zero", "-i", a.File, "-map", "0:v:0", "-vf", filter, "-frames:v", "1", "-vsync", "0", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "pipe:1"}
+	args := detailArgs(file, t, width)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	raw, e := cmd.Output()
 	if e != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return Frame{}, fmt.Errorf("frame timed out")
+		}
 		if ctx.Err() != nil {
 			return Frame{}, ctx.Err()
 		}
@@ -486,7 +730,7 @@ func (s *Service) detail(ctx context.Context, a Asset, t float64, width int) (Fr
 	if e != nil || actual+0.001 < t {
 		return Frame{}, fmt.Errorf("decoder returned invalid timestamp")
 	}
-	return Frame{Sample: actual, Actual: &actual, Interval: [2]float64{actual, actual}, Width: cfg.Width, Height: cfg.Height, Source: "video_frame", Coverage: "full_frame", JPEG: raw}, nil
+	return Frame{Sample: actual, Actual: &actual, Interval: [2]float64{actual, actual}, Width: cfg.Width, Height: cfg.Height, Source: source, Coverage: "full_frame", JPEG: raw}, nil
 }
 
 // ContactSheet draws timestamped, numbered frames into a four-column JPEG.
@@ -552,11 +796,12 @@ func label(dst *image.RGBA, x, y int, text string) {
 }
 
 // MediaFingerprint identifies the archived media independently of disposable seek assets.
+// Size only: mtime on the download mount flaps without the file changing.
 func MediaFingerprint(a Asset) string {
 	h := sha256.New()
 	fmt.Fprint(h, a.ID)
 	if st, err := os.Stat(a.File); err == nil {
-		fmt.Fprintf(h, "|%d:%d", st.Size(), st.ModTime().UnixNano())
+		fmt.Fprintf(h, "|%d", st.Size())
 	}
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }

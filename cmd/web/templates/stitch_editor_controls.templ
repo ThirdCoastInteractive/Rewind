@@ -1,0 +1,280 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchEditorControls renders the canonical server-owned editor collections.
+templ StitchEditorControls(projectID string, snapshot stitch.Snapshot, history []stitch.Event, readOnly bool) {
+	<div id="stitch-editor-controls" data-editor-revision={ fmt.Sprint(snapshot.Revision) }>
+		<div id="stitch-doc-state" class="stitch-doc-state" role="status" aria-live="polite"><span data-sync-state>Saved</span><span class="sr-only" data-revision>{ fmt.Sprint(snapshot.Revision) }</span></div>
+		@StitchEditorSegments(projectID, snapshot.Revision, snapshot.Document, readOnly)
+		@StitchEditorCaptions(projectID, snapshot.Revision, snapshot.Document, readOnly)
+		@StitchEditorLayers(projectID, snapshot.Revision, snapshot.Document, readOnly)
+		@StitchEditorHistory(history)
+	</div>
+}
+
+templ StitchEditorSegments(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	<div id="stitch-segment-list" class="stitch-list" data-segment-list data-segment-revision={ fmt.Sprint(revision) }>
+		{{ sequence := stitch.OrderedSegments(document) }}
+		if len(sequence)>0 {
+			{{ tail := sequence[len(sequence)-1] }}
+			<span hidden data-final-segment={ tail.ID } data-end-card?={ tail.Branding!=nil && tail.Branding.Role=="end_card" } data-tail-duration={ fmt.Sprint(stitch.SnapFrame(tail.StartUS+tail.DurationUS, document.FPS) - stitch.SnapFrame(tail.StartUS, document.FPS)) }></span>
+		}
+		{{ projectDiscard, projectDiscarded := findProjectDiscard(ctx, projectID) }}
+		if len(document.Segments) == 0 {
+			<p class="stitch-muted">No clips.</p>
+		}
+		for index, segment := range document.Segments {
+			{{ identity := projectID + "#" + segment.ID }}
+			{{ segmentDiscard, segmentDiscarded := findDiscard(ctx, "segment", identity) }}
+			{{ projectDiscard, projectDiscarded := findDiscard(ctx, "project", identity) }}
+			{{ layoutDiscard, layoutDiscarded := findDiscard(ctx, "layout", identity) }}
+			{{ isDiscarded := segmentDiscarded || projectDiscarded || layoutDiscarded }}
+			{{ reason := segmentDiscard.Reason }}
+			{{ author := segmentDiscard.Author }}
+			{{ created := segmentDiscard.Created }}
+			if projectDiscarded {
+				{{ reason = projectDiscard.Reason }}
+				{{ author = projectDiscard.Author }}
+				{{ created = projectDiscard.Created }}
+			}
+			if layoutDiscarded {
+				{{ reason = layoutDiscard.Reason }}
+				{{ author = layoutDiscard.Author }}
+				{{ created = layoutDiscard.Created }}
+			}
+			<article id={ "stitch-segment-" + segment.ID } class={ templ.Classes("stitch-list-item", templ.KV("opacity-40 grayscale", isDiscarded)) } data-editor-item={ segment.ID }>
+				<button type="button" class="stitch-clip-open" data-on:click={ editorSelectAction(projectID, segment.ID) } aria-label={ "Select " + segmentRowLabel(segment) + " " + segmentRowRange(segment) }>
+					<span class="stitch-clip-time">{ segmentRowRange(segment) }</span>
+					<span class="stitch-clip-name">{ segmentRowLabel(segment) }</span>
+				</button>
+				if isDiscarded {
+					<small class="text-white/40" title={ reason }>Discarded: { reason } · { author } · { created.Format("2006-01-02 15:04") }</small>
+				}
+				if !readOnly && segmentDiscarded {
+					<form id={ "restore-segment-discard-" + segment.ID } method="post" action={ "/api/discards/" + segmentDiscard.ID + "/restore" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="owner_id" value={ segmentDiscard.OwnerID }/><button type="submit">Restore segment</button></form>
+				}
+				if !readOnly && projectDiscarded {
+					<form id={ "restore-project-discard-" + segment.ID } method="post" action={ "/api/discards/" + projectDiscard.ID + "/restore" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="owner_id" value={ projectDiscard.OwnerID }/><button type="submit">Restore project source</button></form>
+				}
+				if !readOnly && layoutDiscarded {
+					<form id={ "restore-layout-discard-" + segment.ID } method="post" action={ "/api/discards/" + layoutDiscard.ID + "/restore" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="owner_id" value={ layoutDiscard.OwnerID }/><button type="submit">Restore layout</button></form>
+				}
+				if !readOnly {
+					{{ beforeID := "" }}
+					if index+2 < len(document.Segments) {
+						{{ beforeID = document.Segments[index+2].ID }}
+					}
+					if index > 0 {
+						<button type="button" data-row-command="reorder_segments" data-before={ document.Segments[index-1].ID } aria-label="Move earlier" title="Move earlier">
+							@components.Icon("arrow-up", "")
+						</button>
+					}
+					if index+1 < len(document.Segments) {
+						<button type="button" data-row-command="reorder_segments" data-before={ beforeID } aria-label="Move later" title="Move later">
+							@components.Icon("arrow-down", "")
+						</button>
+					}
+					if !isStitchDemo(ctx) {
+						<button type="button" data-row-command="split_segment" data-delta={ fmt.Sprint(segment.DurationUS / 2) }>Split</button>
+					}
+					<button type="button" data-row-command="remove_segment" class="stitch-clip-action" aria-label="Remove clip from project" title="Remove clip from project">
+						@components.Icon("trash-can", "")
+					</button>
+					if !isStitchDemo(ctx) {
+						<details class="stitch-clip-more">
+							<summary class="stitch-clip-action" aria-label="Discard clip or layout" title="Discard clip or layout">
+								@components.Icon("flag", "")
+							</summary>
+							<form id={ "discard-segment-" + segment.ID } method="post" action="/api/discards" class="flex gap-1" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="item_type" value="segment"/><input type="hidden" name="item_identity" value={ identity }/><label class="sr-only" for={ "discard-segment-reason-" + segment.ID }>Segment discard reason</label><input id={ "discard-segment-reason-" + segment.ID } class="form-input" name="reason" required placeholder="Reason"/><button type="submit">Discard segment</button></form>
+							if segment.Layout != nil {
+								<form id={ "discard-layout-" + segment.ID } method="post" action="/api/discards" class="flex gap-1" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="item_type" value="layout"/><input type="hidden" name="item_identity" value={ identity }/><label class="sr-only" for={ "discard-layout-reason-" + segment.ID }>Layout discard reason</label><input id={ "discard-layout-reason-" + segment.ID } class="form-input" name="reason" required placeholder="Reason for discarding this layout"/><button type="submit">Discard layout</button></form>
+							}
+						</details>
+					}
+				}
+			</article>
+		}
+		if !readOnly && len(document.Segments) > 0 && !projectDiscarded && !isStitchDemo(ctx) {
+			<details class="stitch-project-discard">
+				<summary>Discard project</summary>
+				<form id={ "discard-project-" + projectID } method="post" action="/api/discards" class="flex gap-1" data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+					<input type="hidden" name="item_type" value="project"/><input type="hidden" name="item_identity" value={ projectID }/>
+					<label class="sr-only" for={ "discard-project-reason-" + projectID }>Project discard reason</label><input id={ "discard-project-reason-" + projectID } class="form-input" name="reason" required placeholder="Reason"/><button type="submit">Discard project</button>
+				</form>
+			</details>
+		}
+		if !readOnly && projectDiscarded {
+			<div class="stitch-muted">
+				Discarded: { projectDiscard.Reason } · { projectDiscard.Author } · { projectDiscard.Created.Format("2006-01-02 15:04") }
+				<form id={ "restore-project-discard-" + projectID } method="post" action={ "/api/discards/" + projectDiscard.ID + "/restore" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})"><input type="hidden" name="owner_id" value={ projectDiscard.OwnerID }/><button type="submit">Restore project</button></form>
+			</div>
+		}
+	</div>
+}
+
+func segmentRowLabel(segment stitch.Segment) string {
+	if text := strings.TrimSpace(segment.Text); text != "" {
+		return text
+	}
+	if segment.Type != "" {
+		return segment.Type
+	}
+	return "Clip"
+}
+
+func segmentRowRange(segment stitch.Segment) string {
+	return stitchClockFromUS(segment.StartUS) + "–" + stitchClockFromUS(segment.StartUS+segment.DurationUS)
+}
+
+templ StitchEditorCaptions(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	<div id="stitch-caption-list" class="stitch-list" data-caption-list>
+		if len(document.Captions) == 0 {
+			<p class="stitch-muted">No captions.</p>
+		}
+		for _, caption := range document.Captions {
+			<article id={ "stitch-caption-" + caption.ID } class="stitch-list-item" data-editor-item={ caption.ID }>
+				<button type="button" data-on:click={ editorSelectAction(projectID, caption.ID) }>Inspect</button>
+				<strong>{ caption.Text }</strong><small>{ fmt.Sprint(caption.StartUS/1000000) }s–{ fmt.Sprint(caption.EndUS/1000000) }s · { caption.Alignment }</small>
+				if !readOnly {
+					<form id={ "delete-caption-" + caption.ID } data-on:submit__prevent={ editorFormAction(projectID, "delete-caption-"+caption.ID) }><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="delete_caption"/><input type="hidden" name="target_id" value={ caption.ID }/><button type="submit">Remove</button></form>
+				}
+			</article>
+		}
+	</div>
+}
+
+templ StitchEditorCaptionImport(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	if !readOnly {
+		<form id="stitch-caption-import" class="stitch-export-form" data-on:submit__prevent={ editorFormAction(projectID, "stitch-caption-import") }>
+			<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="import_captions"/>
+			<label>Import captions for segment</label>
+			<select name="target_id">
+				for _, segment := range document.Segments {
+					if segment.VideoID != "" || segment.ClipID != "" {
+						<option value={ segment.ID }>{ segment.Text }</option>
+					}
+				}
+			</select>
+			<label>Language<input name="language" value="en" required/></label>
+			<button type="submit">Import transcript captions</button>
+		</form>
+	}
+}
+
+templ StitchEditorCaptionAdd(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	if !readOnly {
+		<form id="stitch-add-caption" class="stitch-export-form" data-on:submit__prevent={ editorFormAction(projectID, "stitch-add-caption") }>
+			<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="add_caption"/>
+			<label>
+				Segment
+				<select name="target_id">
+					for _, segment := range document.Segments {
+						<option value={ segment.ID }>{ segment.Text }</option>
+					}
+				</select>
+			</label>
+			<label>Start (µs)<input name="caption_start_us" type="number" min="0" step="1000" value="0"/></label><label>End (µs)<input name="caption_end_us" type="number" min="1" step="1000" value="2000000"/></label>
+			<label>Caption text<input name="text" required/></label><button type="submit">Add caption</button>
+		</form>
+	}
+}
+
+templ StitchEditorCanvas(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	<div id="stitch-canvas-editor">
+		if !readOnly {
+			<form id="stitch-canvas-settings" class="stitch-export-form" data-on:submit__prevent={ editorFormAction(projectID, "stitch-canvas-settings") }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="set_canvas"/>
+				<fieldset>
+					<legend>Canvas dimensions</legend>
+					<label>Width (px)<input type="number" required min="2" step="2" name="width" value={ fmt.Sprint(document.Width) }/></label>
+					<label>Height (px)<input type="number" required min="2" step="2" name="height" value={ fmt.Sprint(document.Height) }/></label>
+					<button type="submit" class="stitch-button">Save canvas</button>
+				</fieldset>
+			</form>
+		}
+	</div>
+}
+
+templ StitchEditorLayers(projectID string, revision int64, document stitch.Document, readOnly bool) {
+	<div id="stitch-layer-list" class="stitch-list" data-layer-list>
+		if len(document.Overlays) == 0 {
+			<p class="stitch-muted">No layers.</p>
+		}
+		for _, overlay := range document.Overlays {
+			<article id={ "stitch-layer-" + overlay.ID } class="stitch-list-item" data-editor-item={ overlay.ID }>
+				<button type="button" data-on:click={ editorSelectAction(projectID, overlay.ID) }>Inspect</button>
+				<strong>{ overlay.Kind }</strong><span>{ overlay.Text }</span><small>{ fmt.Sprint(overlay.StartUS/1000000) }s–{ fmt.Sprint(overlay.EndUS/1000000) }s</small>
+				if !readOnly {
+					<form id={ "delete-layer-" + overlay.ID } data-on:submit__prevent={ editorFormAction(projectID, "delete-layer-"+overlay.ID) }><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><input type="hidden" name="action" value="delete_overlay"/><input type="hidden" name="target_id" value={ overlay.ID }/><button type="submit">Remove</button></form>
+				}
+			</article>
+		}
+	</div>
+}
+
+func editorFormAction(projectID, formID string) string {
+	path := "/api/stitch/projects/" + projectID + "/commands"
+	return editorPostAction(path, formID)
+}
+
+func editorPostAction(path, formID string) string {
+	return fmt.Sprintf("@post(%s, {contentType:'form', selector:%s})", strconv.Quote(path), strconv.Quote("#"+formID))
+}
+
+func editorSelectAction(projectID, selectedID string) string {
+	path := "/api/stitch/projects/" + projectID + "/inspector?selected_id=" + url.QueryEscape(selectedID)
+	return fmt.Sprintf("@get(%s, {filterSignals:{include:/^$/}})", strconv.Quote(path))
+}
+
+func editorHistoryAction(projectID, formID, endpoint string) string {
+	path := "/api/stitch/projects/" + projectID + "/" + endpoint
+	return fmt.Sprintf("@post(%s, {contentType:'form', selector:%s})", strconv.Quote(path), strconv.Quote("#"+formID))
+}
+
+func editorSourceAction(projectID string) string {
+	return fmt.Sprintf("@get(%s, {filterSignals:{include:/^source_query$/}})", strconv.Quote("/api/stitch/projects/"+projectID+"/sources"))
+}
+
+templ StitchEditorHistoryActions(projectID string, revision int64, readOnly bool) {
+	<div id="stitch-history-actions">
+		if !readOnly {
+			<form id="stitch-undo-form" data-on:submit__prevent={ editorHistoryAction(projectID, "stitch-undo-form", "undo") }><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><button type="submit" class="stitch-button" title="Undo" aria-label="Undo"><i class="fa-sharp fa-solid fa-rotate-left" aria-hidden="true"></i></button></form>
+			<form id="stitch-redo-form" data-on:submit__prevent={ editorHistoryAction(projectID, "stitch-redo-form", "redo") }><input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/><button type="submit" class="stitch-button" title="Redo" aria-label="Redo"><i class="fa-sharp fa-solid fa-rotate-right" aria-hidden="true"></i></button></form>
+		}
+	</div>
+}
+
+func editorReloadAction(projectID string) string {
+	return fmt.Sprintf("@get(%s, {filterSignals:{include:/^$/}})", strconv.Quote("/api/stitch/projects/"+projectID+"/document"))
+}
+
+templ StitchEditorHistory(history []stitch.Event) {
+	<div id="stitch-history-list" class="stitch-list" data-history-list>
+		if len(history) == 0 {
+			<p class="stitch-muted">No edits yet.</p>
+		}
+		for _, event := range history {
+			<article id={ "stitch-history-" + event.ID.String() } class="stitch-list-item"><strong>{ event.Summary }</strong><small>Revision { fmt.Sprint(event.Revision) } · { event.Actor.Name }</small></article>
+		}
+	</div>
+}
+
+templ StitchEditorError(projectID, message string) {
+	<div id="stitch-editor-error" class="stitch-error" role="alert"><span>{ message }</span><a href={ "/stitch/projects/" + projectID }>Load latest revision</a></div>
+}
+
+templ StitchEditorDocState(revision int64) {
+	<div id="stitch-doc-state" class="stitch-doc-state" role="status" aria-live="polite"><span data-sync-state>Saved</span><span class="sr-only" data-revision>{ fmt.Sprint(revision) }</span></div>
+}
+
+templ StitchEditorRevisionField(revision int64) {
+	<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/>
+}

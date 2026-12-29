@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -114,6 +116,36 @@ func TestStyleTeaserCaptionsIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("stitch_apply alias expands source import through the store", func(t *testing.T) {
+		f.project = idUUID()
+		f.createProject(t, false)
+		maxLines := 1
+		store := stitch.NewStore(f.dbc)
+		aliasOp := stitch.Operation{Type: "teaser_caption", ImportSegmentID: f.segmentID, ImportLanguage: "en", TeaserCaption: &stitch.TeaserCaptionOptions{MaxCharsPerLine: 7, MaxLines: maxLines, MaxPhraseChars: 7}}
+		actor := stitch.Actor{Kind: "user", ID: f.owner.String()}
+		result, err := store.Commit(f.ctx, f.owner, f.project, 0, "alias-import", actor, "Alias import", []stitch.Operation{aliasOp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Revision != 1 || len(result.Document.Captions) != 3 {
+			t.Fatalf("alias did not atomically import and expand captions: revision=%d captions=%d", result.Revision, len(result.Document.Captions))
+		}
+		if len(result.Document.TimingLinks) != 1 || !containsTeaser(result.Document.TimingLinks[0].Members, "seg2") {
+			t.Fatalf("alias import lost timing link: %#v", result.Document.TimingLinks)
+		}
+		for _, caption := range result.Document.Captions {
+			if !containsTeaser(result.Document.TimingLinks[0].Members, caption.ID) || caption.Alignment != "valid" {
+				t.Fatalf("alias import caption omitted from timing links or lost alignment: %#v", caption)
+			}
+		}
+		canonicalOp := aliasOp
+		canonicalOp.Type = "style_teaser_captions"
+		replayed, err := store.Commit(f.ctx, f.owner, f.project, 0, "alias-import", actor, "Alias import", []stitch.Operation{canonicalOp})
+		if err != nil || !replayed.Replayed || replayed.EditID != result.EditID || replayed.Revision != result.Revision {
+			t.Fatalf("canonical name did not replay alias request: result=%#v err=%v", replayed, err)
+		}
+	})
+
 	t.Run("invalid style rolls back import", func(t *testing.T) {
 		f.project = idUUID()
 		f.createProject(t, false)
@@ -193,6 +225,85 @@ func TestStyleTeaserCaptionsIntegration(t *testing.T) {
 			t.Fatalf("segment_id triggered import: %#v %v", snap, err)
 		}
 	})
+}
+
+func TestStyleTeaserCaptionsImportsMultiSpeakerTranscript(t *testing.T) {
+	f := openTeaserFixture(t)
+	defer f.close()
+	transcript := []byte(`[
+	 {"start":1,"end":2,"speaker":"speaker_0","text":"one two three four","words":[{"text":"one","start":1,"end":1.25},{"text":"two","start":1.25,"end":1.5},{"text":"three","start":1.5,"end":1.75},{"text":"four","start":1.75,"end":2}]},
+	 {"start":2.2,"end":3.2,"speaker":"speaker_1","text":"five six seven eight","words":[{"text":"five","start":2.2,"end":2.45},{"text":"six","start":2.45,"end":2.7},{"text":"seven","start":2.7,"end":2.95},{"text":"eight","start":2.95,"end":3.2}]},
+	 {"start":3.4,"end":4.4,"speaker":"speaker_0","text":"nine ten eleven twelve","words":[{"text":"nine","start":3.4,"end":3.65},{"text":"ten","start":3.65,"end":3.9},{"text":"eleven","start":3.9,"end":4.15},{"text":"twelve","start":4.15,"end":4.4}]},
+	 {"start":4.6,"end":5.6,"speaker":"speaker_1","text":"thirteen fourteen fifteen sixteen","words":[{"text":"thirteen","start":4.6,"end":4.85},{"text":"fourteen","start":4.85,"end":5.1},{"text":"fifteen","start":5.1,"end":5.35},{"text":"sixteen","start":5.35,"end":5.6}]},
+	 {"start":5.8,"end":6.8,"speaker":"speaker_0","text":"seventeen eighteen nineteen twenty","words":[{"text":"seventeen","start":5.8,"end":6.05},{"text":"eighteen","start":6.05,"end":6.3},{"text":"nineteen","start":6.3,"end":6.55},{"text":"twenty","start":6.55,"end":6.8}]},
+	 {"start":7,"end":8,"speaker":"speaker_1","text":"twenty one twenty two twenty three","words":[{"text":"twenty","start":7,"end":7.25},{"text":"one","start":7.25,"end":7.5},{"text":"twenty","start":7.5,"end":7.75},{"text":"two","start":7.75,"end":8}]}
+	]`)
+	f.exec(`UPDATE video_transcripts SET text=$2, cues=$3 WHERE video_id=$1 AND lang='en'`, f.video,
+		"one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty one twenty two twenty three", transcript)
+	fontSize, bold, outlineWidth := 72.0, true, 6.0
+	for _, maxLines := range []int{1, 2} {
+		f.project = idUUID()
+		f.createProject(t, false)
+		f.exec(`UPDATE stitch_projects SET document=jsonb_set(document,'{segments,0,layout}',
+			'{"mode":"two_speakers","crops":[{"x":0,"y":0,"width":0.5,"height":1,"name":"top"},{"x":0.5,"y":0,"width":0.5,"height":1,"name":"bottom"}]}'::jsonb) WHERE id=$1`, f.project)
+		store := stitch.NewStore(f.dbc)
+		if _, err := store.Commit(f.ctx, f.owner, f.project, 0, "prepare-multispeaker-"+strconv.Itoa(maxLines), stitch.Actor{Kind: "user", ID: f.owner.String()}, "Prepare two-speaker teaser", []stitch.Operation{{Type: "set_title", Title: "two speaker fixture"}}); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := styleTeaserCaptionsMCP(f.dbc)(teaserWriteContext(f, f.owner), nil, &styleTeaserCaptionsArgs{
+			ProjectID: f.project.String(), Revision: ptrInt64(1), OperationKey: "multi-speaker-caption-import-" + strconv.Itoa(maxLines),
+			SegmentID: f.segmentID, Language: "en", ImportCaptions: true, Style: "outlined",
+			FontSize: &fontSize, Bold: &bold, OutlineWidth: &outlineWidth, OutlineColor: "#FF0000", MaxLines: maxLines,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := store.Get(f.ctx, f.owner, f.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Revision != 2 || len(snap.Document.Captions) < 6 {
+			t.Fatalf("max_lines=%d: unexpected import result: revision=%d captions=%d", maxLines, snap.Revision, len(snap.Document.Captions))
+		}
+		projectResult, _, err := getStitchProjectMCP(f.dbc)(teaserWriteContext(f, f.owner), nil, &stitchProjectIDArgs{ProjectID: f.project.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var projectSnapshot stitch.Snapshot
+		if err := json.Unmarshal([]byte(projectResult.Content[0].(*mcpsdk.TextContent).Text), &projectSnapshot); err != nil {
+			t.Fatal(err)
+		}
+		if len(projectSnapshot.Document.Captions) != len(snap.Document.Captions) {
+			t.Fatalf("get_stitch_project returned %d captions, store has %d", len(projectSnapshot.Document.Captions), len(snap.Document.Captions))
+		}
+		if len(snap.Document.TimingLinks) != 1 {
+			t.Fatalf("max_lines=%d: unexpected timing groups: %#v", maxLines, snap.Document.TimingLinks)
+		}
+		group := snap.Document.TimingLinks[0]
+		for _, c := range snap.Document.Captions {
+			if c.SegmentID != f.segmentID {
+				continue
+			}
+			if strings.Count(c.Text, "\n") > maxLines-1 {
+				t.Fatalf("max_lines=%d was not honored: %q", maxLines, c.Text)
+			}
+			if !containsTeaser(group.Members, c.ID) {
+				t.Fatalf("caption %q missing from timing group: %#v", c.ID, group)
+			}
+		}
+		for _, id := range group.Members {
+			if id == f.segmentID || id == "seg2" {
+				continue
+			}
+			found := false
+			for _, c := range snap.Document.Captions {
+				found = found || c.ID == id
+			}
+			if !found {
+				t.Fatalf("timing group references missing member %q: %#v", id, group)
+			}
+		}
+	}
 }
 
 func ptrInt64(v int64) *int64 { return &v }

@@ -5,7 +5,7 @@ import "thirdcoast.systems/rewind/cmd/web/templates/components"
 import "thirdcoast.systems/rewind/pkg/plugin"
 
 templ Login(errorMsg string) {
-	@Layout("Login", "") {
+	@Layout("Log in", "") {
 		@LoginContent(errorMsg)
 	}
 }
@@ -19,9 +19,9 @@ templ LoginContent(errorMsg string) {
 		<div class="max-w-md w-full">
 			@components.Card(false) {
 				if liveProduct {
-					@components.CardHeader("LOGIN", "Continue to your Rewind Live workspace")
+					@components.CardHeader("Log in", "Continue to your Rewind Live workspace")
 				} else {
-					@components.CardHeader("LOGIN", "Access this self-hosted instance")
+					@components.CardHeader("Log in", "Access this self-hosted instance")
 				}
 				@components.CardBody(true) {
 					if liveProduct {
@@ -44,19 +44,22 @@ templ LoginContent(errorMsg string) {
 							@components.Checkbox("Remember me", "remember", false)
 						</div>
 						@components.FormButton("primary", "md", "", true) {
-							SIGN IN
+							Log in
 						}
 					</form>
 					<div class="mt-4 text-center">
-						<p class="text-white/60 text-xs font-mono uppercase tracking-wider">
+						<p class="text-white/60 text-xs font-sans uppercase tracking-wider">
 							Don't have an account?
 							<a href="/register" class="text-white hover:text-white/80 transition">
-								Create an account
+								Create account
 							</a>
 						</p>
 						if liveProduct {
-							<p class="mt-3 text-xs font-mono uppercase tracking-wider">
-								<a href="/" class="text-white/60 hover:text-white transition">← Rewind Live home</a>
+							<p class="mt-3 text-xs font-sans uppercase tracking-wider">
+								<a href="/" class="text-white/60 hover:text-white transition">
+									@components.Icon("arrow-left", "")
+									Rewind Live home
+								</a>
 							</p>
 						}
 					</div>
@@ -66,13 +69,13 @@ templ LoginContent(errorMsg string) {
 	</div>
 }
 
-templ Register(errorMsg string) {
-	@Layout("Register", "") {
-		@RegisterContent(errorMsg)
+templ Register(errorMsg string, needsSetupToken bool) {
+	@Layout("Create account", "") {
+		@RegisterContent(errorMsg, needsSetupToken)
 	}
 }
 
-templ RegisterContent(errorMsg string) {
+templ RegisterContent(errorMsg string, needsSetupToken bool) {
 	{{
 		liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool)
 		notice := plugin.AuthNotice(ctx)
@@ -80,10 +83,12 @@ templ RegisterContent(errorMsg string) {
 	<div class="min-h-[calc(100vh-200px)] flex items-center justify-center py-12">
 		<div class="max-w-md w-full">
 			@components.Card(false) {
-				if liveProduct {
-					@components.CardHeader("REGISTER", "Create your Rewind Live account")
+				if needsSetupToken {
+					@components.CardHeader("Create your administrator account", "Copy the setup code from the Rewind Setup window. If you started Rewind manually, look for REWIND SETUP TOKEN in the rewind container logs.")
+				} else if liveProduct {
+					@components.CardHeader("Create account", "Create your Rewind Live account")
 				} else {
-					@components.CardHeader("REGISTER", "Create a user account on this instance")
+					@components.CardHeader("Create account", "Create a user account on this instance")
 				}
 				@components.CardBody(true) {
 					if liveProduct {
@@ -97,33 +102,39 @@ templ RegisterContent(errorMsg string) {
 						@Alert("error", notice)
 					}
 					<form method="POST" class="space-y-4">
+						if needsSetupToken {
+							@components.Input("SETUP CODE", "setup_token", "text", true, "Paste your setup code")
+						}
 						<div>
 							@components.Input("USERNAME", "username", "text", true, "Choose a username")
-							<p class="mt-1 text-xs text-white/40 font-mono">3-30 characters, letters, numbers, - and _ only</p>
+							<p class="mt-1 text-xs text-white/40 font-sans">3-30 characters, letters, numbers, - and _ only</p>
 						</div>
 						@components.Input("EMAIL ADDRESS", "email", "email", true, "you@example.com")
 						<div>
 							@components.Input("PASSWORD", "password", "password", true, "Create a strong password")
-							<p class="mt-1 text-xs text-white/40 font-mono">Minimum 8 characters</p>
+							<p class="mt-1 text-xs text-white/40 font-sans">Minimum 8 characters</p>
 						</div>
 						@components.Input("CONFIRM PASSWORD", "confirm_password", "password", true, "Confirm your password")
 						if liveProduct {
 							@liveAuthShield()
 						}
 						@components.FormButton("primary", "md", "", true) {
-							CREATE ACCOUNT
+							Create account
 						}
 					</form>
 					<div class="mt-4 text-center">
-						<p class="text-white/60 text-xs font-mono uppercase tracking-wider">
+						<p class="text-white/60 text-xs font-sans uppercase tracking-wider">
 							Already have an account?
 							<a href="/login" class="text-white hover:text-white/80 transition">
-								Sign in
+								Log in
 							</a>
 						</p>
 						if liveProduct {
-							<p class="mt-3 text-xs font-mono uppercase tracking-wider">
-								<a href="/" class="text-white/60 hover:text-white transition">← Rewind Live home</a>
+							<p class="mt-3 text-xs font-sans uppercase tracking-wider">
+								<a href="/" class="text-white/60 hover:text-white transition">
+									@components.Icon("arrow-left", "")
+									Rewind Live home
+								</a>
 							</p>
 						}
 					</div>

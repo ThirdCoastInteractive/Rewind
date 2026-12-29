@@ -2,20 +2,20 @@
 package job_api
 
 import (
-	"log/slog"
-	"os"
-	"syscall"
+	"errors"
 
 	"github.com/labstack/echo/v4"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/download"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 )
 
 // HandleCancel serves POST /jobs/:id/cancel, terminating a running download job.
 func HandleCancel(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		_, _, err := common.RequireSessionUser(c, sm)
+		userID, _, err := common.RequireSessionUser(c, sm)
 		if err != nil {
 			return err
 		}
@@ -25,32 +25,29 @@ func HandleCancel(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 			return err
 		}
 
-		jobRow, err := dbc.Queries(c.Request().Context()).GetDownloadJobByID(c.Request().Context(), jobUUID)
-		if err != nil || jobRow == nil {
-			return c.String(404, "job not found")
-		}
-
-		// Get the PID if process is running
-		pid, err := dbc.Queries(c.Request().Context()).GetDownloadJobPID(c.Request().Context(), jobUUID)
-		if err == nil && pid != nil && *pid > 0 {
-			process, findErr := os.FindProcess(int(*pid))
-			if findErr != nil {
-				slog.Warn("failed to find process", "job_id", jobUUID, "pid", *pid, "error", findErr)
-			} else {
-				if sigErr := process.Signal(syscall.SIGTERM); sigErr != nil {
-					slog.Warn("failed to signal process", "job_id", jobUUID, "pid", *pid, "error", sigErr)
-				} else {
-					slog.Info("signaled process to terminate", "job_id", jobUUID, "pid", *pid)
+		admin := runtimecfg.RequireAdmin(c.Request().Context(), dbc, userID) == nil
+		transitioned, err := download.CancelJob(c.Request().Context(), dbc.Queries(c.Request().Context()), jobUUID, userID, admin)
+		if err != nil {
+			switch err {
+			case download.ErrDownloadJobNotFound:
+				return c.String(404, "job not found")
+			case download.ErrDownloadJobForbidden:
+				return c.String(403, err.Error())
+			case download.ErrDownloadJobKeep:
+				return c.String(409, err.Error())
+			default:
+				if errors.Is(err, download.ErrDownloadJobNotRunning) {
+					return c.String(409, err.Error())
 				}
+				return c.String(500, "failed to cancel job")
 			}
 		}
 
-		if err := dbc.Queries(c.Request().Context()).CancelDownloadJob(c.Request().Context(), jobUUID); err != nil {
-			slog.Error("failed to cancel job", "job_id", jobUUID, "error", err)
-			return c.String(500, "failed to cancel job")
+		message := "Download cancellation requested."
+		if !transitioned {
+			message = "Download is already cancelled."
 		}
-
-		return jobActionResponse(c, map[string]any{"status": "cancelled"}, "Download cancellation requested.")
+		return jobActionResponse(c, map[string]any{"status": "cancelled"}, message)
 	}
 }
 

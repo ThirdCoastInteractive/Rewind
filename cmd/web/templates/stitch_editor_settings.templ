@@ -1,0 +1,490 @@
+package templates
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+	"thirdcoast.systems/rewind/pkg/audiobeds"
+	"thirdcoast.systems/rewind/pkg/censor"
+)
+
+templ StitchSettingsFragment(projectID string, snapshot stitch.Snapshot, beds []audiobeds.Bed, fonts []string, censorConfig string, readOnly bool) {
+	<div id="stitch-settings-content">
+		@templ.Raw(lookDocumentScript(snapshot))
+		if readOnly {
+			<p class="stitch-muted">Copy this project to change its settings.</p>
+		} else {
+			<form id="stitch-settings-form" data-indicator:project-settings-saving data-attr:aria-busy="$projectSettingsSaving" data-on:submit__prevent={ editorFormAction(projectID, "stitch-settings-form") } data-on:change__debounce.500ms={ editorFormAction(projectID, "stitch-settings-form") }>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(snapshot.Revision) }/>
+				<input type="hidden" name="action" value="set_settings"/>
+				<fieldset id="stitch-output-settings" data-attr:disabled="$projectSettingsSaving">
+					<legend>Video and audio</legend>
+					@components.OptionSelect(components.FieldOptions{ID: "stitch-settings-quality", Label: "Video quality"}, "quality", stitchOutputOptions(stitch.ExportQualities), snapshot.Document.Settings.Quality, "", nil)
+					<p class="stitch-muted">Preview is the fast 480p export used to check timing, effects, and censoring.</p>
+					@components.OptionSelect(components.FieldOptions{ID: "stitch-settings-format", Label: "Video format"}, "format", stitchOutputOptions(stitch.ExportFormats), snapshot.Document.Settings.Format, "", nil)
+					<input type="hidden" name="background" value={ settingsBackgroundValue(snapshot) }/>
+					if settingsBackgroundNeedsReset(snapshot) {
+						<p class="stitch-muted">The saved background { settingsBackground(snapshot) } cannot be exported. Reset it to black to continue.</p>
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"type": "button", "data-reset-background": ""}) {
+							{ "Reset background to black " }
+						}
+					}
+					<label>Audio gain (dB)<input type="number" step="0.1" name="audio_gain" value={ fmt.Sprint(snapshot.Document.Settings.AudioGain) }/></label>
+				</fieldset>
+				<fieldset id="stitch-picture-settings" data-attr:disabled="$projectSettingsSaving">
+					<legend>Look</legend>
+					<label>
+						Picture
+						<select id="stitch-settings-look" name="look_preset">
+							<option value="none" selected?={ settingsPicture(snapshot).Preset == "" }>None</option>
+							<option value="grayscale" selected?={ settingsPicture(snapshot).Preset == "grayscale" }>Grayscale</option>
+							<option value="sepia" selected?={ settingsPicture(snapshot).Preset == "sepia" }>Sepia</option>
+							<option value="noir" selected?={ settingsPicture(snapshot).Preset == "noir" }>Noir</option>
+							<option value="punch" selected?={ settingsPicture(snapshot).Preset == "punch" }>Punch</option>
+							<option value="warm" selected?={ settingsPicture(snapshot).Preset == "warm" }>Warm</option>
+							<option value="cool" selected?={ settingsPicture(snapshot).Preset == "cool" }>Cool</option>
+							<option value="negative" selected?={ settingsPicture(snapshot).Preset == "negative" }>Negative</option>
+							<option value="soft" selected?={ settingsPicture(snapshot).Preset == "soft" }>Soft</option>
+							<option value="vivid" selected?={ settingsPicture(snapshot).Preset == "vivid" }>Vivid</option>
+						</select>
+					</label>
+					@stitchLookSwatches(settingsPicture(snapshot).Preset, true)
+					<details>
+						<summary>Adjust brightness, color, and texture</summary>
+						<label>Brightness ({ lookNum(settingsPicture(snapshot).Brightness) })<input type="range" name="look_brightness" min="-1" max="1" step="0.01" value={ lookNum(settingsPicture(snapshot).Brightness) }/></label>
+						<label>Contrast ({ lookNum(settingsPicture(snapshot).ContrastForm()) })<input type="range" name="look_contrast" min="0" max="2" step="0.01" value={ lookNum(settingsPicture(snapshot).ContrastForm()) }/></label>
+						<label>Saturation ({ lookNum(settingsPicture(snapshot).SaturationForm()) })<input type="range" name="look_saturation" min="0" max="3" step="0.01" value={ lookNum(settingsPicture(snapshot).SaturationForm()) }/></label>
+						<label>Gamma ({ lookNum(settingsPicture(snapshot).GammaForm()) })<input type="range" name="look_gamma" min="0.1" max="4" step="0.01" value={ lookNum(settingsPicture(snapshot).GammaForm()) }/></label>
+						<label>Hue ({ lookNum(settingsPicture(snapshot).Hue) })<input type="range" name="look_hue" min="-180" max="180" step="1" value={ lookNum(settingsPicture(snapshot).Hue) }/></label>
+						<label>Sharpen ({ lookNum(settingsPicture(snapshot).Sharpen) })<input type="range" name="look_sharpen" min="0" max="2" step="0.01" value={ lookNum(settingsPicture(snapshot).Sharpen) }/></label>
+						<label>Blur ({ lookNum(settingsPicture(snapshot).BlurForm()) })<input type="range" name="look_blur" min="0" max="20" step="0.1" value={ lookNum(settingsPicture(snapshot).BlurForm()) }/></label>
+						<label>Vignette ({ lookNum(settingsPicture(snapshot).Vignette) })<input type="range" name="look_vignette" min="0" max="1.57" step="0.01" value={ lookNum(settingsPicture(snapshot).Vignette) }/></label>
+						<label>Vibrance ({ lookNum(settingsPicture(snapshot).VibranceForm()) })<input type="range" name="look_vibrance" min="-2" max="2" step="0.01" value={ lookNum(settingsPicture(snapshot).VibranceForm()) }/></label>
+					</details>
+					<label>
+						Extra FFmpeg filters
+						<input id="stitch-look-extra" name="look_extra" list="stitch-look-recipes" value={ settingsPicture(snapshot).Extra } placeholder="eq=contrast=1.25,gblur=sigma=0.6"/>
+					</label>
+					<datalist id="stitch-look-recipes">
+						<option value="hue=s=0"></option>
+						<option value="eq=contrast=1.25:saturation=0.85"></option>
+						<option value="gblur=sigma=1.5"></option>
+						<option value="unsharp=5:5:0.8:5:5:0"></option>
+						<option value="vibrance=intensity=0.5"></option>
+						<option value="negate"></option>
+						<option value="pixelize=w=20:h=20"></option>
+						<option value="noise=alls=12:allf=t+u"></option>
+						<option value="deband=1thr=0.03:2thr=0.03:3thr=0.03"></option>
+						<option value="vignette=a=0.8"></option>
+					</datalist>
+				</fieldset>
+				<fieldset id="stitch-caption-settings" data-attr:disabled="$projectSettingsSaving">
+					<legend>Captions</legend>
+					@components.OptionSelect(components.FieldOptions{ID: "stitch-settings-caption-mode", Label: "Caption output"}, "caption_mode", stitchOutputOptions(stitch.CaptionModes), snapshot.Document.Settings.CaptionMode, "Default (burn into video)", nil)
+					@components.FontSelect(components.FieldOptions{ID: "stitch-project-caption-font", Label: "Caption font", Help: "Installed fonts are available to project captions."}, "caption_font", fonts, snapshot.Document.Settings.CaptionFont, "Use caption styles", nil)
+				</fieldset>
+				if settingsHasPreservedRenderOptions(snapshot) {
+					<details class="stitch-settings-preserved">
+						<summary>Saved render options that are not editable here</summary>
+						<p class="stitch-muted">These values are preserved in the project. The canonical renderer currently rejects unsupported crop and look options.</p>
+						if len(snapshot.Document.Settings.Filter) > 0 {
+							<p><strong>Filter:</strong> <code>{ string(snapshot.Document.Settings.Filter) }</code></p>
+						}
+						if len(snapshot.Document.Settings.Crop) > 0 {
+							<p><strong>Crop:</strong> <code>{ string(snapshot.Document.Settings.Crop) }</code></p>
+						}
+						if len(snapshot.Document.Settings.Look) > 0 {
+							<p><strong>Look:</strong> <code>{ string(snapshot.Document.Settings.Look) }</code></p>
+						}
+					</details>
+				}
+				<fieldset id="stitch-word-settings" data-attr:disabled="$projectSettingsSaving">
+					<legend>Word censor</legend>
+					<p class="stitch-muted">The filter covers strong profanity and slurs by default. Check titles and thumbnails separately.</p>
+					<label>
+						Mode
+						<select name="censor_choice" data-signals={ fmt.Sprintf("{stitchCensorChoice:%q}", censorChoice(snapshot, censorConfig)) } data-on:change="$stitchCensorChoice = el.value">
+							<option value="default" selected?={ censorChoice(snapshot, censorConfig) == "default" }>Server default</option>
+							<option value="off" selected?={ censorChoice(snapshot, censorConfig) == "off" }>Off</option><option value="silence" selected?={ censorChoice(snapshot, censorConfig) == "silence" }>Silence</option><option value="tone" selected?={ censorChoice(snapshot, censorConfig) == "tone" }>Tone</option><option value="pitch" selected?={ censorChoice(snapshot, censorConfig) == "pitch" }>Pitch</option><option value="clip" selected?={ censorChoice(snapshot, censorConfig) == "clip" }>Uploaded sound</option>
+						</select>
+					</label>
+					if snapshot.Document.Settings.Censor == nil {
+						<p class="stitch-muted" data-show="$stitchCensorChoice === 'default'">Server default is { effectiveCensorSummary(censorConfig) }. Choose a mode to customize this project.</p>
+					}
+					<p class="stitch-muted" data-show="$stitchCensorChoice === 'pitch'">Preview mutes matches. Export shifts their pitch, so words may still be understood.</p>
+					<label data-show="$stitchCensorChoice === 'tone'">Tone frequency (Hz)<input type="number" min="200" max="4000" step="1" name="censor_tone_hz" value={ censorSettingsField(snapshot, "tone_hz") }/></label>
+					<label data-show="$stitchCensorChoice === 'pitch'">Pitch ratio<input type="number" min="0.5" max="2" step="any" name="censor_pitch" value={ censorSettingsField(snapshot, "pitch") }/></label>
+					<label data-show="$stitchCensorChoice === 'clip'">
+						Uploaded sound
+						<select name="censor_clip">
+							<option value="">Choose an uploaded sound</option>
+							for _, bed := range beds {
+								<option value={ bed.ID } selected?={ bed.ID == censorField(snapshot, "clip") }>{ bed.Name }</option>
+							}
+						</select>
+					</label>
+					<details data-show="$stitchCensorChoice !== 'off' && $stitchCensorChoice !== 'default'">
+						<summary>Word lists, captions and padding</summary>
+						<label>Replacement label<select name="censor_mask"><option value="asterisks" selected?={ snapshot.Document.Settings.Censor == nil || snapshot.Document.Settings.Censor.Mask == "asterisks" }>Asterisks</option><option value="bleep" selected?={ snapshot.Document.Settings.Censor != nil && snapshot.Document.Settings.Censor.Mask == "bleep" }>Bleep label</option></select></label>
+						<label>Include moderate words and abbreviations<select name="censor_moderate"><option value="false" selected?={ snapshot.Document.Settings.Censor == nil || !snapshot.Document.Settings.Censor.Moderate }>No</option><option value="true" selected?={ snapshot.Document.Settings.Censor != nil && snapshot.Document.Settings.Censor.Moderate }>Yes</option></select></label>
+						<label>Include mild and moderate words<select name="censor_mild"><option value="false" selected?={ snapshot.Document.Settings.Censor == nil || !snapshot.Document.Settings.Censor.Mild }>No</option><option value="true" selected?={ snapshot.Document.Settings.Censor != nil && snapshot.Document.Settings.Censor.Mild }>Yes</option></select></label>
+						<label>Additional words (comma-separated)<input name="censor_extra" value={ censorField(snapshot, "extra") }/></label>
+						<label>Words to allow (comma-separated)<input name="censor_allow" value={ censorField(snapshot, "allow") }/></label>
+						<label>Padding around match (ms)<input type="number" min="0" max="500" step="1" name="censor_pad_ms" value={ censorSettingsField(snapshot, "pad_ms") }/></label>
+					</details>
+				</fieldset>
+				<p class="stitch-muted" role="status" data-request-status>Settings save automatically.</p>
+			</form>
+			<form id="stitch-censor-audio-upload" data-show="$stitchCensorChoice === 'clip'" enctype="multipart/form-data" data-on:submit__prevent={ stitchCensorUploadAction(projectID) }>
+				<label>Upload a censor sound<input type="file" name="file" accept="audio/*" required/></label>
+				<button type="submit" class="stitch-button">Upload sound</button>
+				<p data-request-status role="status" aria-live="polite"></p>
+			</form>
+		}
+		@StitchCaptionStyleSettings(projectID, snapshot, fonts, readOnly)
+		<details id="stitch-share-panel" class="stitch-list-panel" data-on:toggle={ stitchShareToggleAction(projectID) }>
+			<summary class="stitch-section-heading">Share</summary>
+			<div id="stitch-share"></div>
+		</details>
+	</div>
+}
+
+func settingsBackground(snapshot stitch.Snapshot) string {
+	if snapshot.Document.Settings.Background == "" || snapshot.Document.Settings.Background == "#000" || snapshot.Document.Settings.Background == "#000000" {
+		return "#000000"
+	}
+	return snapshot.Document.Settings.Background + " (unsupported)"
+}
+
+func settingsBackgroundValue(snapshot stitch.Snapshot) string {
+	if snapshot.Document.Settings.Background == "" {
+		return "#000000"
+	}
+	return snapshot.Document.Settings.Background
+}
+
+func settingsBackgroundNeedsReset(snapshot stitch.Snapshot) bool {
+	return settingsBackground(snapshot) != "#000000"
+}
+
+func captionAnimationSupported(animation string) bool {
+	return animation == "" || animation == "none" || animation == "fade" || animation == "pop" || animation == "scale" || animation == "bounce"
+}
+
+func settingsHasPreservedRenderOptions(snapshot stitch.Snapshot) bool {
+	return len(snapshot.Document.Settings.Filter) > 0 || len(snapshot.Document.Settings.Crop) > 0 || len(snapshot.Document.Settings.Look) > 0
+}
+
+func settingsPicture(snapshot stitch.Snapshot) stitch.PictureLook {
+	if snapshot.Document.Settings.Picture == nil {
+		return stitch.PictureLook{}
+	}
+	return *snapshot.Document.Settings.Picture
+}
+
+func lookNum(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+func lookPresetLabel(preset string) string {
+	switch preset {
+	case "", "none":
+		return "None"
+	case "grayscale":
+		return "Grayscale"
+	case "sepia":
+		return "Sepia"
+	case "noir":
+		return "Noir"
+	case "punch":
+		return "Punch"
+	case "warm":
+		return "Warm"
+	case "cool":
+		return "Cool"
+	case "negative":
+		return "Negative"
+	case "soft":
+		return "Soft"
+	case "vivid":
+		return "Vivid"
+	default:
+		return preset
+	}
+}
+
+func lookPresetMatches(selected, preset string) bool {
+	if preset == "none" {
+		return selected == "" || selected == "none"
+	}
+	return selected == preset
+}
+
+func lookSwatchPressed(selected, preset string, mark bool) string {
+	if !mark {
+		return "false"
+	}
+	return strconv.FormatBool(lookPresetMatches(selected, preset))
+}
+
+func lookSwatchFilter(preset string) string {
+	name := preset
+	if name == "none" {
+		name = ""
+	}
+	css := (stitch.PictureLook{Preset: name}).PreviewCSS()
+	if css == "" {
+		return "none"
+	}
+	return css
+}
+
+type lookPreviewSegment struct {
+	ID                   string              `json:"id"`
+	Inherit              bool                `json:"inherit"`
+	Look                 *stitch.PictureLook `json:"look,omitempty"`
+	Type                 string              `json:"type,omitempty"`
+	StartUS              int64               `json:"start_us"`
+	EndUS                int64               `json:"end_us"`
+	TransitionKind       string              `json:"transition_kind,omitempty"`
+	TransitionDurationUS int64               `json:"transition_duration_us,omitempty"`
+	TransitionOutUS      int64               `json:"transition_out_us,omitempty"`
+	TransitionInUS       int64               `json:"transition_in_us,omitempty"`
+}
+
+func lookDocumentJSON(snapshot stitch.Snapshot) string {
+	payload := struct {
+		Project  *stitch.PictureLook  `json:"project,omitempty"`
+		Segments []lookPreviewSegment `json:"segments"`
+	}{
+		Project:  snapshot.Document.Settings.Picture,
+		Segments: make([]lookPreviewSegment, 0, len(snapshot.Document.Segments)),
+	}
+	for _, segment := range snapshot.Document.Segments {
+		item := lookPreviewSegment{
+			ID:      segment.ID,
+			Inherit: segment.Look == nil,
+			Type:    segment.Type,
+			StartUS: segment.StartUS,
+			EndUS:   segment.StartUS + segment.DurationUS,
+		}
+		if segment.Look != nil {
+			look := *segment.Look
+			item.Look = &look
+		}
+		if segment.Transition != nil {
+			item.TransitionKind = segment.Transition.Kind
+			item.TransitionDurationUS = segment.Transition.DurationUS
+			item.TransitionOutUS = segment.Transition.OutUS
+			item.TransitionInUS = segment.Transition.InUS
+		}
+		payload.Segments = append(payload.Segments, item)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return `{"segments":[]}`
+	}
+	return string(raw)
+}
+
+func lookDocumentScript(snapshot stitch.Snapshot) string {
+	return `<script type="text/plain" id="stitch-look-document">` + lookDocumentJSON(snapshot) + `</script>`
+}
+
+templ stitchLookSwatches(selectedPreset string, markSelected bool) {
+	<div class="stitch-look-swatches" data-look-swatches role="list" aria-label="Picture looks">
+		for _, preset := range stitch.PictureLookPresets() {
+			<button type="button" class={ "stitch-look-swatch", templ.KV("is-selected", markSelected && lookPresetMatches(selectedPreset, preset)) } role="listitem" data-look-swatch data-look-preset={ preset } aria-pressed={ lookSwatchPressed(selectedPreset, preset, markSelected) } title={ lookPresetLabel(preset) }>
+				<span class="stitch-look-swatch-tile" data-look-swatch-tile style={ "filter:" + lookSwatchFilter(preset) }></span>
+				<span>{ lookPresetLabel(preset) }</span>
+			</button>
+		}
+	</div>
+}
+
+templ StitchCaptionStyleSettings(projectID string, snapshot stitch.Snapshot, fonts []string, readOnly bool) {
+	<div id="stitch-caption-style-settings">
+		<h4>Caption styling</h4>
+		if len(snapshot.Document.Captions) == 0 {
+			<p class="stitch-muted">Add or import captions to edit their style.</p>
+		}
+		for _, caption := range snapshot.Document.Captions {
+			@StitchCaptionStyleForm(projectID, snapshot.Revision, caption, fonts, readOnly)
+		}
+	</div>
+}
+
+templ StitchCaptionStyleForm(projectID string, revision int64, caption stitch.Caption, fonts []string, readOnly bool) {
+	{{ pendingSignal := captionStylePendingSignal(caption.ID) }}
+	<details class="stitch-list-panel" id={ "stitch-caption-style-container-" + caption.ID }>
+		<summary>{ caption.Text }</summary>
+		if readOnly {
+			<p class="stitch-muted">Copy this project to change caption styling.</p>
+		} else {
+			@components.DataStarForm(components.FormOptions{PendingSignal: pendingSignal}, templ.Attributes{"id": "stitch-caption-style-" + caption.ID, "data-on:input__debounce.300ms": editorFormAction(projectID, "stitch-caption-style-"+caption.ID), "data-on:submit__prevent": editorFormAction(projectID, "stitch-caption-style-"+caption.ID)}) {
+				<p class="stitch-muted" role="status" aria-live="polite" data-request-status></p>
+				<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/>
+				<input type="hidden" name="action" value="update_caption_style"/>
+				<input type="hidden" name="target_id" value={ caption.ID }/>
+				<input type="hidden" name="style_position_set" value={ strconv.FormatBool(caption.Style.PositionSet) }/>
+				<fieldset data-attr:disabled={ "$" + pendingSignal }>
+					<legend>Text and placement</legend>
+					<label>Start time (seconds)<input name="caption_start_seconds" type="number" min="0" step="0.001" value={ fmt.Sprintf("%.3f", float64(caption.StartUS)/1e6) }/></label>
+					<label>End time (seconds)<input name="caption_end_seconds" type="number" min="0.001" step="0.001" value={ fmt.Sprintf("%.3f", float64(caption.EndUS)/1e6) }/></label>
+					@components.FontSelect(components.FieldOptions{ID: "stitch-caption-font-" + caption.ID, Label: "Font"}, "style_font", fonts, caption.Style.Font, "Use project font", nil)
+					<label>Text color<input type="color" name="style_color" value={ overlayColor(caption.Style.Color, "#ffffff") }/></label>
+					<label>Background color<input name="style_background" value={ caption.Style.Background }/></label>
+					<label>Font size (px)<input type="number" min="1" name="style_font_size" value={ fmt.Sprint(caption.Style.FontSize) }/></label>
+					<label>Bold<select name="style_bold"><option value="true" selected?={ caption.Style.Bold }>Yes</option><option value="false" selected?={ !caption.Style.Bold }>No</option></select></label>
+					<label>Italic<select name="style_italic"><option value="true" selected?={ caption.Style.Italic }>Yes</option><option value="false" selected?={ !caption.Style.Italic }>No</option></select></label>
+					<label>X position (px)<input type="number" step="1" name="style_x" value={ fmt.Sprint(caption.Style.X) } data-on:input="el.form.elements.namedItem('style_position_set').value = 'true'"/></label>
+					<label>Y position (px)<input type="number" step="1" name="style_y" value={ fmt.Sprint(caption.Style.Y) } data-on:input="el.form.elements.namedItem('style_position_set').value = 'true'"/></label>
+					<label>Safe area<select name="style_safe_area"><option value="true" selected?={ caption.Style.SafeArea }>On</option><option value="false" selected?={ !caption.Style.SafeArea }>Off</option></select></label>
+					<label>Maximum lines<input type="number" min="0" name="style_max_lines" value={ fmt.Sprint(caption.Style.MaxLines) }/></label>
+					<label>Characters per line<input type="number" min="0" name="style_max_chars" value={ fmt.Sprint(caption.Style.MaxCharsPerLine) }/></label>
+					<label>Uppercase<select name="style_uppercase"><option value="true" selected?={ caption.Style.Uppercase }>On</option><option value="false" selected?={ !caption.Style.Uppercase }>Off</option></select></label>
+				</fieldset>
+				<fieldset data-attr:disabled={ "$" + pendingSignal }>
+					<details>
+						<summary>Advanced styling</summary>
+						<label>Outline color<input type="color" name="style_outline_color" value={ overlayColor(caption.Style.OutlineColor, "#000000") }/></label>
+						<label>Outline width (px)<input type="number" min="0" step="0.1" name="style_outline_width" value={ fmt.Sprint(caption.Style.OutlineWidth) }/></label>
+						<label>Active word color<input type="color" name="style_highlight_color" value={ overlayColor(caption.Style.HighlightColor, "#ffd166") }/></label>
+						<label>Word highlight<select name="style_word_highlight"><option value="true" selected?={ caption.Style.WordHighlight }>On</option><option value="false" selected?={ !caption.Style.WordHighlight }>Off</option></select></label>
+						<label>Letter spacing (px)<input type="number" step="0.1" name="style_letter_spacing" value={ fmt.Sprint(caption.Style.LetterSpacing) }/></label>
+						<label>Line height<input type="number" min="0.1" step="0.05" name="style_line_height" value={ fmt.Sprint(caption.Style.LineHeight) }/></label>
+						<label>
+							Animation
+							<select name="style_animation">
+								<option value="" selected?={ caption.Style.Animation == "" || caption.Style.Animation == "none" }>None</option>
+								<option value="fade" selected?={ caption.Style.Animation == "fade" }>Fade</option>
+								<option value="pop" selected?={ caption.Style.Animation == "pop" }>Pop</option>
+								<option value="scale" selected?={ caption.Style.Animation == "scale" }>Scale</option>
+								<option value="bounce" selected?={ caption.Style.Animation == "bounce" }>Bounce</option>
+								if !captionAnimationSupported(caption.Style.Animation) {
+									<option value={ caption.Style.Animation } selected>{ caption.Style.Animation } (saved value)</option>
+								}
+							</select>
+						</label>
+						<label>Highlight mode<input name="style_highlight_mode" value={ caption.Style.HighlightMode }/></label>
+						<label>Highlight background<input name="style_highlight_bg" value={ caption.Style.HighlightBG }/></label>
+						<label>Words per chunk<input type="number" min="0" name="style_chunk_words" value={ fmt.Sprint(caption.Style.ChunkWords) }/></label>
+						<label>Shadow color<input type="color" name="style_shadow_color" value={ overlayColor(caption.Style.Shadow.Color, "#000000") }/></label>
+						<label>Shadow blur (px)<input type="number" min="0" step="0.1" name="style_shadow_blur" value={ fmt.Sprint(caption.Style.Shadow.Blur) }/></label>
+						<label>Shadow X (px)<input type="number" step="0.1" name="style_shadow_dx" value={ fmt.Sprint(caption.Style.Shadow.DX) }/></label>
+						<label>Shadow Y (px)<input type="number" step="0.1" name="style_shadow_dy" value={ fmt.Sprint(caption.Style.Shadow.DY) }/></label>
+					</details>
+				</fieldset>
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", PendingSignal: pendingSignal, PendingLabel: "Saving style…"}, nil) {
+					{ "Save caption style " }
+				}
+			}
+		}
+	</details>
+}
+
+func captionStylePendingSignal(id string) string {
+	return "captionStyleSaving" + strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, id)
+}
+
+func censorField(snapshot stitch.Snapshot, field string) string {
+	options := snapshot.Document.Settings.Censor
+	if options == nil {
+		return ""
+	}
+	switch field {
+	case "extra":
+		return options.Extra
+	case "allow":
+		return options.Allow
+	case "pad_ms":
+		return fmt.Sprint(options.PadMS)
+	case "tone_hz":
+		return fmt.Sprint(options.ToneHz)
+	case "pitch":
+		if options.Pitch == 0 {
+			return "0.75"
+		}
+		return strconv.FormatFloat(options.Pitch, 'f', -1, 64)
+	case "clip":
+		return options.Clip
+	default:
+		return ""
+	}
+}
+
+func censorSettingsField(snapshot stitch.Snapshot, field string) string {
+	if snapshot.Document.Settings.Censor == nil {
+		switch field {
+		case "pad_ms":
+			return "50"
+		case "tone_hz":
+			return "1000"
+		case "pitch":
+			return "0.75"
+		}
+	}
+	return censorField(snapshot, field)
+}
+
+func censorChoice(snapshot stitch.Snapshot, censorConfig string) string {
+	options := snapshot.Document.Settings.Censor
+	if options == nil {
+		return "default"
+	}
+	if options == nil || !options.Enabled {
+		return "off"
+	}
+	switch options.Mode {
+	case "silence", "tone", "pitch", "clip":
+		return options.Mode
+	default:
+		return "off"
+	}
+}
+
+func effectiveCensorSummary(censorConfig string) string {
+	options := effectiveCensor(censorConfig)
+	if options == nil || !options.Enabled {
+		return "Off"
+	}
+	mode := "On"
+	switch options.Mode {
+	case "silence":
+		mode = "Silence"
+	case "tone":
+		mode = "Tone"
+	case "pitch":
+		mode = "Pitch shift"
+	case "clip":
+		mode = "Uploaded sound"
+	}
+	switch {
+	case options.Mild:
+		return mode + " · All word groups"
+	case options.Moderate:
+		return mode + " · Strong, slurs and moderate"
+	default:
+		return mode + " · Strong profanity and slurs"
+	}
+}
+
+func effectiveCensor(config string) *censor.Options {
+	var options *censor.Options
+	if json.Unmarshal([]byte(config), &options) != nil {
+		return nil
+	}
+	return options
+}
+
+func stitchCensorUploadAction(projectID string) string {
+	return fmt.Sprintf("@post('/api/stitch/projects/%s/censor-audio', {contentType:'form', selector:'#stitch-censor-audio-upload'})", projectID)
+}

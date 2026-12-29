@@ -516,7 +516,7 @@ func LiveSSEStatus(status string, class string) templ.Component {
 			templ_7745c5c3_Var22 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		var templ_7745c5c3_Var23 = []any{"text-xs font-mono", class}
+		var templ_7745c5c3_Var23 = []any{"text-xs font-sans", class}
 		templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_Buffer, templ_7745c5c3_Var23...)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
@@ -705,7 +705,7 @@ func liveSceneStage(noteID string) templ.Component {
 			templ_7745c5c3_Var32 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 47, "<canvas id=\"remote-player-bg-canvas\" class=\"absolute inset-0 w-full h-full\"></canvas><div id=\"remote-player-video-frame\" class=\"absolute left-1/2 top-1/2 bg-black/40\" style=\"transform: translate(-50%, -50%); width: 90%; height: 90%;\"></div><div id=\"cam-grid\" class=\"absolute inset-0 grid grid-cols-3 auto-rows-fr gap-1 p-2 pointer-events-none\"></div><div id=\"scene-loading\" class=\"absolute inset-0 items-center justify-center pointer-events-none z-10\" style=\"display:none\"><div class=\"flex items-center gap-2 text-white/80 text-sm font-mono bg-black/60 px-4 py-2\"><i class=\"fa-sharp fa-solid fa-circle-notch fa-spin\" aria-hidden=\"true\"></i> Loading content…</div></div>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 47, "<canvas id=\"remote-player-bg-canvas\" class=\"absolute inset-0 w-full h-full\"></canvas><div id=\"remote-player-video-frame\" class=\"absolute left-1/2 top-1/2 bg-black/40\" style=\"transform: translate(-50%, -50%); width: 90%; height: 90%;\"></div><div id=\"cam-grid\" class=\"absolute inset-0 grid grid-cols-3 auto-rows-fr gap-1 p-2 pointer-events-none\"></div><div id=\"scene-loading\" class=\"absolute inset-0 items-center justify-center pointer-events-none z-10\" style=\"display:none\"><div class=\"flex items-center gap-2 text-white/80 text-sm font-sans bg-black/60 px-4 py-2\"><i class=\"fa-sharp fa-solid fa-circle-notch fa-spin\" aria-hidden=\"true\"></i> Loading content…</div></div>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -760,27 +760,27 @@ func liveTransportBar(noteID string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 49, "\" title=\"Play / Pause\"><i class=\"fa-sharp fa-solid\" data-class=\"{'fa-play': $videoPaused, 'fa-pause': !$videoPaused}\" aria-hidden=\"true\"></i></button> <input id=\"live-seek\" type=\"range\" min=\"0\" step=\"0.1\" class=\"flex-1 min-w-0\" data-bind=\"videoT\" data-attr:max=\"$videoDur || 0\" data-on:input__debounce.200ms=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 49, "\" title=\"Play / Pause\"><i class=\"fa-sharp fa-solid\" data-class=\"{'fa-play': $videoPaused, 'fa-pause': !$videoPaused}\" aria-hidden=\"true\"></i></button> <input id=\"live-seek\" aria-label=\"Seek live video\" type=\"range\" min=\"0\" step=\"0.1\" class=\"flex-1 min-w-0\" data-bind=\"videoT\" data-attr:max=\"$videoDur || 0\" data-on:input__debounce.200ms=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var35 string
 		templ_7745c5c3_Var35, templ_7745c5c3_Err = templ.ResolveAttributeValue(liveVideoSeek(noteID))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 224, Col: 56}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 225, Col: 56}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var35)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 50, "\"> <span class=\"shrink-0 text-xs font-mono text-white/70 tabular-nums\" data-text=\"window.__fmtT($videoT) + ' / ' + window.__fmtT($videoDur)\"></span> <button type=\"button\" class=\"btn-ghost btn-sm shrink-0 w-8\" data-on:click=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 50, "\"> <span class=\"shrink-0 text-xs font-sans text-white/70 tabular-nums\" data-text=\"window.__fmtT($videoT) + ' / ' + window.__fmtT($videoDur)\"></span> <button type=\"button\" class=\"btn-ghost btn-sm shrink-0 w-8\" data-on:click=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var36 string
 		templ_7745c5c3_Var36, templ_7745c5c3_Err = templ.ResolveAttributeValue(liveVideoMute(noteID))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 227, Col: 99}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 228, Col: 99}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var36)
 		if templ_7745c5c3_Err != nil {
@@ -793,7 +793,7 @@ func liveTransportBar(noteID string) templ.Component {
 		var templ_7745c5c3_Var37 string
 		templ_7745c5c3_Var37, templ_7745c5c3_Err = templ.ResolveAttributeValue(liveVideoVolume(noteID))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 230, Col: 151}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 231, Col: 151}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var37)
 		if templ_7745c5c3_Err != nil {
@@ -806,7 +806,7 @@ func liveTransportBar(noteID string) templ.Component {
 		var templ_7745c5c3_Var38 string
 		templ_7745c5c3_Var38, templ_7745c5c3_Err = templ.ResolveAttributeValue(liveVideoLoop(noteID))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 231, Col: 99}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 232, Col: 99}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var38)
 		if templ_7745c5c3_Err != nil {
@@ -844,7 +844,7 @@ func liveTransportPoll() templ.Component {
 			templ_7745c5c3_Var39 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 54, "<script>\n\t\t(function () {\n\t\t\twindow.__fmtT = function (s) {\n\t\t\t\ts = Math.max(0, Math.floor(s || 0));\n\t\t\t\tvar m = Math.floor(s / 60), x = s % 60;\n\t\t\t\treturn m + ':' + (x < 10 ? '0' : '') + x;\n\t\t\t};\n\t\t\tfunction tick() {\n\t\t\t\tvar core = window.__rewindScene, api = window.__dsAPI;\n\t\t\t\tif (core && core.contentInfo && api && api.mergePatch) {\n\t\t\t\t\tvar info = core.contentInfo();\n\t\t\t\t\tif (info) {\n\t\t\t\t\t\tif (window.__sceneEditor && window.__sceneEditor.enforceBounds) window.__sceneEditor.enforceBounds(info.t || 0);\n\t\t\t\t\t\tvar patch = { videoDur: info.dur || 0 };\n\t\t\t\t\t\tvar seek = document.getElementById('live-seek');\n\t\t\t\t\t\tif (!seek || document.activeElement !== seek) patch.videoT = info.t || 0;\n\t\t\t\t\t\tapi.mergePatch(patch);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tsetTimeout(tick, 250);\n\t\t\t}\n\t\t\tsetTimeout(tick, 600);\n\t\t})();\n\t</script>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 54, "<script>\r\n\t\t(function () {\r\n\t\t\twindow.__fmtT = function (s) {\r\n\t\t\t\ts = Math.max(0, Math.floor(s || 0));\r\n\t\t\t\tvar m = Math.floor(s / 60), x = s % 60;\r\n\t\t\t\treturn m + ':' + (x < 10 ? '0' : '') + x;\r\n\t\t\t};\r\n\t\t\tfunction tick() {\r\n\t\t\t\tvar core = window.__rewindScene, api = window.__dsAPI;\r\n\t\t\t\tif (core && core.contentInfo && api && api.mergePatch) {\r\n\t\t\t\t\tvar info = core.contentInfo();\r\n\t\t\t\t\tif (info) {\r\n\t\t\t\t\t\tif (window.__sceneEditor && window.__sceneEditor.enforceBounds) window.__sceneEditor.enforceBounds(info.t || 0);\r\n\t\t\t\t\t\tvar patch = { videoDur: info.dur || 0 };\r\n\t\t\t\t\t\tvar seek = document.getElementById('live-seek');\r\n\t\t\t\t\t\tif (!seek || (!seek.matches(':active') && performance.now() >= seekPendingUntil)) patch.videoT = info.t || 0;\n\t\t\t\t\t\tapi.mergePatch(patch);\r\n\t\t\t\t\t}\r\n\t\t\t\t}\r\n\t\t\t\tsetTimeout(tick, 250);\r\n\t\t\t}\r\n\t\t\tvar seekPendingUntil = 0;\n\t\t\t// Keep the target through the debounced seek, then follow playback even while focused.\n\t\t\tdocument.getElementById('live-seek')?.addEventListener('input', function () {\n\t\t\t\tseekPendingUntil = performance.now() + 450;\n\t\t\t});\n\t\t\tsetTimeout(tick, 600);\n\t\t})();\r\n\t</script>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -881,7 +881,7 @@ func ShowViewerPage(noteID string, title string) templ.Component {
 		var templ_7745c5c3_Var41 string
 		templ_7745c5c3_Var41, templ_7745c5c3_Err = templ.JoinStringErrs(title)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 274, Col: 17}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 280, Col: 17}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var41))
 		if templ_7745c5c3_Err != nil {
@@ -894,20 +894,20 @@ func ShowViewerPage(noteID string, title string) templ.Component {
 		var templ_7745c5c3_Var42 templ.SafeURL
 		templ_7745c5c3_Var42, templ_7745c5c3_Err = templ.JoinURLErrs(versionedAsset(ctx, "/static/dist/main.css"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 275, Col: 77}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 281, Col: 77}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var42))
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 57, "\"></head><body class=\"bg-black text-white font-mono overflow-hidden\" data-note-id=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 57, "\"></head><body class=\"bg-black text-white font-sans overflow-hidden\" data-note-id=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var43 string
 		templ_7745c5c3_Var43, templ_7745c5c3_Err = templ.ResolveAttributeValue(noteID)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 277, Col: 83}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 283, Col: 83}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var43)
 		if templ_7745c5c3_Err != nil {
@@ -920,7 +920,7 @@ func ShowViewerPage(noteID string, title string) templ.Component {
 		var templ_7745c5c3_Var44 string
 		templ_7745c5c3_Var44, templ_7745c5c3_Err = templ.ResolveAttributeValue(fmt.Sprintf("@get('/api/show-notes/%s/scene/stream', {openWhenHidden:true})", noteID))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 278, Col: 127}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 284, Col: 127}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var44)
 		if templ_7745c5c3_Err != nil {
@@ -941,7 +941,7 @@ func ShowViewerPage(noteID string, title string) templ.Component {
 		var templ_7745c5c3_Var45 string
 		templ_7745c5c3_Var45, templ_7745c5c3_Err = templ.ResolveAttributeValue(noteID)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 281, Col: 58}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 287, Col: 58}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var45)
 		if templ_7745c5c3_Err != nil {
@@ -962,7 +962,7 @@ func ShowViewerPage(noteID string, title string) templ.Component {
 		var templ_7745c5c3_Var46 string
 		templ_7745c5c3_Var46, templ_7745c5c3_Err = templ.ResolveAttributeValue(versionedAsset(ctx, sceneScript()))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 286, Col: 51}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 292, Col: 51}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var46)
 		if templ_7745c5c3_Err != nil {
@@ -975,7 +975,7 @@ func ShowViewerPage(noteID string, title string) templ.Component {
 		var templ_7745c5c3_Var47 string
 		templ_7745c5c3_Var47, templ_7745c5c3_Err = templ.ResolveAttributeValue(versionedAsset(ctx, "/static/dist/webrtc-room.js"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 287, Col: 67}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `show_live.templ`, Line: 293, Col: 67}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var47)
 		if templ_7745c5c3_Err != nil {

@@ -1,0 +1,1133 @@
+package templates
+
+import (
+	"encoding/json"
+	"fmt"
+	neturl "net/url"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/exportq"
+	"thirdcoast.systems/rewind/pkg/censor"
+	"time"
+)
+
+const exportPriorityHint = "Lower number renders first: 1 = top of the queue, 900 = bottom."
+
+func exportJobProjectID(job exportq.Job) string {
+	if job.ProjectID == nil {
+		return ""
+	}
+	return *job.ProjectID
+}
+
+func exportCensorIsFailed(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "failed", "error", "failure":
+		return true
+	default:
+		return false
+	}
+}
+
+func exportJobStatusLabel(status string) string {
+	switch status {
+	case "cancelled":
+		return "Cancelled"
+	case "error":
+		return "Failed"
+	}
+	return status
+}
+
+func exportCensorStatusText(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "":
+		return "unknown"
+	case "failed", "error", "failure":
+		return "failed"
+	default:
+		return strings.TrimSpace(status)
+	}
+}
+
+func exportCensorIsUnknown(job exportq.Job) bool {
+	if job.CensorResult == nil {
+		return true
+	}
+	status := strings.ToLower(strings.TrimSpace(job.CensorResult.Status))
+	if exportCensorIsFailed(status) || (status != "" && status != "unknown") {
+		return false
+	}
+	r := job.CensorResult
+	return r.WordsFlagged == 0 && r.WordsAligned == 0 && len(r.FailedWords) == 0
+}
+
+func exportCensorPresent(job exportq.Job) bool {
+	return job.CensorResult != nil
+}
+
+func exportCensorPending(job exportq.Job) bool {
+	return (job.Kind == "" || job.Kind == "export") && (job.Status == "queued" || job.Status == "processing")
+}
+
+func exportCensorStatus(job exportq.Job) string {
+	if exportCensorPending(job) {
+		return "pending"
+	}
+	if exportCensorIsUnknown(job) {
+		return "unknown"
+	}
+	status := strings.TrimSpace(job.CensorResult.Status)
+	if exportCensorIsFailed(status) {
+		return "failed"
+	}
+	return status
+}
+
+func exportCensorLabel(job exportq.Job) string {
+	if exportCensorPending(job) {
+		return "Censor: pending"
+	}
+	if job.CensorResult != nil && exportCensorIsFailed(job.CensorResult.Status) {
+		return "Censor: FAILED"
+	}
+	if exportCensorIsUnknown(job) {
+		return "Censor: unknown"
+	}
+	switch exportCensorStatus(job) {
+	case "incomplete":
+		return "Censor incomplete · Review audio before sharing"
+	case "disabled":
+		return "Censor off"
+	}
+	return fmt.Sprintf("Censor: %d words with timing", job.CensorResult.WordsAligned)
+}
+
+func exportCensorSummary(job exportq.Job) string {
+	if exportCensorPending(job) {
+		return "Word counts will appear when this export finishes."
+	}
+	status := "unknown"
+	var flagged, timed int
+	if job.CensorResult != nil && !exportCensorIsUnknown(job) {
+		status = exportCensorStatusText(job.CensorResult.Status)
+		r := job.CensorResult
+		flagged, timed = r.WordsFlagged, r.WordsAligned
+	}
+	if status == "incomplete" {
+		return fmt.Sprintf("Only %d of %d flagged words had usable timing. Some words may still be audible.", timed, flagged)
+	}
+	return fmt.Sprintf("%d of %d flagged words had timing. Status %s.", timed, flagged, status)
+}
+
+func exportCensorFailedWordText(job exportq.Job) string {
+	if job.CensorResult == nil || !exportCensorIsFailed(job.CensorResult.Status) {
+		return ""
+	}
+	parts := make([]string, 0, len(job.CensorResult.FailedWords))
+	seen := map[string]struct{}{}
+	for _, word := range job.CensorResult.FailedWords {
+		text := strings.TrimSpace(word.Text)
+		if text == "" {
+			continue
+		}
+		if _, ok := seen[text]; ok {
+			continue
+		}
+		seen[text] = struct{}{}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func exportCensorResultJSON(job exportq.Job) []byte {
+	if job.CensorResult == nil {
+		return nil
+	}
+	raw, err := json.Marshal(job.CensorResult)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func exportJobNeedsCensorReexport(job exportq.Job) bool {
+	if exportCensorPending(job) {
+		return false
+	}
+	needs, _ := censor.NeedsReexport(exportCensorResultJSON(job))
+	return needs
+}
+
+func exportCensorReexportProjects(jobs []exportq.Job) string {
+	needs := map[string]bool{}
+	order := make([]string, 0)
+	for _, job := range jobs {
+		id := strings.TrimSpace(exportJobProjectID(job))
+		if id == "" {
+			continue
+		}
+		if _, seen := needs[id]; !seen {
+			order = append(order, id)
+			needs[id] = false
+		}
+		if exportJobNeedsCensorReexport(job) {
+			needs[id] = true
+		}
+	}
+	ids := make([]string, 0)
+	for _, id := range order {
+		if needs[id] {
+			ids = append(ids, id)
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func exportCensorReexportClick(projectID string) string {
+	if projectID == "" || strings.ContainsAny(projectID, "'\\\"<>&\n\r") {
+		return ""
+	}
+	return "@post('/exports/censor-reexport', {payload: {project_ids: ['" + projectID + "'], priority: 500, dry_run: false}, filterSignals: {include: /^$/}})"
+}
+
+func exportDeletable(status string) bool {
+	switch status {
+	case "ready", "error", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func exportNeedsAttention(job exportq.Job) bool {
+	return strings.HasPrefix(strings.TrimSpace(job.Error), "needs_attention:")
+}
+
+func exportDeleteClick(id string) string {
+	if id == "" || strings.ContainsAny(id, "'\\\"<>&\n\r") {
+		return ""
+	}
+	return "if (window.confirm('Delete this export and its rendered file? This does not touch YouTube or the project.')) { window.RewindExports?.action('/exports/delete','" + id + "') }"
+}
+
+func exportCensorBulkClick() string {
+	return "const selected = [...document.querySelectorAll('#exports-page [data-exports-select]:checked')].map(function (node) { return node.dataset.exportsProject; }).filter(Boolean); const retry = JSON.parse(el.dataset.exportsCensorProjects || '[]'); const ids = selected.length ? selected : retry; if (!ids.length) return; @post('/exports/censor-reexport', {payload: {project_ids: ids, priority: 500, dry_run: false}, filterSignals: {include: /^$/}})"
+}
+
+// ExportsQueueView is the server-rendered view model for the Stitch queue.
+type ExportsQueueView struct {
+	Username           string
+	Result             exportq.ListResult
+	Queue              exportq.QueueState
+	Lane               string
+	Status             string
+	Query              string
+	ProjectID          string
+	FolderID           string
+	Orientation        string
+	Kind               string
+	Age                string
+	Board              string
+	YouTubeAccounts    []ExportYouTubeAccount
+	Drawer             *exportq.DetailResult
+	Projects           []ExportsQueueOption
+	Folders            []ExportsQueueOption
+	Deferred           bool
+	RecentActionsError string
+	ProcessingCursor   string
+	QueuedCursor       string
+	DoneCursor         string
+	FailedCursor       string
+	CancelledCursor    string
+	Uploads            map[string]YouTubeUploadView
+}
+
+type ExportsQueueOption struct {
+	ID   string
+	Name string
+}
+
+// ExportYouTubeAccount is a connected channel the history upload form can post.
+// It carries no token.
+type ExportYouTubeAccount struct {
+	ID    string
+	Label string
+}
+
+func exportsBoardName(view ExportsQueueView) string {
+	if view.Board == "history" {
+		return "history"
+	}
+	return "queue"
+}
+
+func exportsViewPath(view ExportsQueueView, board, lane string) string {
+	if board == "" {
+		board = exportsBoardName(view)
+	}
+	if lane == "" {
+		lane = view.Lane
+		if lane == "" {
+			lane = "exports"
+		}
+	}
+	v := neturl.Values{}
+	v.Set("view", board)
+	v.Set("lane", lane)
+	if board == "queue" && view.Query != "" {
+		v.Set("q", view.Query)
+	}
+	if board == "history" {
+		if view.ProjectID != "" {
+			v.Set("project_id", view.ProjectID)
+		}
+		if view.FolderID != "" {
+			v.Set("folder_id", view.FolderID)
+		}
+		if view.Orientation != "" {
+			v.Set("orientation", view.Orientation)
+		}
+		if view.Kind != "" {
+			v.Set("kind", view.Kind)
+		}
+		if view.Age != "" {
+			v.Set("age", view.Age)
+		}
+	}
+	return "/exports/view?" + v.Encode()
+}
+
+func exportsViewGet(view ExportsQueueView, board, lane string) string {
+	return "@get('" + exportsViewPath(view, board, lane) + "', {filterSignals:{include:/^$/}})"
+}
+
+func queueCount(t exportq.Totals, lane, status string) int64 {
+	if t == nil || t[lane] == nil {
+		return 0
+	}
+	return t[lane][status]
+}
+
+func queueStatusCount(t exportq.Totals, lane, status string) int64 {
+	if status != "all" {
+		return queueCount(t, lane, status)
+	}
+	var total int64
+	for _, key := range []string{"processing", "queued", "ready", "error", "cancelled"} {
+		total += queueCount(t, lane, key)
+	}
+	return total
+}
+
+func queueTitle(j exportq.Job) string {
+	if title := strings.TrimSpace(j.Title); title != "" {
+		return title
+	}
+	if project := strings.TrimSpace(j.ProjectTitle); project != "" {
+		return project
+	}
+	return "Project export"
+}
+
+func queueJobMetadata(job exportq.Job) string {
+	var parts []string
+	if project := strings.TrimSpace(job.ProjectTitle); project != "" && !strings.EqualFold(project, queueTitle(job)) {
+		parts = append(parts, project)
+	}
+	if orientation := strings.TrimSpace(job.Orientation); orientation != "" {
+		parts = append(parts, orientation)
+	}
+	if job.DurationSeconds != nil {
+		parts = append(parts, queueDuration(job.DurationSeconds))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func queueProgress(j exportq.Job) string   { return fmt.Sprintf("%.0f", j.Progress) }
+func queueProgressValue(j exportq.Job) int { return int(j.Progress + 0.5) }
+
+func exportFileAvailable(job exportq.Job, upload YouTubeUploadView) bool {
+	return job.AssetURL != "" && upload.FileDeletedAt == nil
+}
+
+func exportFileUnavailableLabel(deleted bool) string {
+	if deleted {
+		return "File deleted after upload"
+	}
+	return "File unavailable"
+}
+
+func queueDate(t time.Time) string { return t.Local().Format("Jan 2 · 3:04 PM") }
+
+func exportsRenderedSignals(view ExportsQueueView) string {
+	loaded := map[string]int{}
+	for _, job := range view.Result.Jobs {
+		loaded[job.Status]++
+	}
+	data := map[string]any{
+		"exportsSelected": []string{}, "exportsOpenJob": "", "exportsActionID": "", "exportsActionKind": "", "exportsRetryReason": "", "exportsWorkerAction": "", "_exportsWorkerPending": false, "exportsMove": "", "exportsBeforeID": "", "exportsAfterID": "", "exportsUndoEvent": 0,
+		"exportsLane": view.Lane, "exportsStatus": view.Status, "exportsBoard": exportsBoardName(view), "exportsSearch": view.Query, "exportsProject": view.ProjectID, "exportsFolder": view.FolderID, "exportsOrientation": view.Orientation, "exportsKind": view.Kind, "exportsAge": view.Age, "exportsPriority": "normal", "exportsPrecise": nil, "exportsConcurrency": view.Queue.Concurrency, "exportsPaused": view.Queue.Paused, "exportsStep": 0, "exportsHelp": false,
+		"exportsLoadedProcessing": loaded["processing"], "exportsLoadedQueued": loaded["queued"], "exportsLoadedReady": loaded["ready"], "exportsLoadedError": loaded["error"], "exportsLoadedCancelled": loaded["cancelled"],
+	}
+	b, _ := json.Marshal(data)
+	return string(b)
+}
+
+func exportsLoadedSignal(status string) string {
+	switch status {
+	case "processing":
+		return "exportsLoadedProcessing"
+	case "queued":
+		return "exportsLoadedQueued"
+	case "ready":
+		return "exportsLoadedReady"
+	case "error":
+		return "exportsLoadedError"
+	default:
+		return "exportsLoadedCancelled"
+	}
+}
+
+func exportsStreamRequest(view ExportsQueueView) string {
+	return "@get('/exports/stream?view=queue&lane=" + neturl.QueryEscape(view.Lane) + "&q=" + neturl.QueryEscape(view.Query) + "', {retry:'always', filterSignals:{include:/^$/}})"
+}
+
+// ExportLiveCounterClass is the class the live tick copies onto one count span.
+func ExportLiveCounterClass(id string) string {
+	switch id {
+	case "exports-count-lane-exports", "exports-count-lane-frames":
+		return "text-xs text-white/50"
+	case "exports-count-section-error":
+		return "ml-2 border border-red-900 px-2 py-0.5 text-red-300"
+	case "exports-count-section-processing", "exports-count-section-queued", "exports-count-section-ready":
+		return "ml-2 border border-white/20 px-2 py-0.5"
+	case "exports-count-active", "exports-count-frames":
+		return ""
+	default:
+		return "ml-1 text-xs text-white/50"
+	}
+}
+
+templ ExportsCounter(id string, n int64) {
+	<span id={ id } class={ ExportLiveCounterClass(id) }>{ fmt.Sprint(n) }</span>
+}
+
+templ ExportsJobProgress(job exportq.Job) {
+	<div id={ "job-" + job.ID + "-progress" }>
+		@components.Progress(queueProgress(job)+"% · "+job.Stage+queueElapsed(job)+queueEta(job.ETASecs), queueProgressValue(job), 100, nil)
+	</div>
+}
+
+templ ExportsLaneNav(view ExportsQueueView) {
+	<nav id="exports-lane" aria-label="Export lane" class="mb-3 flex gap-1 border-b border-white/15">
+		<a class={ queueTabClass(view.Lane == "exports") } href={ templ.SafeURL("/exports?view=" + exportsBoardName(view) + "&lane=exports") } data-on:click__prevent={ exportsViewGet(view, exportsBoardName(view), "exports") }>
+			Exports{ " " }
+			@ExportsCounter("exports-count-lane-exports", view.Result.Totals.QueueCount("exports"))
+		</a>
+		<a class={ queueTabClass(view.Lane == "frames") } href={ templ.SafeURL("/exports?view=" + exportsBoardName(view) + "&lane=frames") } data-on:click__prevent={ exportsViewGet(view, exportsBoardName(view), "frames") }>
+			Frames{ " " }
+			@ExportsCounter("exports-count-lane-frames", view.Result.Totals.QueueCount("frames"))
+		</a>
+	</nav>
+}
+
+templ ExportsViewFragment(view ExportsQueueView) {
+	<div id="exports-view">
+		@ExportsLaneNav(view)
+		@ExportsCountFragment(view)
+		if exportsBoardName(view) == "history" {
+			@exportsHistoryBoard(view)
+		} else {
+			@exportsQueueBoard(view)
+		}
+	</div>
+}
+
+templ exportsQueueBoard(view ExportsQueueView) {
+	<form id="exports-filters" class="mb-4 flex flex-wrap items-center gap-2" action="/exports/view" data-on:submit__prevent={ "@get('/exports/view?view=queue&lane=" + view.Lane + "&q=' + encodeURIComponent($exportsSearch), {filterSignals:{include:/^$/}})" }>
+		@components.SearchField("exports-search", "Search by title, project or export ID", "Title, project or export ID", view.Query, templ.Attributes{"class": "flex-1", "name": "q", "data-bind": "exportsSearch"})
+		<button type="submit" class="btn-secondary btn-sm">Search</button>
+	</form>
+	<section id="exports-worker" class="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 border border-white/15 bg-neutral-950 p-3" aria-label="Export worker" data-exports-worker>
+		@ExportsWorkerStatus(view.Queue)
+		@ExportsWorkerToggle(view.Queue.Paused)
+		<div class="flex items-center gap-2">
+			<span class="text-sm text-white/60">Worker limit</span>
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Class: "min-w-9 px-2", PendingSignal: "_exportsWorkerPending", PendingLabel: "…"}, templ.Attributes{"aria-label": "Decrease concurrency", "data-on:click": "$exportsWorkerAction = 'step'; $exportsStep = -1; @post('/exports/worker')"}) {
+				{ "−" }
+			}
+			<strong id="exports-concurrency-value" data-exports-concurrency>{ queueConcurrencyValue(view.Queue.Concurrency) }</strong>
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Class: "min-w-9 px-2", PendingSignal: "_exportsWorkerPending", PendingLabel: "…"}, templ.Attributes{"aria-label": "Increase concurrency", "data-on:click": "$exportsWorkerAction = 'step'; $exportsStep = 1; @post('/exports/worker')"}) {
+				{ "+" }
+			}
+		</div>
+		if view.Lane == "frames" {
+			@ExportsFrameStatus(view.Queue)
+		}
+	</section>
+	<div id="exports-bulk" class="sticky top-14 z-10 mb-3 flex flex-col gap-2">
+		<div class="flex flex-wrap items-center gap-2">
+			<button type="button" class="btn-secondary btn-sm" title="Re-export the current selection, or jobs whose censor result needs another export." data-exports-censor-projects={ exportCensorReexportProjects(view.Result.Jobs) } data-on:click={ exportCensorBulkClick() }>Re-export with censor</button>
+		</div>
+		@components.BulkSelection("$exportsSelected.length", templ.Attributes{"data-show": "$exportsSelected.length > 0", "style": "display:none"}) {
+			<span class="flex-1"></span>
+			<button class="btn-secondary btn-sm" data-on:click="$exportsActionID=''; $exportsActionKind='top'; @post('/exports/reorder')">Move to top <kbd>T</kbd></button><button class="btn-secondary btn-sm" data-on:click="$exportsActionID=''; $exportsActionKind='bottom'; @post('/exports/reorder')">Move to bottom</button>
+			<div class="flex border border-white/20"><button class="px-2 py-1" data-on:click="$exportsActionID=''; $exportsActionKind='priority'; $exportsPriority='high'; @post('/exports/priority')">High <kbd>H</kbd></button><button class="px-2 py-1" data-on:click="$exportsActionID=''; $exportsActionKind='priority'; $exportsPriority='normal'; @post('/exports/priority')">Normal <kbd>N</kbd></button><button class="px-2 py-1" data-on:click="$exportsActionID=''; $exportsActionKind='priority'; $exportsPriority='low'; @post('/exports/priority')">Low <kbd>L</kbd></button></div>
+			<span class="text-xs text-white/50">{ exportPriorityHint }</span>
+			<input class="w-56 min-w-0 max-w-full border border-white/20 bg-black px-2 py-1 text-xs" type="text" maxlength="4000" aria-label="Reason for retrying selected exports" placeholder="Reason if an export is stopped" data-exports-retry-reason/><button class="btn-secondary btn-sm" data-on:click="window.RewindExports?.bulkRetry()">Retry</button><button class="btn-secondary btn-sm text-red-300" data-on:click="window.RewindExports?.bulkCancel()">Cancel <kbd>X</kbd></button><button class="btn-secondary btn-sm" data-on:click="window.RewindExports?.clearSelection()">Clear</button>
+		}
+	</div>
+	<h2 class="mb-2 mt-5 text-xs uppercase tracking-widest text-white/60">
+		Processing
+		@ExportsCounter("exports-count-section-processing", queueCount(view.Result.Totals, view.Lane, "processing"))
+	</h2>
+	<div id="exports-processing" class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "processing" {
+				@ExportsProcessingCard(job)
+			}
+		}
+		if view.Deferred {
+			<p class="text-sm text-white/45">Loading queue…</p>
+		}
+	</div>
+	@ExportsPagination(view, "processing", view.ProcessingCursor)
+	<h2 class="mb-2 mt-6 text-xs uppercase tracking-widest text-white/60">
+		Queued
+		@ExportsCounter("exports-count-section-queued", queueCount(view.Result.Totals, view.Lane, "queued"))
+		<span class="ml-2 normal-case tracking-normal">Drag a handle to reorder</span>
+	</h2>
+	<div id="exports-queued" class="overflow-hidden border border-white/15" data-exports-sortable>
+		for _, job := range view.Result.Jobs {
+			if job.Status == "queued" {
+				@ExportsQueuedRow(job)
+			}
+		}
+		if view.Deferred {
+			<p class="px-3 py-3 text-sm text-white/45">Loading queue…</p>
+		}
+	</div>
+	@ExportsPagination(view, "queued", view.QueuedCursor)
+	<div id="exports-stream" data-init={ exportsStreamRequest(view) } data-on:exports-stream-reconnect={ exportsStreamRequest(view) } class="hidden" aria-hidden="true"></div>
+}
+
+templ exportsHistoryBoard(view ExportsQueueView) {
+	<form id="exports-filters" class="mb-4 flex flex-wrap items-center gap-2" action="/exports/view" data-on:submit__prevent={ exportsHistoryFilterGet(view) }>
+		@ExportsProjectFilter(view)
+		@ExportsFolderFilter(view)
+		<select class="min-w-0 max-w-full border border-white/20 bg-black px-2 py-2" name="orientation" aria-label="Orientation" data-bind="exportsOrientation"><option value="">Any orientation</option><option value="portrait" selected?={ view.Orientation == "portrait" }>Portrait</option><option value="landscape" selected?={ view.Orientation == "landscape" }>Landscape</option><option value="9:16" selected?={ view.Orientation == "9:16" }>9:16</option></select>
+		<select class="min-w-0 max-w-full border border-white/20 bg-black px-2 py-2" name="kind" aria-label="Export type" data-bind="exportsKind"><option value="">Any kind</option><option value="export" selected?={ view.Kind == "export" }>Export</option><option value="frame" selected?={ view.Kind == "frame" }>Frame</option><option value="preview" selected?={ view.Kind == "preview" }>Preview</option></select>
+		<select class="min-w-0 max-w-full border border-white/20 bg-black px-2 py-2" name="age" aria-label="Age" data-bind="exportsAge"><option value="">Any age</option><option value="1h" selected?={ view.Age == "1h" }>1 hour</option><option value="24h" selected?={ view.Age == "24h" }>24 hours</option><option value="7d" selected?={ view.Age == "7d" }>7 days</option></select>
+		<button type="submit" class="btn-secondary btn-sm">Apply filters</button>
+		<a class="ghost-btn-sm" href={ templ.SafeURL("/exports?view=history&lane=" + view.Lane) }>Clear filters</a>
+	</form>
+	<details class="mb-5 border border-white/15 bg-neutral-950 p-3" open?={ view.RecentActionsError!="" }>
+		<summary class="cursor-pointer text-sm text-white/70">Recent activity</summary>
+		if view.RecentActionsError != "" {
+			@ExportsRecentActionsError(view.RecentActionsError)
+		} else {
+			@ExportsRecentActions(view.Queue.RecentActions)
+		}
+	</details>
+	<h2 class="mb-2 mt-5 text-xs uppercase tracking-widest text-white/60">
+		Done
+		@ExportsCounter("exports-count-section-ready", queueCount(view.Result.Totals, view.Lane, "ready"))
+	</h2>
+	<div id="exports-done" class="grid gap-2">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "ready" {
+				@ExportsDoneCard(job, view.Uploads[job.ID], view.YouTubeAccounts)
+			}
+		}
+	</div>
+	@ExportsPagination(view, "ready", view.DoneCursor)
+	<h2 class="mb-2 mt-6 text-xs uppercase tracking-widest text-white/60">
+		Failed
+		@ExportsCounter("exports-count-section-error", queueCount(view.Result.Totals, view.Lane, "error"))
+	</h2>
+	<div id="exports-failed" class="grid gap-2">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "error" {
+				@ExportsFailedRow(job)
+			}
+		}
+	</div>
+	@ExportsPagination(view, "error", view.FailedCursor)
+	<h2 class="mb-2 mt-6 text-xs uppercase tracking-widest text-white/60">
+		Cancelled
+		@ExportsCounter("exports-count-section-cancelled", queueCount(view.Result.Totals, view.Lane, "cancelled"))
+	</h2>
+	<div id="exports-cancelled" class="grid gap-2">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "cancelled" {
+				@ExportsFailedRow(job)
+			}
+		}
+	</div>
+	@ExportsPagination(view, "cancelled", view.CancelledCursor)
+}
+
+func exportsHistoryFilterGet(view ExportsQueueView) string {
+	return "@get('/exports/view?view=history&lane=" + view.Lane + "&project_id=' + encodeURIComponent($exportsProject || '') + '&folder_id=' + encodeURIComponent($exportsFolder || '') + '&orientation=' + encodeURIComponent($exportsOrientation || '') + '&kind=' + encodeURIComponent($exportsKind || '') + '&age=' + encodeURIComponent($exportsAge || ''), {filterSignals:{include:/^$/}})"
+}
+
+templ ExportsQueue(view ExportsQueueView) {
+	@Layout("Exports", view.Username) {
+		@Container("wide") {
+			<div id="exports-page" data-signals={ exportsRenderedSignals(view) } data-exports-page>
+				<header class="mb-5 flex flex-wrap items-end gap-3">
+					<div class="min-w-0 w-full flex-none lg:w-auto lg:flex-1"><h1 class="page-heading">Exports</h1><p class="mt-2 text-sm text-white/60">Track renders and find finished files in History.</p></div>
+					@components.LinkButtonWithOptions("/exports/clips", components.ButtonOptions{Variant: "secondary", Size: "sm"}, nil) {
+						Clip exports
+					}
+					@components.LinkButtonWithOptions("/stitch", components.ButtonOptions{Variant: "secondary", Size: "sm"}, nil) {
+						Projects
+					}
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm"}, templ.Attributes{"data-on:click__prevent": "$exportsHelp = !$exportsHelp"}) {
+						Shortcuts <kbd>?</kbd>
+					}
+				</header>
+				<div id="exports-help" data-show="$exportsHelp" style="display:none" class="mb-4 border border-white/20 bg-neutral-950 p-4 text-sm">
+					<strong>Queue shortcuts</strong>
+					<p class="mt-2 text-white/70">/ search · J/K move · Space select · Enter details · T top · H/N/L priority · X cancel · R retry · P pause · [/] concurrency · Esc close or clear · ? help</p>
+				</div>
+				@ExportsViewFragment(view)
+				<aside id="exports-drawer" class="fixed inset-0 z-40 overflow-y-auto border border-white/20 bg-neutral-950 p-4 shadow-2xl md:inset-y-0 md:left-auto md:w-[min(34rem,45vw)]" data-show="$exportsOpenJob != ''" style="display:none" role="dialog" aria-modal="true" aria-labelledby="exports-drawer-title" tabindex="-1" aria-label="Export job details">
+					if view.Drawer != nil {
+						@ExportsDrawer(*view.Drawer)
+					} else {
+						<div id="exports-drawer-content"><p class="text-sm text-white/50">Select an export and press Enter for details.</p></div>
+					}
+				</aside>
+				<div id="exports-actions" class="hidden" aria-hidden="true" data-on:exports-open="$exportsOpenJob = $exportsActionID; @get('/exports/job/' + $exportsOpenJob)" data-on:exports-detail-refresh="@get('/exports/job/' + $exportsOpenJob + '?refresh=1')" data-on:exports-cancel="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; @post('/exports/cancel')" data-on:exports-retry="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; @post('/exports/retry')" data-on:exports-delete="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; @post('/exports/delete')" data-on:exports-move-top="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; $exportsActionKind='top'; @post('/exports/reorder')" data-on:exports-move-bottom="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; $exportsActionKind='bottom'; @post('/exports/reorder')" data-on:exports-priority="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; $exportsPriority = $exportsMove; $exportsActionKind = $exportsActionKind == 'precise' ? 'precise' : 'priority'; @post('/exports/priority')" data-on:exports-reorder="$exportsSelected = $exportsActionID ? [$exportsActionID] : $exportsSelected; $exportsActionKind='position'; @post('/exports/reorder')" data-on:exports-precise="$exportsSelected=[$exportsActionID]; $exportsActionKind='precise'; @post('/exports/priority')"></div>
+				<div id="exports-errors" role="alert" aria-live="assertive" class="mb-3 hidden border border-red-900 bg-red-950/30 p-3 text-sm text-red-200"></div>
+				<div id="exports-toast" role="status" aria-live="polite" class="fixed bottom-5 left-1/2 z-50 hidden -translate-x-1/2 bg-white px-4 py-2 font-semibold text-black"></div>
+			</div>
+		}
+	}
+}
+
+func queueWorkerLabel(paused bool) string {
+	if paused {
+		return "Worker paused"
+	}
+	return "Worker running"
+}
+func queuePauseLabel(paused bool) string {
+	if paused {
+		return "Resume worker"
+	}
+	return "Pause worker"
+}
+
+func queueConcurrencyValue(concurrency int) string {
+	if concurrency == 0 {
+		return "Auto"
+	}
+	return fmt.Sprint(concurrency)
+}
+func queueTabClass(active bool) string {
+	if active {
+		return "border-b-2 border-white px-3 py-2 text-sm font-semibold"
+	}
+	return "border-b-2 border-transparent px-3 py-2 text-sm text-white/70 hover:text-white"
+}
+func exportsQueueURL(view ExportsQueueView, key, value string) string {
+	params := map[string]string{"lane": view.Lane, "status": view.Status, "q": view.Query, "project_id": view.ProjectID, "folder_id": view.FolderID, "orientation": view.Orientation, "kind": view.Kind, "age": view.Age, "cursor": ""}
+	params[key] = value
+	url := "/exports?"
+	first := true
+	for _, k := range []string{"lane", "status", "q", "project_id", "folder_id", "orientation", "kind", "age", "cursor"} {
+		if params[k] != "" {
+			if !first {
+				url += "&"
+			}
+			url += k + "=" + neturl.QueryEscape(params[k])
+			first = false
+		}
+	}
+	return url
+}
+
+templ ExportsCensorBadge(job exportq.Job) {
+	<span class="mt-1 inline-block border border-white/20 px-1 py-0.5 text-xs text-white/70" data-exports-censor={ exportCensorStatus(job) }>{ exportCensorLabel(job) }</span>
+}
+
+templ ExportsCensorDetail(job exportq.Job) {
+	<section class="mt-4 border-t border-white/10 pt-3" data-exports-censor-detail>
+		<h2 class="mb-2 text-xs uppercase tracking-widest text-white/60">Censor</h2>
+		@ExportsCensorBadge(job)
+		<p class="mt-2 text-xs text-white/70">{ exportCensorSummary(job) }</p>
+		if words := exportCensorFailedWordText(job); words != "" {
+			<p class="mt-1 text-xs text-red-200">failed words { words }</p>
+		}
+	</section>
+}
+
+templ ExportsProcessingCard(job exportq.Job) {
+	<article id={ "job-" + job.ID } data-job-id={ job.ID } tabindex="0" class="flex min-w-0 gap-3 border border-white/15 bg-neutral-950 p-3" data-exports-job>
+		if job.PosterURL != "" {
+			<a href={ templ.SafeURL(job.PosterURL) } class="h-28 w-16 shrink-0 overflow-hidden bg-white/5"><img class="h-full w-full object-cover" src={ templ.SafeURL(job.PosterURL) } alt="" loading="lazy"/></a>
+		} else {
+			<div class="h-28 w-16 shrink-0 bg-white/5"></div>
+		}
+		<div class="min-w-0 flex-1">
+			<button class="block w-full break-words text-left text-sm font-semibold line-clamp-2" data-on:click={ "window.RewindExports?.open('" + job.ID + "')" }>{ queueTitle(job) }</button>
+			<p class="truncate text-xs text-white/50">{ queueJobMetadata(job) }</p>
+			if exportCensorPresent(job) {
+				@ExportsCensorBadge(job)
+			}
+			@ExportsJobProgress(job)
+			<div class="mt-3 flex gap-2"><button class="btn-secondary btn-sm" data-on:click={ "window.RewindExports?.action('/exports/cancel','" + job.ID + "')" }>Cancel</button></div>
+		</div>
+	</article>
+}
+
+templ ExportsQueuedRow(job exportq.Job) {
+	<div id={ "job-" + job.ID } data-job-id={ job.ID } tabindex="0" class="grid grid-cols-[20px_20px_28px_minmax(0,1fr)_auto] items-center gap-2 border-b border-white/10 px-3 py-2 text-sm lg:grid-cols-[20px_20px_32px_40px_minmax(0,1fr)_72px_65px_90px_70px]" data-exports-job data-exports-queued-row>
+		<button class="cursor-grab text-white/50" aria-label="Drag to reorder" draggable="true" data-exports-handle>⋮⋮</button><input type="checkbox" aria-label={ "Select " + queueTitle(job) } data-exports-select data-exports-project={ exportJobProjectID(job) } value={ job.ID }/>
+		if job.Position > 0 {
+			<span class="text-xs tabular-nums text-white/50">#{ fmt.Sprint(job.Position) }</span>
+		} else {
+			<span class="text-xs tabular-nums text-white/50">—</span>
+		}
+		if job.PosterURL != "" {
+			<img class="hidden h-10 w-8 object-cover lg:block" src={ templ.SafeURL(job.PosterURL) } alt="" loading="lazy"/>
+		} else {
+			<div class="hidden h-10 w-8 bg-white/5 lg:block"></div>
+		}
+		<div class="min-w-0">
+			<button title={ queueTitle(job) } class="block max-w-full break-words text-left font-semibold line-clamp-2" data-on:click={ "window.RewindExports?.open('" + job.ID + "')" }>{ queueTitle(job) }</button>
+			<p class="truncate text-xs text-white/50">{ queueJobMetadata(job) }{ queueStartEstimate(job) }</p>
+			if queueBlockedText(job) != "" {
+				<p class="truncate text-xs text-amber-200">{ queueBlockedText(job) }</p>
+			}
+			if exportCensorPresent(job) {
+				@ExportsCensorBadge(job)
+			}
+		</div>
+		<span class="hidden text-xs text-white/60 lg:block">P{ fmt.Sprint(job.Priority) }</span><span class="hidden text-xs text-white/50 lg:block">—</span><span class="hidden text-xs text-white/50 lg:block">{ queueDate(job.CreatedAt) }</span>
+		<details class="relative">
+			<summary aria-label={ "Actions for " + queueTitle(job) } class="cursor-pointer list-none px-2">⋯</summary>
+			<div class="absolute right-0 z-20 grid min-w-36 border border-white/20 bg-black p-1">
+				<button class="p-2 text-left" data-on:click={ "window.RewindExports?.move('" + job.ID + "','top')" }>Move to top</button>
+				<button class="p-2 text-left" data-on:click={ "window.RewindExports?.move('" + job.ID + "','bottom')" }>Move to bottom</button>
+				<button class="p-2 text-left" data-on:click={ "window.RewindExports?.priority('" + job.ID + "','high')" }>High priority</button>
+				if exportJobProjectID(job) != "" {
+					<button class="p-2 text-left" data-on:click={ exportCensorReexportClick(exportJobProjectID(job)) }>Re-export with censor</button>
+				}
+				<button class="p-2 text-left text-red-300" data-on:click={ "window.RewindExports?.action('/exports/cancel','" + job.ID + "')" }>Cancel</button>
+			</div>
+		</details>
+	</div>
+}
+
+templ ExportsDoneCard(job exportq.Job, upload YouTubeUploadView, accounts []ExportYouTubeAccount) {
+	<article id={ "job-" + job.ID } data-job-id={ job.ID } tabindex="0" class="flex min-w-0 flex-wrap items-start justify-between gap-3 border border-white/15 bg-neutral-950 px-3 py-2" data-exports-job>
+		<div class="min-w-0 flex-1 basis-64">
+			<h3 class="break-words text-sm font-semibold">{ queueTitle(job) }</h3>
+			<p class="mt-1 text-xs text-white/70">{ queueDuration(job.DurationSeconds) } · { queueBytes(job.SizeBytes) } · { queueLUFS(job.LoudnessLUFS) }</p>
+			@YouTubeUploadBadge(upload)
+			<div class="mt-2 flex flex-wrap items-center gap-2">
+				@components.FileAvailability(exportFileAvailable(job, upload), exportFileUnavailableLabel(upload.FileDeletedAt != nil), templ.Attributes{"aria-label": "Export file availability"})
+				if exportCensorPresent(job) {
+					@ExportsCensorBadge(job)
+				}
+			</div>
+		</div>
+		<div class="flex flex-wrap items-center gap-2">
+			<a class="btn-secondary btn-sm" href={ templ.SafeURL(exportsProjectURL(job)) }>Open project</a>
+			if exportFileAvailable(job, upload) {
+				<a class="btn-secondary btn-sm" href={ templ.SafeURL(exportsDownloadURL(job)) }>Download</a>
+			}
+			<button class="btn-secondary btn-sm" type="button" data-on:click={ exportDeleteClick(job.ID) }>Delete</button>
+			if job.ProjectID != nil {
+				<a class="btn-secondary btn-sm" href={ templ.SafeURL(exportsProjectURL(job) + "#youtube") }>Publish</a>
+			}
+		</div>
+		if exportFileAvailable(job, upload) {
+			<details id={ "job-" + job.ID + "-upload" } class="min-w-0 basis-full">
+				<summary class="cursor-pointer text-xs text-white/70">Private YouTube upload</summary>
+				if len(accounts) == 0 {
+					<p class="text-xs text-white/50">Connect a YouTube account before uploading this export.</p>
+				} else {
+					<form class="mt-2 flex flex-wrap items-center gap-2" data-on:submit__prevent={ "@post('/admin/youtube/publish', {contentType:'form', selector:'#job-" + job.ID + "-upload', filterSignals:{include:/^$/}})" }>
+						<input type="hidden" name="export_id" value={ job.ID }/>
+						<input type="hidden" name="patch_row" value="1"/>
+						<input type="hidden" name="privacy" value="private"/>
+						<select class="max-w-full border border-white/20 bg-black px-2 py-1 text-xs" name="account_id" aria-label="YouTube account">
+							for _, account := range accounts {
+								<option value={ account.ID }>{ account.Label }</option>
+							}
+						</select>
+						<label class="flex items-center gap-1 text-xs"><input type="checkbox" name="notify_subscribers" value="true"/> Notify subscribers</label>
+						<label class="flex items-center gap-1 text-xs"><input type="checkbox" name="confirm" value="true"/> Upload again even if the current video is still public</label>
+						<button type="submit" class="btn-secondary btn-sm">Upload</button>
+					</form>
+				}
+			</details>
+		}
+	</article>
+}
+
+templ ExportsFailedRow(job exportq.Job) {
+	<article id={ "job-" + job.ID } data-job-id={ job.ID } tabindex="0" class="flex gap-3 border-l-2 border-red-400 bg-neutral-950 p-3" data-exports-job>
+		if job.PosterURL != "" {
+			<img class="h-16 w-12 shrink-0 object-cover" src={ templ.SafeURL(job.PosterURL) } alt="" loading="lazy"/>
+		} else {
+			<div class="h-16 w-12 shrink-0 bg-white/5"></div>
+		}
+		<div class="min-w-0 flex-1">
+			<p class="text-sm">
+				<strong>{ queueTitle(job) }</strong><span class="text-xs text-white/50">· attempt { fmt.Sprint(job.Attempts) } · </span>@components.StatusBadge(exportJobStatusLabel(job.Status), "negative", nil)
+				<span class="text-xs text-white/50">· { queueDate(job.CreatedAt) }</span>
+			</p>
+			<p class="mt-1 break-words font-mono text-xs text-red-200">{ queueError(job.Error) }</p>
+			if exportCensorPresent(job) {
+				@ExportsCensorBadge(job)
+			}
+			<div class="mt-2 flex flex-wrap items-center gap-2">
+				if exportNeedsAttention(job) {
+					<label class="flex min-w-0 flex-wrap items-center gap-2 text-xs text-white/70">What was fixed <input class="w-56 min-w-0 max-w-full border border-white/20 bg-black px-2 py-1 text-xs" type="text" maxlength="4000" data-exports-retry-reason/></label>
+				}
+				<button class="btn-secondary btn-sm" data-on:click={ "window.RewindExports?.action('/exports/retry','" + job.ID + "',el)" }>Retry</button><button class="btn-secondary btn-sm" type="button" data-on:click={ exportDeleteClick(job.ID) }>Delete</button><button class="btn-secondary btn-sm" data-on:click={ "window.RewindExports?.open('" + job.ID + "')" }>View log</button><a class="btn-secondary btn-sm" href={ templ.SafeURL(exportsProjectURL(job)) }>Open project</a>
+			</div>
+		</div>
+	</article>
+}
+
+templ ExportsDrawer(detail exportq.DetailResult) {
+	<div id="exports-drawer-content">
+		<div class="flex items-center gap-2"><h2 id="exports-drawer-title" class="font-semibold">Export details</h2><span class="flex-1"></span><button class="btn-secondary btn-sm" aria-label="Close details" data-on:click="window.RewindExports?.close()">Close <kbd>Esc</kbd></button></div>
+		<div class="mt-3 flex gap-3">
+			if detail.Job.PosterURL != "" {
+				<img class="h-28 w-16 object-cover" src={ templ.SafeURL(detail.Job.PosterURL) } alt=""/>
+			} else {
+				<div class="h-28 w-16 bg-white/5"></div>
+			}
+			<div class="min-w-0"><p class="break-words text-sm font-semibold">{ queueTitle(detail.Job) }</p><p class="mt-1 text-xs text-white/55">{ queueJobMetadata(detail.Job) }</p><p class="mt-2 break-all font-mono text-xs text-white/40">job { detail.Job.ID } · P{ fmt.Sprint(detail.Job.Priority) } · attempt { fmt.Sprint(detail.Job.Attempts) }</p></div>
+		</div>
+		@ExportsDrawerStatus(detail)
+		<h2 class="mb-2 mt-5 text-xs uppercase tracking-widest text-white/60">Timeline</h2>
+		<ol class="grid gap-2 border-l border-white/15 pl-3 text-xs">
+			for _, event := range detail.Timeline {
+				<li>
+					<time class="text-white/45">{ queueDate(event.At) }</time> <span>{ event.Kind }</span><span class="text-white/60">· { event.Detail }</span><span class="text-white/45">· { event.Author.Name }</span>
+					if event.Author.Kind == "bot" {
+						<span class="ml-1 border border-violet-700 px-1 text-violet-300">BOT</span>
+					}
+				</li>
+			}
+		</ol>
+		@ExportsDrawerLog(detail)
+		<div class="mt-3 flex flex-wrap gap-2">
+			if detail.Job.Status == "queued" || detail.Job.Status == "processing" {
+				<button class="btn-secondary btn-sm text-red-300" data-on:click={ "window.RewindExports?.action('/exports/cancel','" + detail.Job.ID + "')" }>Cancel</button>
+			}
+			if detail.Job.Status == "error" || detail.Job.Status == "cancelled" {
+				if exportNeedsAttention(detail.Job) {
+					<label class="flex min-w-0 flex-wrap items-center gap-2 text-xs text-white/70">What was fixed <input class="w-56 min-w-0 max-w-full border border-white/20 bg-black px-2 py-1 text-xs" type="text" maxlength="4000" data-exports-retry-reason/></label>
+				}
+				<button class="btn-secondary btn-sm" data-on:click={ "window.RewindExports?.action('/exports/retry','" + detail.Job.ID + "',el)" }>Retry</button>
+			}
+			if exportDeletable(detail.Job.Status) {
+				<button class="btn-secondary btn-sm text-red-300" type="button" data-on:click={ exportDeleteClick(detail.Job.ID) }>Delete</button>
+			}
+			<a class="btn-secondary btn-sm" href={ templ.SafeURL(exportsProjectURL(detail.Job)) }>Open project</a><button class="btn-secondary btn-sm" data-on:click={ "navigator.clipboard.writeText('" + detail.Job.ID + "')" }>Copy export ID</button><a class="btn-secondary btn-sm" href={ templ.SafeURL("/exports/job/" + detail.Job.ID + "/log") }>Full log</a>
+		</div>
+		@ExportsCensorDetail(detail.Job)
+		if detail.Job.Status=="queued" {
+			<details class="mt-4 border-t border-white/10 pt-3"><summary class="cursor-pointer text-sm text-white/60">Precise priority</summary><label class="mt-2 flex items-center gap-2 text-sm">Priority <input class="w-24 border border-white/20 bg-black px-2 py-1" type="number" value={ fmt.Sprint(detail.Job.Priority) } min="0" max="1000" title={ exportPriorityHint } data-exports-precise/><button class="btn-secondary btn-sm" data-on:click={ "window.RewindExports?.precise('" + detail.Job.ID + "')" }>Apply</button></label></details>
+		}
+	</div>
+}
+
+templ ExportsDrawerStatus(detail exportq.DetailResult) {
+	<div id="drawer-status">
+		<div class="mt-4 h-1.5 overflow-hidden bg-white/10"><i role="progressbar" aria-valuenow={ queueProgress(detail.Job) } aria-valuemin="0" aria-valuemax="100" style={ "display:block;height:100%;width:" + queueProgress(detail.Job) + "%" } class="bg-blue-400"></i></div>
+		<p class="mt-1 text-xs text-white/55">{ queueProgress(detail.Job) }% · { detail.Job.Stage } · { queueEta(detail.Job.ETASecs) }{ queueStartEstimate(detail.Job) }</p>
+	</div>
+}
+
+templ ExportsDrawerLog(detail exportq.DetailResult) {
+	<div id="drawer-log">
+		<h2 class="mb-2 mt-5 text-xs uppercase tracking-widest text-white/60">Log tail <span class="normal-case tracking-normal">· last { fmt.Sprint(len(detail.LogTail)) } lines · live</span></h2>
+		<pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words border border-white/10 bg-black p-2 font-mono text-xs text-white/70">{ strings.Join(detail.LogTail, "\n") }</pre>
+	</div>
+}
+
+templ ExportsProcessingFragment(view ExportsQueueView) {
+	<div id="exports-processing" class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "processing" {
+				@ExportsProcessingCard(job)
+			}
+		}
+	</div>
+}
+
+templ ExportsQueuedFragment(view ExportsQueueView) {
+	<div id="exports-queued" class="overflow-hidden border border-white/15" data-exports-sortable>
+		for _, job := range view.Result.Jobs {
+			if job.Status == "queued" {
+				@ExportsQueuedRow(job)
+			}
+		}
+	</div>
+}
+
+templ ExportsProcessingRows(view ExportsQueueView) {
+	for _, job := range view.Result.Jobs {
+		if job.Status == "processing" {
+			@ExportsProcessingCard(job)
+		}
+	}
+}
+
+templ ExportsDoneRows(view ExportsQueueView) {
+	for _, job := range view.Result.Jobs {
+		if job.Status == "ready" {
+			@ExportsDoneCard(job, view.Uploads[job.ID], view.YouTubeAccounts)
+		}
+	}
+}
+
+templ ExportsFailedRows(view ExportsQueueView) {
+	for _, job := range view.Result.Jobs {
+		if job.Status == "error" {
+			@ExportsFailedRow(job)
+		}
+	}
+}
+
+templ ExportsCancelledRows(view ExportsQueueView) {
+	for _, job := range view.Result.Jobs {
+		if job.Status == "cancelled" {
+			@ExportsFailedRow(job)
+		}
+	}
+}
+
+templ ExportsPagination(view ExportsQueueView, status, cursor string) {
+	<div id={ "exports-pagination-" + status } class="my-2">
+		if cursor != "" {
+			<a class="block border border-white/15 p-3 text-center text-sm text-white/60" href={ templ.SafeURL(strings.Replace(exportsQueueURL(view, "status", status)+"&cursor="+neturl.QueryEscape(cursor), "/exports?", "/exports/list?", 1)) } data-on:click__prevent={ "$" + exportsLoadedSignal(status) + " += 50; window.RewindExports?.refreshStream(); @get(el.href)" }>Show more</a>
+		}
+	</div>
+}
+
+templ ExportsDoneFragment(view ExportsQueueView) {
+	<div id="exports-done" class="grid gap-2">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "ready" {
+				@ExportsDoneCard(job, view.Uploads[job.ID], view.YouTubeAccounts)
+			}
+		}
+	</div>
+}
+
+templ ExportsFailedFragment(view ExportsQueueView) {
+	<div id="exports-failed" class="grid gap-2">
+		for _, job := range view.Result.Jobs {
+			if job.Status == "error" {
+				@ExportsFailedRow(job)
+			}
+		}
+	</div>
+}
+
+templ ExportsJobFragment(job exportq.Job) {
+	if job.Status == "processing" {
+		@ExportsProcessingCard(job)
+	}
+}
+
+templ ExportsRemoveJob(id string) {
+	<div id={ "job-" + id }></div>
+}
+
+templ ExportsQueueRows(view ExportsQueueView) {
+	for _, job := range view.Result.Jobs {
+		if job.Status == "queued" {
+			@ExportsQueuedRow(job)
+		}
+	}
+}
+
+templ ExportsWorkerStatus(queue exportq.QueueState) {
+	<div id="exports-worker-status" class="mr-auto flex flex-wrap items-baseline gap-2" aria-live="polite">
+		<strong>{ queueWorkerLabel(queue.Paused) }</strong>
+		<span class="text-sm text-white/60">
+			@ExportsCounter("exports-count-active", int64(len(queue.ProcessingIDs)))
+			{ " " }active
+		</span>
+	</div>
+}
+
+templ ExportsWorkerToggle(paused bool) {
+	@components.ButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Class: "w-fit whitespace-nowrap min-w-max", PendingSignal: "_exportsWorkerPending", PendingLabel: "Updating…"}, templ.Attributes{"id": "exports-worker-toggle", "data-paused": fmt.Sprint(paused), "data-on:click": "$exportsWorkerAction = 'toggle'; $paused = el.dataset.paused !== 'true'; @post('/exports/worker')"}) {
+		{ queuePauseLabel(paused) } <kbd>P</kbd>
+	}
+}
+
+templ ExportsConcurrencyValue(concurrency int) {
+	<strong id="exports-concurrency-value" data-exports-concurrency>{ queueConcurrencyValue(concurrency) }</strong>
+}
+
+templ ExportsFrameStatus(queue exportq.QueueState) {
+	<p id="exports-frame-status" class="text-xs text-white/50">
+		Shared worker pool ·
+		@ExportsCounter("exports-count-frames", queue.Lanes["frames"].Queued)
+		{ " " }frames waiting
+	</p>
+}
+
+templ ExportsProjectFilter(view ExportsQueueView) {
+	<select id="exports-project-filter" class="min-w-0 max-w-full border border-white/20 bg-black px-2 py-2" name="project_id" aria-label="Project" data-bind="exportsProject">
+		<option value="">Any project</option>
+		for _, opt := range view.Projects {
+			<option value={ opt.ID } selected?={ view.ProjectID == opt.ID }>{ opt.Name }</option>
+		}
+	</select>
+}
+
+templ ExportsFolderFilter(view ExportsQueueView) {
+	<select id="exports-folder-filter" class="min-w-0 max-w-full border border-white/20 bg-black px-2 py-2" name="folder_id" aria-label="Folder" data-bind="exportsFolder">
+		<option value="">Any folder</option>
+		for _, opt := range view.Folders {
+			<option value={ opt.ID } selected?={ view.FolderID == opt.ID }>{ opt.Name }</option>
+		}
+	</select>
+}
+
+templ ExportsRecentActions(events []exportq.Event) {
+	<div id="exports-recent-actions" class="grid gap-1 text-xs text-white/50">
+		for _, event := range events {
+			<p>
+				<strong class="text-white/75">{ event.Author.Name }</strong> { event.Detail } <time>{ queueDate(event.At) }</time>
+				if event.Author.Kind == "bot" {
+					<span class="ml-1 border border-violet-700 px-1 text-violet-300">BOT</span>
+				}
+			</p>
+		}
+	</div>
+}
+
+templ ExportsRecentActionsError(message string) {
+	<div id="exports-recent-actions" role="alert" class="text-xs text-red-200">{ message }</div>
+}
+
+templ ExportsJobItem(job exportq.Job, upload YouTubeUploadView) {
+	if job.Status == "processing" {
+		@ExportsProcessingCard(job)
+	} else if job.Status == "queued" {
+		@ExportsQueuedRow(job)
+	} else if job.Status == "ready" {
+		@ExportsDoneCard(job, upload, nil)
+	} else {
+		@ExportsFailedRow(job)
+	}
+}
+
+templ ExportAlignNotice(jobID, message string) {
+	<p id={ "job-" + jobID + "-align" } class="px-2 text-xs text-white/70">{ message }</p>
+}
+
+templ ExportUploadNotice(jobID, message string) {
+	<div id={ "job-" + jobID + "-upload" } class="basis-full">
+		<p class="mt-2 text-xs text-white/70">{ message }</p>
+	</div>
+}
+
+templ ExportsError(message string) {
+	@components.ActionFeedback("exports-errors", message, true, templ.Attributes{"class": "mb-3"})
+}
+
+templ ExportsUndoToast(eventID int64, message string) {
+	if eventID == 0 {
+		<div id="exports-toast" class="hidden"></div>
+	} else {
+		<div id="exports-toast" role="status" aria-live="polite" class="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 border border-white/20 bg-white px-4 py-2 font-semibold text-black">
+			<span>{ message }</span><button class="underline" data-on:click={ "$exportsUndoEvent=" + fmt.Sprint(eventID) + "; @post('/exports/undo')" }>Undo</button>
+		</div>
+	}
+}
+
+templ ExportsCountFragment(view ExportsQueueView) {
+	<nav id="exports-tabs" aria-label="Export view" class="mb-3 flex flex-wrap gap-2">
+		<a class={ queueTabClass(exportsBoardName(view) == "queue") } href={ templ.SafeURL("/exports?view=queue&lane=" + view.Lane) } data-on:click__prevent={ exportsViewGet(view, "queue", view.Lane) }>
+			Queue
+			@ExportsCounter("exports-count-tab-processing", view.Result.Totals.QueueCount(view.Lane))
+		</a>
+		<a class={ queueTabClass(exportsBoardName(view) == "history") } href={ templ.SafeURL("/exports?view=history&lane=" + view.Lane) } data-on:click__prevent={ exportsViewGet(view, "history", view.Lane) }>
+			History
+			@ExportsCounter("exports-count-tab-ready", view.Result.Totals.HistoryCount(view.Lane))
+		</a>
+	</nav>
+}
+
+func queueDuration(v *float64) string {
+	if v == nil {
+		return "—"
+	}
+	return fmt.Sprintf("%.0f s", *v)
+}
+func queueEta(v *float64) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprintf(" · ETA %s", time.Duration(*v*float64(time.Second)).Round(time.Second))
+}
+func queueBlockedText(job exportq.Job) string {
+	if text := strings.TrimSpace(job.BlockedReason); text != "" {
+		return text
+	}
+	return strings.TrimSpace(job.WaitReason)
+}
+
+func queueStartEstimate(job exportq.Job) string {
+	if job.EstimatedStartSeconds != nil {
+		seconds := time.Duration(*job.EstimatedStartSeconds * float64(time.Second)).Round(time.Second)
+		return " · starts in " + seconds.String()
+	}
+	if job.EstimatedStartAt != nil {
+		return " · starts ~" + queueDate(*job.EstimatedStartAt)
+	}
+	return ""
+}
+func queueElapsed(job exportq.Job) string {
+	if job.StartedAt == nil {
+		return ""
+	}
+	return " · elapsed " + time.Since(*job.StartedAt).Round(time.Second).String()
+}
+func queueBytes(v int64) string {
+	if v <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f MB", float64(v)/1024/1024)
+}
+func queueLUFS(v *float64) string {
+	if v == nil {
+		return "— LUFS"
+	}
+	return fmt.Sprintf("%.1f LUFS", *v)
+}
+func queueError(v string) string {
+	if len(v) > 300 {
+		return v[:300]
+	}
+	return v
+}
+func exportsProjectURL(j exportq.Job) string {
+	if j.ProjectID == nil {
+		return "/stitch"
+	}
+	return "/stitch/" + *j.ProjectID
+}
+func exportsDownloadURL(j exportq.Job) string { return "/api/stitch/" + j.ID + "/download" }

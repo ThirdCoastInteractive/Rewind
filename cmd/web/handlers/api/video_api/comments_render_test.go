@@ -160,13 +160,13 @@ func TestVideoCard_SearchMatchDetails(t *testing.T) {
 		SearchMatchTranscript:    true,
 		SearchMatchSnippet:       "the host talks about redbar right here",
 		SearchMatchSnippetSource: "transcript",
-	}))
+	}, false))
 
 	mustContain(t, html,
 		"data-search-match-details",
 		`data-search-match-source="comment"`,
 		`data-search-match-source="transcript"`,
-		"Transcript:",
+		"?section=transcript#watch-explore",
 		"the host talks about redbar right here",
 	)
 }
@@ -175,7 +175,7 @@ func TestVideoCard_NoSearchDetailsWithoutMatch(t *testing.T) {
 	html := renderComp(t, templates.VideoCard(&db.ListVideosPaginatedRow{
 		Title: "A normal library card",
 		Media: "file",
-	}))
+	}, false))
 
 	mustNotContain(t, html, "data-search-match-details", "data-search-match-snippet")
 }

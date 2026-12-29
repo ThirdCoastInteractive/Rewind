@@ -11,6 +11,7 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
+
 // HandleSeekVTT serves GET /videos/:id/seek/levels/:level/seek.vtt, returning the WebVTT cue file for seek thumbnails.
 func HandleSeekVTT(sm *auth.SessionManager, dbc *db.DatabaseConnection, fs *fileserver.FileServer) echo.HandlerFunc {
 	return func(c echo.Context) error {

@@ -16,20 +16,22 @@ WITH q AS (
 video_hits AS (
   SELECT v.id AS video_id, ts_rank_cd(v.search, q.tsq) AS rank
   FROM videos v, q
-  WHERE v.search @@ q.tsq
+  WHERE v.deleted_at IS NULL AND v.search @@ q.tsq
 ),
 comment_hits AS (
   SELECT vc.video_id AS video_id, max(ts_rank_cd(vc.search, q.tsq)) AS rank
-  FROM video_comments vc, q
+  FROM video_comments vc
   JOIN videos v ON v.id = vc.video_id
-  WHERE vc.search @@ q.tsq
+  CROSS JOIN q
+  WHERE v.deleted_at IS NULL AND vc.search @@ q.tsq
   GROUP BY vc.video_id
 ),
 transcript_hits AS (
   SELECT vt.video_id AS video_id, max(ts_rank_cd(vt.search, q.tsq)) AS rank
-  FROM video_transcripts vt, q
+  FROM video_transcripts vt
   JOIN videos v ON v.id = vt.video_id
-  WHERE vt.search @@ q.tsq
+  CROSS JOIN q
+  WHERE v.deleted_at IS NULL AND vt.search @@ q.tsq
   GROUP BY vt.video_id
 ),
 hits AS (
@@ -44,9 +46,10 @@ ranked AS (
   FROM hits
   GROUP BY video_id
 )
-SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id
+SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id, v.availability, v.availability_at, v.transcript_coverage, v.protected, v.show_creator_id, v.deleted_at, v.purge_after, v.automation_hold, v.playable_through, v.ingest_open, v.episode_ready_eligible_at, v.comment_lexemes, v.storage_purge_claimed_at
 FROM ranked r
 JOIN videos v ON v.id = r.video_id
+WHERE v.deleted_at IS NULL
 ORDER BY r.rank DESC, v.created_at DESC
 LIMIT $2
 OFFSET $1
@@ -66,20 +69,22 @@ type SearchVideosParams struct {
 //	video_hits AS (
 //	  SELECT v.id AS video_id, ts_rank_cd(v.search, q.tsq) AS rank
 //	  FROM videos v, q
-//	  WHERE v.search @@ q.tsq
+//	  WHERE v.deleted_at IS NULL AND v.search @@ q.tsq
 //	),
 //	comment_hits AS (
 //	  SELECT vc.video_id AS video_id, max(ts_rank_cd(vc.search, q.tsq)) AS rank
-//	  FROM video_comments vc, q
+//	  FROM video_comments vc
 //	  JOIN videos v ON v.id = vc.video_id
-//	  WHERE vc.search @@ q.tsq
+//	  CROSS JOIN q
+//	  WHERE v.deleted_at IS NULL AND vc.search @@ q.tsq
 //	  GROUP BY vc.video_id
 //	),
 //	transcript_hits AS (
 //	  SELECT vt.video_id AS video_id, max(ts_rank_cd(vt.search, q.tsq)) AS rank
-//	  FROM video_transcripts vt, q
+//	  FROM video_transcripts vt
 //	  JOIN videos v ON v.id = vt.video_id
-//	  WHERE vt.search @@ q.tsq
+//	  CROSS JOIN q
+//	  WHERE v.deleted_at IS NULL AND vt.search @@ q.tsq
 //	  GROUP BY vt.video_id
 //	),
 //	hits AS (
@@ -94,9 +99,10 @@ type SearchVideosParams struct {
 //	  FROM hits
 //	  GROUP BY video_id
 //	)
-//	SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id
+//	SELECT v.id, v.created_at, v.updated_at, v.src, v.archived_by, v.title, v.info, v.comments, v.video_path, v.thumbnail_path, v.description, v.tags, v.uploader, v.uploader_id, v.channel_id, v.upload_date, v.duration_seconds, v.view_count, v.like_count, v.thumb_gradient_start, v.thumb_gradient_end, v.thumb_gradient_angle, v.file_hash, v.file_size, v.assets_status, v.search, v.probe_data, v.comments_checked_at, v.channel_url, v.uploader_url, v.channel_row_id, v.format, v.metadata_refreshed_at, v.links_harvested_at, v.media, v.subtitle_state, v.subtitle_checked_at, v.subtitle_last_error, v.transcript_version, v.comment_count, v.tenant_id, v.availability, v.availability_at, v.transcript_coverage, v.protected, v.show_creator_id, v.deleted_at, v.purge_after, v.automation_hold, v.playable_through, v.ingest_open, v.episode_ready_eligible_at, v.comment_lexemes, v.storage_purge_claimed_at
 //	FROM ranked r
 //	JOIN videos v ON v.id = r.video_id
+//	WHERE v.deleted_at IS NULL
 //	ORDER BY r.rank DESC, v.created_at DESC
 //	LIMIT $2
 //	OFFSET $1
@@ -151,6 +157,19 @@ func (q *Queries) SearchVideos(ctx context.Context, arg *SearchVideosParams) ([]
 			&i.TranscriptVersion,
 			&i.CommentCount,
 			&i.TenantID,
+			&i.Availability,
+			&i.AvailabilityAt,
+			&i.TranscriptCoverage,
+			&i.Protected,
+			&i.ShowCreatorID,
+			&i.DeletedAt,
+			&i.PurgeAfter,
+			&i.AutomationHold,
+			&i.PlayableThrough,
+			&i.IngestOpen,
+			&i.EpisodeReadyEligibleAt,
+			&i.CommentLexemes,
+			&i.StoragePurgeClaimedAt,
 		); err != nil {
 			return nil, err
 		}

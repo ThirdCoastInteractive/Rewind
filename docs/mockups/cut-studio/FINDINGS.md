@@ -1,3 +1,5 @@
+> Historical design. Not the install or the running stack.
+
 # Cut / Stitch: inspection and proposed editor
 
 Inspected September 8, 2026. This is a design proposal, not an implemented editor upgrade.

@@ -8,7 +8,7 @@ templ Upload(username string) {
 		@Container("") {
 			<div class="mb-4">
 				<h1 class="page-heading text-xl tracking-tight mb-0.5">Upload Video</h1>
-				<p class="text-xs font-mono text-white/60">Upload a local video file to your archive</p>
+				<p class="text-xs font-sans text-white/60">Upload a local video file to your archive</p>
 			</div>
 			<div
 				id="upload-zone"
@@ -20,11 +20,14 @@ templ Upload(username string) {
 			>
 				<div id="upload-prompt">
 					<i class="fa-sharp fa-solid fa-cloud-arrow-up text-4xl text-white/20 mb-3" aria-hidden="true"></i>
-					<p class="font-mono text-sm text-white/60 mb-1">Drag & drop video files here</p>
-					<p class="font-mono text-xs text-white/40">or click to browse</p>
-					<p class="font-mono text-xs text-white/30 mt-2">
+					<p class="font-sans text-sm text-white/60 mb-1">Drag & drop video files here</p>
+					<p class="font-sans text-xs text-white/40">or click to browse</p>
+					<p class="font-sans text-xs text-white/30 mt-2">
 						MP4, MKV, WebM, AVI, MOV, FLV, WMV, MPG, and more
 					</p>
+					if !liveProduct {
+						<p class="font-sans text-xs text-white/30">Large files upload in parts and resume if you drop the same file again</p>
+					}
 				</div>
 				<input
 					type="file"
@@ -91,6 +94,11 @@ templ Upload(username string) {
 				if (!total) return;
 				const pct = (loaded / total * 100).toFixed(0);
 				card.querySelector('.upload-progress').style.width = pct + '%';
+				const status = card.querySelector('.upload-status');
+				if (!status) return;
+				const label = status.textContent || '';
+				if (label === 'Failed' || label === 'Error' || label === 'Queued' || label === 'Done') return;
+				status.textContent = pct + '%';
 			}
 
 			function markUploadFailed(card, label, detail) {
@@ -98,11 +106,11 @@ templ Upload(username string) {
 				const status = card.querySelector('.upload-status');
 				bar.classList.remove('bg-white');
 				bar.classList.add('bg-red-500');
-				bar.style.width = '100%';
+				if (!bar.style.width || bar.style.width === '0%') bar.style.width = '100%';
 				status.textContent = label;
 				if (!detail) return;
 				const err = document.createElement('p');
-				err.className = 'font-mono text-xs text-white/40 mt-1';
+				err.className = 'font-sans text-xs text-white/40 mt-1';
 				err.textContent = detail;
 				card.querySelector('.flex-1').appendChild(err);
 			}
@@ -262,7 +270,7 @@ templ Upload(username string) {
 					markUploadDone(card);
 					const link = document.createElement('a');
 					link.href = '/videos/' + encodeURIComponent(created.videoId);
-					link.className = 'font-mono text-xs text-white/40 hover:text-white underline mt-1 inline-block';
+					link.className = 'font-sans text-xs text-white/40 hover:text-white underline mt-1 inline-block';
 					link.textContent = 'View video →';
 					card.querySelector('.flex-1').appendChild(link);
 					return created.videoId;
@@ -282,10 +290,10 @@ templ Upload(username string) {
 				card.innerHTML = `
 					<div class="flex items-center justify-between mb-2">
 						<div class="flex-1 min-w-0">
-							<p class="font-mono text-sm text-white truncate">${file.name}</p>
-							<p class="font-mono text-xs text-white/40">${formatBytes(file.size)}</p>
+							<p class="font-sans text-sm text-white truncate">${file.name}</p>
+							<p class="font-sans text-xs text-white/40">${formatBytes(file.size)}</p>
 						</div>
-						<span class="upload-status font-mono text-xs uppercase tracking-wider text-white/60 ml-3">Uploading…</span>
+						<span class="upload-status font-sans text-xs uppercase tracking-wider text-white/60 ml-3">Uploading…</span>
 					</div>
 					<div class="w-full h-1 bg-white/10">
 						<div class="upload-progress h-full bg-white transition-all duration-200" style="width: 0%"></div>
@@ -295,69 +303,216 @@ templ Upload(username string) {
 				return card;
 			}
 
-			function uploadFile(file) {
-				const card = createUploadCard(file);
+			const UPLOAD_RESUME_KEY = 'rewind.tus.v1';
+			const activeArchiveUploads = new Set();
 
-				const form = new FormData();
-				form.append('file', file);
+			function uploadFileKey(file) {
+				return file.name + '\0' + file.size + '\0' + file.lastModified;
+			}
 
-				const xhr = new XMLHttpRequest();
-				xhr.open('POST', '/api/upload');
+			function loadUploadResumes() {
+				try {
+					const parsed = JSON.parse(localStorage.getItem(UPLOAD_RESUME_KEY) || '{}');
+					return parsed && typeof parsed === 'object' ? parsed : {};
+				} catch (e) {
+					return {};
+				}
+			}
 
-				xhr.upload.onprogress = (e) => {
-					if (e.lengthComputable) {
-						const pct = (e.loaded / e.total * 100).toFixed(0);
-						const bar = card.querySelector('.upload-progress');
-						bar.style.width = pct + '%';
+			function saveUploadResume(file, rec) {
+				try {
+					const all = loadUploadResumes();
+					const key = uploadFileKey(file);
+					all[key] = rec;
+					const keys = Object.keys(all);
+					while (keys.length > 20) {
+						const drop = keys.find((item) => item !== key);
+						if (!drop) break;
+						delete all[drop];
+						keys.splice(keys.indexOf(drop), 1);
 					}
-				};
+					localStorage.setItem(UPLOAD_RESUME_KEY, JSON.stringify(all));
+				} catch (e) {}
+			}
 
-				xhr.onload = () => {
-					const bar = card.querySelector('.upload-progress');
-					const status = card.querySelector('.upload-status');
+			function clearUploadResume(file) {
+				try {
+					const all = loadUploadResumes();
+					delete all[uploadFileKey(file)];
+					localStorage.setItem(UPLOAD_RESUME_KEY, JSON.stringify(all));
+				} catch (e) {}
+			}
 
-					if (xhr.status === 200) {
-						bar.style.width = '100%';
-						status.textContent = 'Queued';
-						status.classList.remove('text-white/60');
-						status.classList.add('text-white');
-						card.classList.remove('border-white/10');
-						card.classList.add('border-white/20');
-
+			async function pumpTus(card, file, location, offset) {
+				let misses = 0;
+				while (offset < file.size) {
+					const end = Math.min(offset + TUS_CHUNK_BYTES, file.size);
+					let xhr = null;
+					try {
+						xhr = await patchChunk(location, offset, file.slice(offset, end), (loaded) => {
+							setUploadProgress(card, offset + loaded, file.size);
+						});
+					} catch (e) {
+						xhr = null;
+					}
+					if (!xhr || xhr.status === 409) {
+						misses++;
+						if (misses > TUS_RESUME_ATTEMPTS) {
+							markUploadFailed(card, xhr ? 'Failed' : 'Error', 'Connection lost. Drop this file again to resume.');
+							return -1;
+						}
 						try {
-							const resp = JSON.parse(xhr.responseText);
+							offset = await readUploadOffset(location);
+						} catch (e) {
+							markUploadFailed(card, 'Error', 'Connection lost. Drop this file again to resume.');
+							return -1;
+						}
+						if (offset > file.size) {
+							markUploadFailed(card, 'Failed', 'Upload failed');
+							return -1;
+						}
+						setUploadProgress(card, offset, file.size);
+						continue;
+					}
+					if (xhr.status < 200 || xhr.status >= 300) {
+						let detail = 'Upload failed';
+						try {
+							const resp = JSON.parse(xhr.responseText || '');
+							if (resp && resp.error) detail = String(resp.error);
+						} catch (e) {}
+						markUploadFailed(card, 'Failed', detail);
+						return -1;
+					}
+					const headerOffset = parseInt(xhr.getResponseHeader('Upload-Offset') || '', 10);
+					const next = Number.isFinite(headerOffset) ? headerOffset : end;
+					if (next <= offset) {
+						markUploadFailed(card, 'Failed', 'Upload failed');
+						return -1;
+					}
+					misses = 0;
+					offset = next;
+					setUploadProgress(card, offset, file.size);
+				}
+				return offset;
+			}
+
+			function uploadFile(file) {
+				const key = uploadFileKey(file);
+				if (activeArchiveUploads.has(key)) return;
+				activeArchiveUploads.add(key);
+				uploadArchiveFile(file).finally(() => activeArchiveUploads.delete(key));
+			}
+
+			async function uploadArchiveFile(file) {
+				const card = createUploadCard(file);
+				const status = card.querySelector('.upload-status');
+				try {
+					let rec = loadUploadResumes()[uploadFileKey(file)] || null;
+					let offset = 0;
+					if (rec && rec.location && rec.videoId) {
+						try {
+							const head = await fetch(rec.location, {
+								method: 'HEAD',
+								cache: 'no-store',
+								headers: { 'Tus-Resumable': '1.0.0' },
+							});
+							if (head.status === 404) {
+								clearUploadResume(file);
+								rec = null;
+							} else if (!head.ok) {
+								markUploadFailed(card, 'Error', 'Could not resume. Drop this file again.');
+								return;
+							} else {
+								offset = parseInt(head.headers.get('Upload-Offset') || '', 10);
+								if (!Number.isFinite(offset) || offset < 0 || offset > file.size) throw new Error('offset');
+								if (offset > 0) status.textContent = 'Resuming…';
+								setUploadProgress(card, offset, file.size);
+							}
+						} catch (e) {
+							markUploadFailed(card, 'Error', 'Connection lost. Drop this file again to resume.');
+							return;
+						}
+					}
+					if (!rec || !rec.videoId || !rec.uploadUrl) {
+						const createdRes = await fetch('/api/uploads', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ filename: file.name }),
+						});
+						if (!createdRes.ok) {
+							markUploadFailed(card, 'Failed', (await readError(createdRes)) || 'Upload failed');
+							return;
+						}
+						const created = await createdRes.json();
+						if (!created.uploadUrl || !created.videoId || !created.key) {
+							markUploadFailed(card, 'Failed', 'Upload failed');
+							return;
+						}
+						rec = { videoId: created.videoId, uploadUrl: created.uploadUrl, key: created.key, location: '' };
+						saveUploadResume(file, rec);
+					}
+					if (!rec.location) {
+						const createRes = await fetch(rec.uploadUrl, {
+							method: 'POST',
+							cache: 'no-store',
+							headers: {
+								'Tus-Resumable': '1.0.0',
+								'Upload-Length': String(file.size),
+								'Upload-Metadata': tusMetadata(rec.key || rec.videoId, file.name),
+							},
+						});
+						if (!createRes.ok) {
+							markUploadFailed(card, 'Failed', (await readError(createRes)) || 'Upload failed');
+							return;
+						}
+						const loc = createRes.headers.get('Location');
+						if (!loc) {
+							markUploadFailed(card, 'Failed', 'Upload failed');
+							return;
+						}
+						rec.location = resolveLocation(rec.uploadUrl, loc);
+						const existing = parseInt(createRes.headers.get('Upload-Offset') || '0', 10);
+						if (Number.isFinite(existing) && existing >= 0 && existing <= file.size) offset = existing;
+						saveUploadResume(file, rec);
+						if (offset > 0) status.textContent = 'Resuming…';
+						setUploadProgress(card, offset, file.size);
+					}
+					offset = await pumpTus(card, file, rec.location, offset);
+					if (offset < 0) return;
+					if (offset !== file.size) {
+						markUploadFailed(card, 'Failed', 'Upload failed');
+						return;
+					}
+					const doneRes = await fetch('/api/uploads/' + encodeURIComponent(rec.videoId) + '/complete', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ filename: file.name }),
+					});
+					if (!doneRes.ok) {
+						markUploadFailed(card, 'Failed', (await readError(doneRes)) || 'Upload failed');
+						return;
+					}
+					clearUploadResume(file);
+					const bar = card.querySelector('.upload-progress');
+					bar.style.width = '100%';
+					status.textContent = 'Queued';
+					status.classList.remove('text-white/60');
+					status.classList.add('text-white');
+					card.classList.remove('border-white/10');
+					card.classList.add('border-white/20');
+					try {
+						const resp = await doneRes.json();
+						if (resp.download_job_id) {
 							const link = document.createElement('a');
 							link.href = '/jobs/' + resp.download_job_id;
-							link.className = 'font-mono text-xs text-white/40 hover:text-white underline mt-1 inline-block';
+							link.className = 'font-sans text-xs text-white/40 hover:text-white underline mt-1 inline-block';
 							link.textContent = 'View job →';
 							card.querySelector('.flex-1').appendChild(link);
-						} catch (e) {}
-					} else {
-						bar.classList.remove('bg-white');
-						bar.classList.add('bg-red-500');
-						bar.style.width = '100%';
-						status.textContent = 'Failed';
-
-						try {
-							const resp = JSON.parse(xhr.responseText);
-							const err = document.createElement('p');
-							err.className = 'font-mono text-xs text-white/40 mt-1';
-							err.textContent = resp.error || 'Upload failed';
-							card.querySelector('.flex-1').appendChild(err);
-						} catch (e) {}
-					}
-				};
-
-				xhr.onerror = () => {
-					const bar = card.querySelector('.upload-progress');
-					const status = card.querySelector('.upload-status');
-					bar.classList.remove('bg-white');
-					bar.classList.add('bg-red-500');
-					bar.style.width = '100%';
-					status.textContent = 'Error';
-				};
-
-				xhr.send(form);
+						}
+					} catch (e) {}
+				} catch (e) {
+					markUploadFailed(card, 'Error', 'Connection lost. Drop this file again to resume.');
+				}
 			}
 		</script>
 	}

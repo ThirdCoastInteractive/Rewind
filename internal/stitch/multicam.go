@@ -2,6 +2,7 @@ package stitch
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -10,7 +11,8 @@ const (
 	maxCameraShots = 200
 )
 
-// CameraCrop is a named crop region matching Cut's crop JSON.
+// CameraCrop is a named rectangle in normalized source coordinates. X and Y
+// locate the top-left corner; Cut uses a center point for its crop coordinates.
 type CameraCrop struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
@@ -22,11 +24,58 @@ type CameraCrop struct {
 }
 
 // CameraShot is one multicam shot; times are clip-relative seconds (0 = clip in-point).
+// CropName resolves against CameraCrop.Name when CropID is empty.
+// Crop is an inline keyframe region stored onto the segment before the shot is kept.
 type CameraShot struct {
 	CropID        string                `json:"crop_id"`
+	CropName      string                `json:"crop_name,omitempty"`
+	Crop          *CameraCrop           `json:"crop,omitempty"`
 	Start         float64               `json:"start"`
 	End           float64               `json:"end"`
 	TransitionOut *CameraShotTransition `json:"transition_out,omitempty"`
+}
+
+// resolveCameraShots turns crop_name and inline crops into crop ids.
+func resolveCameraShots(crops []CameraCrop, shots []CameraShot) ([]CameraCrop, []CameraShot, error) {
+	if crops == nil {
+		crops = []CameraCrop{}
+	}
+	for i := range shots {
+		shot := &shots[i]
+		if shot.Crop != nil {
+			crop := *shot.Crop
+			if crop.ID == "" {
+				crop.ID = newID()
+			}
+			found := false
+			for _, existing := range crops {
+				if existing.ID == crop.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				crops = append(crops, crop)
+			}
+			shot.CropID = crop.ID
+			shot.Crop = nil
+		}
+		if shot.CropID == "" && strings.TrimSpace(shot.CropName) != "" {
+			name := strings.TrimSpace(shot.CropName)
+			id := ""
+			for _, crop := range crops {
+				if strings.TrimSpace(crop.Name) == name {
+					id = crop.ID
+					break
+				}
+			}
+			if id == "" {
+				return crops, shots, fmt.Errorf("shot[%d]: crop name %q not found", i, name)
+			}
+			shot.CropID = id
+		}
+	}
+	return crops, shots, nil
 }
 
 // CameraShotTransition describes the handoff to the next shot.

@@ -12,6 +12,7 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
+
 // HandleThumbnail serves GET /videos/:id/thumbnail, returning the video thumbnail image at the requested size.
 func HandleThumbnail(sm *auth.SessionManager, dbc *db.DatabaseConnection, fs *fileserver.FileServer) echo.HandlerFunc {
 	return func(c echo.Context) error {

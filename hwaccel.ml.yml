@@ -1,0 +1,25 @@
+# Rewind ML profiles. The image suffix in docker-compose.yml selects the
+# matching profile. Only the CUDA worker needs a GPU.
+services:
+  ml:
+    environment:
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      OLLAMA_LLM_LIBRARY: ${OLLAMA_LLM_LIBRARY:-}
+      VISION_DEVICE: ${VISION_DEVICE:-cpu}
+      TEXTCLS_DEVICE: ${TEXTCLS_DEVICE:-cpu}
+      ML_RUNTIME: ${ML_RUNTIME:-runtime-cpu}
+
+  ml-cuda:
+    environment:
+      WHISPER_DEVICE: cuda
+      ML_RUNTIME: runtime-cuda
+      OLLAMA_LLM_LIBRARY: ${OLLAMA_LLM_LIBRARY:-cuda_v12}
+      VISION_DEVICE: cuda
+      TEXTCLS_DEVICE: cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

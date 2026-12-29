@@ -28,7 +28,7 @@ func writeSnapshotFonts(fonts []stitch.FontReference) (string, error) {
 		if name == "" {
 			name = fmt.Sprintf("font-%d", i)
 		}
-		if err := os.WriteFile(filepath.Join(dir, name+".ttf"), font.Data, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%d.ttf", name, i)), font.Data, 0o600); err != nil {
 			os.RemoveAll(dir)
 			return "", err
 		}

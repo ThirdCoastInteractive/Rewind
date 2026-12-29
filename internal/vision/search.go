@@ -2,8 +2,10 @@ package vision
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/db"
@@ -39,9 +41,22 @@ func ModelReady(ctx context.Context, q *db.Queries, c *Client, name string) (Mod
 		return Model{}, e
 	}
 	for _, m := range caps.Models {
-		if m.Name == name && m.Ready && m.Dimensions == 512 && m.Fingerprint != "" {
+		if m.Name != name {
+			continue
+		}
+		if m.Ready && m.Dimensions == 512 && m.Fingerprint != "" {
 			e = q.RegisterEmbeddingModel(ctx, &db.RegisterEmbeddingModelParams{ID: m.Fingerprint, Name: m.Name, Revision: m.Revision, Recipe: m.Recipe, License: m.License})
 			return m, e
+		}
+		if m.Cause == "model_unreadable" || strings.Contains(m.Error, "cause=model_unreadable") {
+			msg := m.Error
+			if msg == "" {
+				msg = "cause=model_unreadable"
+			}
+			if !strings.Contains(msg, "waiting_model") {
+				msg = "waiting_model: " + msg
+			}
+			return Model{}, errors.New(msg)
 		}
 	}
 	return Model{}, fmt.Errorf("waiting_model: %s is not installed", name)
@@ -123,7 +138,7 @@ func Search(ctx context.Context, dbc *db.DatabaseConnection, owner pgtype.UUID, 
 			if e != nil {
 				return nil, e
 			}
-			if frames.Fingerprint(a) != fingerprint {
+			if !frames.Describes(a, fingerprint) {
 				return nil, fmt.Errorf("frame asset changed; inspect it again")
 			}
 			fs, e := frames.Default.Get(ctx, a, []float64{t}, quality, 960)

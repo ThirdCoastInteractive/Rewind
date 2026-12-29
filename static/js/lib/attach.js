@@ -49,8 +49,8 @@ export const AttachMixin = {
     });
     this.video.addEventListener('ended', () => {
       if (this.transportLoopEnabled) {
-        this.video.currentTime = 0;
-        this.video.play().catch(() => {});
+        this.seekMedia(0);
+        this.transportPlay();
         return;
       }
       this.renderPlaySelectionButton();
@@ -69,7 +69,7 @@ export const AttachMixin = {
       if (!this.video || !isFiniteNumber(this.duration) || this.duration <= 0) return;
       const t = timeFromEvent(this.overviewEl, e, this.overviewStart, this.overviewEnd);
       this.workHeadTime = clamp(t, 0, this.duration);
-      this.video.currentTime = clamp(t, 0, this.duration);
+      this.seekMedia(clamp(t, 0, this.duration));
     });
 
     // Prevent default middle-click behavior (auto-scroll)
@@ -233,15 +233,16 @@ export const AttachMixin = {
       if (!isFiniteNumber(this.duration) || this.duration <= 0) return;
       e.preventDefault();
 
-      // Middle-click or Alt+Left: start drag-to-pan
-      if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      // Middle-click pans. Shift inverts silence snap, so a left-drag with
+      // Shift still edits instead of panning.
+      if (e.button === 1) {
         this.drag = { type: 'work-pan', subMode: null, anchor: null, startX: e.clientX, startY: null, origStart: this.workStart, origEnd: this.workEnd, clipId: null, trimSide: null, hitTest: null, didDrag: false, didMove: false };
         this.suppressNextWorkClick = true;
         setDragCursor('grabbing');
         return;
       }
 
-      const t = this.snapTime(timeFromEvent(this.workEl, e, this.workStart, this.workEnd), e);
+      const { raw, snapped: t } = this.pointerTimes(e, this.workEl, this.workStart, this.workEnd);
       this.workHeadTime = clamp(t, 0, this.duration);
 
       // Check for clip bar edge trim on the selected clip
@@ -254,7 +255,7 @@ export const AttachMixin = {
             const clip = this.findClipByID(clipId);
             if (clip && isFiniteNumber(clip.startTs) && isFiniteNumber(clip.endTs)) {
               this.drag = {
-                type: 'clip-trim', subMode: null, anchor: t,
+                type: 'clip-trim', subMode: null, anchor: t, rawAnchor: raw,
                 startX: e.clientX, startY: e.clientY,
                 origStart: clip.startTs, origEnd: clip.endTs,
                 clipId: clipId, trimSide: trimHit,
@@ -276,7 +277,7 @@ export const AttachMixin = {
       }
 
       this.drag = {
-        type: 'work-pending', subMode: null, anchor: t,
+        type: 'work-pending', subMode: null, anchor: t, rawAnchor: raw,
         startX: e.clientX, startY: e.clientY,
         origStart: null, origEnd: null,
         clipId: null, trimSide: null,
@@ -293,7 +294,7 @@ export const AttachMixin = {
       if (!this.video || !isFiniteNumber(this.duration) || this.duration <= 0) return;
       const t = this.snapTime(timeFromEvent(this.workEl, e, this.workStart, this.workEnd), e);
       this.workHeadTime = clamp(t, 0, this.duration);
-      this.video.currentTime = clamp(t, 0, this.duration);
+      this.seekMedia(clamp(t, 0, this.duration));
     });
 
     this.workEl.addEventListener('mouseleave', () => this.seekThumbs.hideTooltip('work'));
@@ -410,7 +411,11 @@ export const AttachMixin = {
       this.btnZoomOut.addEventListener('click', () => this.zoomWorkWindow(1.25));
     }
     if (this.btnToggleFilmstrip) {
+      this.btnToggleFilmstrip.setAttribute('aria-pressed', String(this.showFilmstrip));
       this.btnToggleFilmstrip.addEventListener('click', () => this.toggleFilmstrip());
+    }
+    if (this.snapToggleEl) {
+      this.snapToggleEl.addEventListener('click', () => this.toggleSilenceSnap());
     }
 
     // Transport controls

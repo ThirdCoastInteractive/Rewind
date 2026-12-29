@@ -1,165 +1,360 @@
 package templates
 
-import "strconv"
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+	"thirdcoast.systems/rewind/pkg/audiobeds"
+)
 
-templ StitchWorkspacePage(projectID, username string, readOnly bool) {
+// StitchWorkspacePreviewPending labels the preview while the event stream prepares it.
+const StitchWorkspacePreviewPending = "Preparing preview…"
+
+templ StitchWorkspacePage(projectID, username string, readOnly bool, revision int64, width, height int, initialStyle stitch.CaptionStyle, initialCaptionID string, fonts []string, presets []StitchCaptionPresetOption, timeline stitch.Timeline, previewError, censorConfig string, snapshot stitch.Snapshot, history []stitch.Event, parentID, parentTitle, youtubeID string, uploads []YouTubeUploadView, operationKey string) {
 	@LayoutFullscreen("Stitch", username) {
-		@StitchWorkspace(projectID, readOnly)
+		@StitchWorkspace(projectID, readOnly, revision, width, height, initialStyle, initialCaptionID, fonts, presets, timeline, previewError, censorConfig, snapshot, history, parentID, parentTitle, youtubeID, uploads, operationKey)
 	}
 }
 
 // StitchWorkspace renders the real-time Stitch non-linear editing workspace.
-// The document and revision are loaded by stitch-workspace.js from the project API.
-templ StitchWorkspace(projectID string, readOnly bool) {
+// The document and revision are rendered by the server and patched over SSE.
+templ StitchWorkspace(projectID string, readOnly bool, revision int64, width, height int, initialStyle stitch.CaptionStyle, initialCaptionID string, fonts []string, presets []StitchCaptionPresetOption, timeline stitch.Timeline, previewError, censorConfig string, snapshot stitch.Snapshot, history []stitch.Event, parentID, parentTitle, youtubeID string, uploads []YouTubeUploadView, operationKey string) {
 	<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/stitch-workspace.css") }/>
-	<div class="stitch-workspace" data-stitch-workspace data-project-id={ projectID } data-readonly={ strconv.FormatBool(readOnly) }>
+	<div
+		class="stitch-workspace"
+		data-stitch-workspace
+		data-project-id={ projectID }
+		data-readonly={ strconv.FormatBool(readOnly) }
+		data-signals={ fmt.Sprintf("{expected_revision:%d, action:'', target_id:'', text:'', title:'', start_seconds:0, end_seconds:0, delta_us:0, active_tab:(['edit','sources','captions','layers','assist','youtube','settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'edit'), tools_open:['edit','sources','captions','layers','assist','youtube','settings'].includes(location.hash.slice(1)) || matchMedia('(min-width: 801px)').matches}", revision) }
+		data-class:tools-open="$tools_open"
+		data-on:hashchange__window="const tool = location.hash.slice(1); if (tool === 'exports') { const dialog = el.querySelector('[data-export-dialog]'); if (dialog && !dialog.open) dialog.showModal() } else { $active_tab = ['edit','sources','captions','layers','assist','youtube','settings'].includes(tool) ? tool : 'edit'; $tools_open = ['edit','sources','captions','layers','assist','youtube','settings'].includes(tool) || matchMedia('(min-width: 801px)').matches; if (tool === 'settings') el.querySelector('#stitch-settings-panel')?.setAttribute('open', '') }"
+	>
+		<div class="sr-only" data-init={ fmt.Sprintf("@get('/api/stitch/projects/%s/events', {filterSignals:{include:/^$/}, retry:'always', openWhenHidden:false})", projectID) }></div>
 		<header class="stitch-topbar">
-			<a href="/stitch" class="stitch-back" title="Back to STITCH"><i class="fa-sharp fa-solid fa-arrow-left" aria-hidden="true"></i> STITCH</a>
-			<span class="stitch-project-id" data-project-label>PROJECT</span>
-			if readOnly {
-				<span class="stitch-readonly-flag">View only</span>
-			}
-			<div class="stitch-doc-state" role="status" aria-live="polite"><span data-sync-state>Loading…</span><span data-revision></span></div>
+			<a href="/stitch" class="stitch-back" aria-label="Back to Projects"><i class="fa-sharp fa-solid fa-arrow-left" aria-hidden="true"></i> Projects</a>
+			@StitchWorkspaceTitle(snapshot.Document.Title)
+			@StitchEditorDocState(revision)
 			<div class="stitch-top-actions">
-				<button type="button" class="stitch-button" data-action="undo" disabled title="Undo"><i class="fa-sharp fa-solid fa-rotate-left" aria-hidden="true"></i></button>
-				<button type="button" class="stitch-button" data-action="redo" disabled title="Redo"><i class="fa-sharp fa-solid fa-rotate-right" aria-hidden="true"></i></button>
-				<button type="button" class="stitch-button" data-action="history">History</button>
-				<button type="button" class="stitch-button stitch-button-primary" data-action="export">Export</button>
-			</div>
-		</header>
-		<div class="stitch-shell">
-			<aside class="stitch-sidebar" aria-label="Workspace tools">
-				<section class="stitch-inspector" data-conflict hidden role="alert">
-					<p data-conflict-message></p>
-					<div class="stitch-inspector-actions">
-						<button type="button" data-action="reload-latest">Reload latest</button>
-						<button type="button" data-action="apply-draft">Apply draft</button>
+				if !readOnly {
+					@stitchPendingEdit()
+				}
+				@StitchEditorHistoryActions(projectID, revision, readOnly)
+				<a class="stitch-settings-link" href="#settings" aria-controls="stitch-workspace-tools" data-tab="settings" data-attr:aria-current="$active_tab === 'settings' && $tools_open ? 'true' : null" data-on:click="$active_tab = 'settings'; $tools_open = true; document.querySelector('#stitch-settings-panel')?.setAttribute('open', '')">
+					@components.Icon("gear", "")
+					Settings
+				</a>
+				<details class="stitch-tool-menu stitch-project-menu" data-on:toggle="if (el.open) { const input = el.querySelector('#stitch-title-input'); const title = document.getElementById('stitch-workspace-title').dataset.savedTitle; if (input && (input.value === input.defaultValue || input.value === title)) { input.defaultValue = title; input.value = title } }">
+					<summary>Project</summary>
+					<div class="stitch-tool-panel">
+						if !readOnly {
+							<form id="stitch-project-title" class="stitch-inline-title" data-indicator:project-title-saving data-attr:aria-busy="$projectTitleSaving" data-on:submit__prevent={ editorFormAction(projectID, "stitch-project-title") }>
+								@StitchEditorRevisionField(revision)
+								<input type="hidden" name="action" value="set_title"/>
+								<label for="stitch-title-input">Project title</label>
+								<input id="stitch-title-input" name="title" maxlength="200" value={ snapshot.Document.Title } placeholder="Project title" data-attr:disabled="$projectTitleSaving"/>
+								@components.FormButtonWithOptions(components.ButtonOptions{Variant: "secondary", Size: "sm", Class: "stitch-button", PendingSignal: "projectTitleSaving", PendingLabel: "Saving…"}, nil) {
+									{ "Save title" }
+								}
+								<span data-request-status role="status" aria-live="polite"></span>
+							</form>
+						}
+						<button type="button" class="stitch-button" data-action="history" data-on:click="el.closest('details').open = false; $active_tab = 'edit'; $tools_open = true; requestAnimationFrame(() => { const history = document.getElementById('stitch-history-panel'); history.open = true; history.querySelector('summary').focus() })">Revision history</button>
 					</div>
-				</section>
-				<nav class="stitch-tabs" aria-label="Editor sections"><button class="stitch-tab is-active" data-tab="edit">Edit</button><button class="stitch-tab" data-tab="captions">Captions</button><button class="stitch-tab" data-tab="layers">Layers</button><button class="stitch-tab" data-tab="assist">Assist</button><button class="stitch-tab" data-tab="youtube">YouTube</button></nav>
-				<section class="stitch-inspector" data-panel="edit"><div class="stitch-section-heading">Inspector <span data-selection-count>0 selected</span></div><div data-inspector-content><p class="stitch-muted">Select a segment, caption, or layer to inspect it.</p></div></section>
-				<details class="stitch-list-panel" open><summary class="stitch-section-heading">Sources</summary><input class="stitch-source-search" data-source-search placeholder="Search sources"/><div class="stitch-list" data-source-list><p class="stitch-muted">Loading sources…</p></div></details>
-				<details class="stitch-list-panel"><summary class="stitch-section-heading">History</summary><div class="stitch-list" data-history-list><p class="stitch-muted">Loading history…</p></div></details>
-				<details class="stitch-list-panel" open>
-					<summary class="stitch-section-heading">Export</summary>
-					<form class="stitch-export-form" data-export-form>
-						<label>
-							Format
-							<select name="format">
-								<option value="mp4">MP4</option>
-								<option value="webm">WebM</option>
-							</select>
-						</label>
-						<label>
-							Quality
-							<select name="quality">
-								<option value="high">High</option>
-								<option value="max">Max</option>
-							</select>
-						</label>
-						<label>
-							Captions
-							<select name="caption_mode" data-caption-mode>
-								<option value="none">None</option>
-								<option value="burn">Burn in</option>
-								<option value="srt">SRT sidecar</option>
-								<option value="vtt">VTT sidecar</option>
-							</select>
-						</label>
-						<label>
-							Caption font
-							<select name="caption_font" data-font-select="caption"></select>
-						</label>
-						<label>
-							Scope
-							<select name="scope">
-								<option value="all">Entire sequence</option>
-								<option value="selection">Selection</option>
-							</select>
-						</label>
-						<label>
-							Loudness
-							<input name="loudness" type="number" step="1" value="-14"/>
-						</label>
-						<button class="stitch-button stitch-button-primary" type="submit">Export</button>
-					</form>
-					<p class="stitch-muted" data-export-status role="status"></p>
-					<div class="stitch-list" data-export-list><p class="stitch-muted">No exports yet</p></div>
 				</details>
-				<section class="stitch-list-panel" data-list="segments"><div class="stitch-section-heading">Sequence <button class="stitch-icon-button" data-action="add-segment" title="Add source">＋</button></div><div class="stitch-list" data-segment-list><p class="stitch-muted">Loading sequence…</p></div></section>
-				<section class="stitch-list-panel" data-panel="captions" hidden>
-					<div class="stitch-section-heading">Captions <span><button class="stitch-icon-button" data-action="add-caption" title="Add caption">＋</button> <button class="stitch-icon-button" data-action="import-captions" title="Import from transcript">⇧</button></span></div>
-					<form class="stitch-export-form stitch-caption-settings" data-caption-settings>
-						<label>
-							Burn-in
-							<select name="caption_mode" data-caption-mode>
-								<option value="none">Off (preview only)</option>
-								<option value="burn">Burn in</option>
-								<option value="srt">SRT sidecar</option>
-								<option value="vtt">VTT sidecar</option>
-							</select>
-						</label>
-						<label>
-							Font
-							<select name="caption_font" data-font-select="caption"></select>
-						</label>
-						<p class="stitch-muted">Burn-in writes captions into the export. Install more faces in Settings → Fonts.</p>
+				if !readOnly {
+					@components.ButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", Class: "stitch-button stitch-button-primary", Disabled: isStitchDemo(ctx)}, templ.Attributes{"data-action": "export", "title": stitchDemoUnavailable(ctx)}) {
+						{ "Export" }
+					}
+				} else {
+					<span class="stitch-readonly-flag">View only</span>
+					<form id={ "copy-workspace-" + projectID } data-studio-action data-on:submit__prevent="window.RewindStudioAction.clear(el); @post(el.action, {contentType:'form',selector:'#'+el.id,headers:{'X-Rewind-Studio-Action':'true'},filterSignals:{include:/^$/},retry:'never'})" method="POST" action={ templ.SafeURL("/api/stitch/projects/" + projectID + "/copy") }>
+						<button type="submit" class="stitch-button">Copy to Mine</button>@components.ActionError()
 					</form>
-					<div class="stitch-list" data-caption-list></div>
-				</section>
-				<section class="stitch-list-panel" data-panel="layers" hidden><div class="stitch-section-heading">Layers</div><div class="stitch-overlay-tools"><button type="button" data-overlay-kind="text">Text</button><button type="button" data-overlay-kind="image">Image</button><button type="button" data-overlay-kind="callout">Callout</button><button type="button" data-overlay-kind="arrow">Arrow</button><button type="button" data-overlay-kind="rectangle">Rect</button><button type="button" data-overlay-kind="ellipse">Ellipse</button><button type="button" data-overlay-kind="freehand">Draw</button></div><p class="stitch-muted" data-overlay-hint>Click a tool to add it on the current frame.</p><div class="stitch-list" data-layer-list></div></section>
-				<section class="stitch-assist-panel" data-panel="assist" hidden><div class="stitch-section-heading">Assist</div><div id="stitch-assist-mount"><p class="stitch-muted">Assistant tools will appear here.</p></div></section>
-				<section class="stitch-list-panel stitch-youtube-panel" data-panel="youtube" hidden>
-					<div class="stitch-section-heading">YouTube</div>
-					<p class="stitch-muted">Copy these into YouTube Studio. Saving description and tags does not re-export.</p>
-					<form class="stitch-export-form" data-youtube-form onsubmit="return false;">
-						<label class="stitch-field">
-							Title
-							<input type="text" data-youtube-title readonly/>
-						</label>
-						<div class="stitch-youtube-actions">
-							<button type="button" class="stitch-button" data-action="youtube-copy-title">Copy</button>
-						</div>
-						<label class="stitch-field">
-							Description
-							<textarea data-youtube-description rows="10" readonly?={ readOnly }></textarea>
-						</label>
-						<div class="stitch-youtube-actions" data-youtube-description-actions>
-							<button type="button" class="stitch-button" data-action="youtube-copy-description">Copy</button>
+				}
+			</div>
+			<p id="stitch-editor-error" class="stitch-error" role="alert"></p>
+		</header>
+		<nav class="stitch-workspace-toolbar" aria-label="Stitch tools">
+			@stitchWorkspaceTool("edit", "Edit", "scissors")
+			@stitchWorkspaceTool("sources", "Sources", "folder-open")
+			@stitchWorkspaceTool("captions", "Captions", "closed-captioning")
+			@stitchWorkspaceTool("layers", "Layers", "layer-group")
+			if isStitchDemo(ctx) {
+				<a class="stitch-workspace-tool stitch-tool-group-start" href={ "/stitch/projects/" + projectID + "/thumbnail#thumbnail" } data-native-navigation>
+					@components.Icon("image", "")
+					Thumbnail
+				</a>
+				<span class="stitch-workspace-tool" aria-disabled="true">
+					@components.Icon("wand-magic-sparkles", "")
+					Assist
+				</span>
+				<span class="stitch-workspace-tool" aria-disabled="true">
+					@components.Icon("upload", "")
+					YouTube
+				</span>
+			} else {
+				<a class="stitch-workspace-tool stitch-tool-group-start" href={ "/stitch/projects/" + projectID + "/thumbnail#thumbnail" }>
+					@components.Icon("image", "")
+					Thumbnail
+				</a>
+				@stitchWorkspaceTool("assist", "Assist", "wand-magic-sparkles")
+				@stitchWorkspaceTool("youtube", "YouTube", "upload")
+			}
+			<button
+				type="button"
+				class="stitch-workspace-tool stitch-inspector-toggle"
+				data-tools-toggle
+				aria-controls="stitch-workspace-tools"
+				data-attr:aria-expanded="$tools_open ? 'true' : 'false'"
+				data-on:click="$tools_open = !$tools_open"
+			>
+				@components.Icon("sliders", "")
+				Inspector
+			</button>
+		</nav>
+		<div class="stitch-shell">
+			<aside id="stitch-workspace-tools" class="stitch-sidebar" aria-labelledby="stitch-inspector-title">
+				<header class="stitch-inspector-header">
+					<h2 id="stitch-inspector-title" data-text="({edit:'Edit',sources:'Sources',captions:'Captions',layers:'Layers',assist:'Assist',youtube:'YouTube',settings:'Settings'})[$active_tab]">Edit</h2>
+					<button
+						type="button"
+						class="stitch-inspector-close"
+						aria-label="Close inspector"
+						title="Close inspector"
+						data-tools-close
+						data-on:click="$tools_open = false; document.querySelector('[data-tools-toggle]')?.focus()"
+					>
+						@components.Icon("xmark", "")
+					</button>
+				</header>
+				<div class="stitch-tab-scroll">
+					<section class="stitch-inspector" data-panel="edit" data-attr:hidden="$active_tab !== 'edit' ? 'hidden' : null">
+						if !readOnly && !isStitchDemo(ctx) {
+							@chooseEndCard()
+						}
+						<div class="stitch-section-heading">Selection <span data-selection-count>0 selected</span></div>@StitchEditorInspector(projectID, revision, snapshot, "", readOnly)
+					</section>
+					@StitchEffects(projectID, revision, snapshot.Document, readOnly)
+					<section class="stitch-list-panel" data-list="segments" data-panel="edit" data-attr:hidden="$active_tab !== 'edit' ? 'hidden' : null">
+						<div class="stitch-section-heading">Clips</div>@StitchEditorSegments(projectID, revision, snapshot.Document, readOnly)
+					</section>
+					<section id="sources" class="stitch-list-panel stitch-source-panel" data-panel="sources" data-attr:hidden="$active_tab !== 'sources' ? 'hidden' : null">
+						if isStitchDemo(ctx) {
+							@StitchDemoSources(snapshot.Document)
+						} else {
 							if !readOnly {
-								<button type="button" class="stitch-button stitch-button-primary" data-action="youtube-save">Save</button>
+								@chooseEndCard()
 							}
-						</div>
-						<label class="stitch-field">
-							Tags
-							<textarea data-youtube-tags rows="3" readonly?={ readOnly }></textarea>
-						</label>
-						<div class="stitch-youtube-actions" data-youtube-tags-actions>
-							<button type="button" class="stitch-button" data-action="youtube-copy-tags">Copy</button>
+							<div class="stitch-sources-search-row">
+								@components.SearchField("stitch-source-search", "Search sources", "Search sources", "", templ.Attributes{"class": "stitch-source-search", "data-bind": "source_query", "data-on:input__debounce.300ms": editorSourceAction(projectID)})
+								<button type="button" class="stitch-icon-button" title="Refresh sources" data-on:click={ editorSourceAction(projectID) } aria-label="Refresh sources">
+									@components.Icon("rotate", "")
+								</button>
+							</div>
+							<div id="stitch-source-list" class="stitch-list stitch-source-results" data-source-list><p class="stitch-muted">Open Sources to load matching videos and clips.</p></div>
+						}
+					</section>
+					<details id="stitch-history-panel" class="stitch-list-panel" data-panel="edit" data-attr:hidden="$active_tab !== 'edit' ? 'hidden' : null">
+						<summary class="stitch-section-heading">History</summary>@StitchEditorHistory(history)
+					</details>
+					<details class="stitch-list-panel" data-panel="edit" data-attr:hidden="$active_tab !== 'edit' ? 'hidden' : null">
+						<summary class="stitch-section-heading">Safe zone</summary>
+						@StitchSafeZonePanel(projectID)
+					</details>
+					<section class="stitch-list-panel" data-panel="captions" data-attr:hidden="$active_tab !== 'captions' ? 'hidden' : null">
+						if isStitchDemo(ctx) {
+							@StitchDemoCaptions(snapshot.Document)
+						} else {
+							@StitchCaptionPreview(projectID, revision, readOnly, fonts, presets, width, height, initialStyle, initialCaptionID)
+							@StitchEditorCaptionAdd(projectID, revision, snapshot.Document, readOnly)
+							@StitchEditorCaptionImport(projectID, revision, snapshot.Document, readOnly)
+							@StitchEditorCaptions(projectID, revision, snapshot.Document, readOnly)
+						}
+					</section>
+					<section class="stitch-list-panel stitch-layer-panel" data-panel="layers" data-attr:hidden="$active_tab !== 'layers' ? 'hidden' : null">
+						if isStitchDemo(ctx) {
+							@StitchDemoLayers(snapshot.Document)
+						} else {
+							@StitchOverlayEditor(projectID, revision, snapshot.Document, "", readOnly, snapshot.Document.Width, snapshot.Document.Height)
+						}
+					</section>
+					if isStitchDemo(ctx) {
+						<section class="stitch-list-panel" data-panel="settings" data-attr:hidden="$active_tab !== 'settings' ? 'hidden' : null">
+							@StitchDemoLook(snapshot)
+						</section>
+					} else {
+						<details open id="stitch-settings-panel" class="stitch-list-panel" data-panel="settings" data-attr:hidden="$active_tab !== 'settings' ? 'hidden' : null">
+							<summary class="stitch-section-heading">Project settings</summary>
 							if !readOnly {
-								<button type="button" class="stitch-button stitch-button-primary" data-action="youtube-save">Save</button>
+								<label class="stitch-settings-jump">
+									Jump to
+									<select data-on:change="const target = document.getElementById(el.value); target?.scrollIntoView({block:'start'}); target?.querySelector('input:not([type=hidden]),select,summary,button')?.focus({preventScroll:true}); el.selectedIndex = 0">
+										<option value="">Choose a section</option>
+										<option value="stitch-output-settings">Video and audio</option>
+										<option value="stitch-picture-settings">Picture adjustments</option>
+										<option value="stitch-caption-settings">Caption output</option>
+										<option value="stitch-word-settings">Word censor</option>
+										<option value="stitch-canvas-editor">Canvas dimensions</option>
+										<option value="stitch-share-panel">Sharing</option>
+									</select>
+								</label>
 							}
-						</div>
-						<p class="stitch-muted" data-youtube-status role="status"></p>
-					</form>
-				</section>
+							@StitchSettingsFragment(projectID, snapshot, audiobeds.List(), fonts, censorConfig, readOnly)
+							@StitchEditorCanvas(projectID, revision, snapshot.Document, readOnly)
+						</details>
+					}
+					<section class="stitch-assist-panel" data-panel="assist" data-attr:hidden="$active_tab !== 'assist' ? 'hidden' : null"><div id="stitch-assist-mount"></div></section>
+					<section class="stitch-list-panel" data-panel="youtube" data-attr:hidden="$active_tab !== 'youtube' ? 'hidden' : null">
+						@StitchYouTubeMetadata(projectID, snapshot, readOnly)
+						@StitchProjectLinks(projectID, snapshot, parentID, parentTitle, youtubeID, uploads, readOnly, "")
+					</section>
+				</div>
 			</aside>
 			<section class="stitch-stage" aria-label="Preview and timeline">
-				<div class="stitch-preview-wrap"><div class="stitch-preview" data-preview><video data-preview-video playsinline preload="metadata"></video><svg class="stitch-overlay" data-overlay-svg viewBox="0 0 1920 1080" aria-label="Overlay canvas"></svg><div class="stitch-live-caption" data-live-caption aria-live="polite"></div><div class="stitch-preview-empty" data-preview-empty>Choose a segment to preview</div><div class="stitch-playhead-readout" data-timecode>00:00:00:00</div></div></div>
-				<div class="stitch-transport">
-					<button type="button" data-transport="start" title="Go to start"><i class="fa-sharp fa-solid fa-backward-step" aria-hidden="true"></i></button>
-					<button type="button" data-transport="prev" title="Previous frame"><i class="fa-sharp fa-solid fa-caret-left" aria-hidden="true"></i></button>
-					<button type="button" class="transport-play" data-transport="play" title="Play/Pause"><i class="fa-sharp fa-solid fa-play" aria-hidden="true"></i></button>
-					<button type="button" data-transport="next" title="Next frame"><i class="fa-sharp fa-solid fa-caret-right" aria-hidden="true"></i></button>
-					<button type="button" data-transport="end" title="Go to end"><i class="fa-sharp fa-solid fa-forward-step" aria-hidden="true"></i></button>
-					<span class="transport-spacer"></span>
-					<label>Snap <input type="checkbox" data-snap checked/></label>
-					<span data-transport-time>00:00:00:00 / 00:00:00:00</span>
+				<div class="stitch-preview-wrap">
+					if isStitchDemo(ctx) {
+						<button type="button" class="stitch-button demo-preview-expand" data-demo-preview-expand aria-label="Enlarge preview" title="Enlarge preview">
+							@components.Icon("expand", "")
+						</button>
+					}
+					<div id="stitch-preview" class="stitch-preview" data-preview>
+						if previewError == StitchWorkspacePreviewPending {
+							@StitchLivePreview(-1, timeline, previewError, width, height)
+						} else {
+							@StitchLivePreview(revision, timeline, previewError, width, height)
+						}
+						<svg class="stitch-overlay" data-overlay-svg viewBox={ fmt.Sprintf("0 0 %d %d", width, height) } aria-label="Overlay canvas"></svg>
+						<div class="stitch-frame-preview-result" data-frame-preview-result hidden><button type="button" data-frame-preview-close>Close frame</button><img data-frame-preview-image alt="Rendered frame preview"/></div>
+						<div class="stitch-playhead-readout" data-timecode>00:00:00:00</div>
+					</div>
 				</div>
-				<div class="stitch-timeline" data-timeline><div class="timeline-ruler" data-ruler></div><div class="timeline-tracks" data-track-list><p class="stitch-muted">Timeline is loading…</p></div><div class="timeline-playhead" data-playhead></div></div>
-				<footer class="stitch-timeline-footer"><div class="timeline-tools"><button data-action="zoom-out" title="Zoom out">−</button><input type="range" min="0" max="1000" value="565" data-zoom aria-label="Timeline zoom" title="80 px/s"/><button data-action="zoom-in" title="Zoom in">＋</button><button data-action="fit" title="Fit sequence">Fit</button><button data-action="fit-selection" title="Fit selection">Selection</button></div><div class="timeline-status"><span data-duration>Duration 00:00:00:00</span><span data-error role="alert"></span></div></footer>
+				<dialog data-proxy-preview-dialog aria-label="Video preview"><form method="dialog"><button aria-label="Close video preview">Close</button></form><video data-proxy-preview-video controls playsinline></video></dialog>
+				<div class="stitch-transport">
+					@StitchPictureReadout()
+					@stitchLiveTransportButtons()
+					<div class="transport-audio-controls" aria-label="Preview audio and captions">
+						@stitchLiveMuteControl()
+						@stitchLiveCaptionsControl()
+					</div>
+					@stitchLiveRateSelect()
+					<details class="stitch-tool-menu stitch-preview-menu">
+						<summary>Preview options</summary>
+						<div class="stitch-tool-panel">
+							<label class="transport-volume">Volume <input type="range" min="0" max="1" step="0.01" value="1" data-transport-volume aria-label="Preview volume"/><output data-transport-volume-value>100%</output></label>
+							<button type="button" class="stitch-button" data-action="proxy-preview" disabled?={ isStitchDemo(ctx) } title={ stitchRenderTitle(ctx, "Render a processed 3-second sample beginning at the playhead") }><span data-render-label>Render 3-second sample</span><span data-render-loading hidden>Rendering preview…</span></button>
+							<button type="button" class="stitch-button" data-action="frame-preview" disabled?={ isStitchDemo(ctx) } title={ stitchRenderTitle(ctx, "Render one processed image at the playhead") }><span data-render-label>Render frame</span><span data-render-loading hidden>Rendering frame…</span></button>
+						</div>
+					</details>
+					<span data-transport-time>{ stitchTimecode(timeline.DurationUS, timeline.FPS) } / { stitchTimecode(timeline.DurationUS, timeline.FPS) }</span>
+				</div>
+				<div class="stitch-timeline-divider" data-timeline-divider role="separator" aria-label="Resize preview and timeline" aria-orientation="horizontal" tabindex="0"></div>
+				@StitchEditorTimeline(timeline)
+				@StitchTimelineCommandForm(projectID, revision, readOnly)
+				<footer class="stitch-timeline-footer">
+					<div class="timeline-tools">
+						<div class="stitch-timeline-zoom" aria-label="Timeline zoom" role="group">
+							<button type="button" data-action="zoom-out" aria-label="Zoom timeline out" title="Zoom timeline out">
+								@components.Icon("minus", "")
+							</button>
+							<input type="range" min="0.001" max="2000" step="any" value="565" data-zoom aria-label="Timeline zoom" title="Timeline zoom"/>
+							<button type="button" data-action="zoom-in" aria-label="Zoom timeline in" title="Zoom timeline in">
+								@components.Icon("plus", "")
+							</button>
+							<button type="button" data-action="fit" title="Fit the full sequence in the timeline">Fit sequence</button>
+						</div>
+						<div class="stitch-timeline-edit" aria-label="Clip edits" role="group">
+							if !readOnly {
+								<button type="button" data-action="split-selected" aria-label="Split at playhead" title="Split at playhead" disabled>Split</button>
+								<button type="button" data-action="duplicate-selected" aria-label="Duplicate selected" title="Duplicate selected" disabled>Duplicate</button>
+								<button type="button" data-action="remove-selected" disabled>Ripple remove</button>
+							}
+							<details class="stitch-tool-menu stitch-timeline-menu">
+								<summary>Timeline tools</summary>
+								<div class="stitch-tool-panel">
+									<button type="button" data-action="fit-selection" title="Fit selected clips">Fit selection</button>
+									<label><input type="checkbox" data-snap checked/> Snap to frames</label>
+									if !readOnly {
+										<button type="button" data-action="j-cut" data-split-ms="250" title="The next clip’s audio starts 250 ms before the picture cut">J-cut</button>
+										<button type="button" data-action="l-cut" data-split-ms="250" title="Audio continues for 250 ms under the next clip">L-cut</button>
+										<button type="button" data-action="bleep-playhead" data-bleep-ms="400" data-bleep-label="bleep">Bleep at playhead</button>
+										<button type="button" data-action="remove-gap-selected" disabled>Remove, leave gap</button>
+									}
+								</div>
+							</details>
+						</div>
+						<span data-selection-count></span>
+					</div>
+					<div class="timeline-status"><span data-duration class="sr-only">Duration { stitchTimecode(timeline.DurationUS, timeline.FPS) }</span><span data-error role="alert"></span></div>
+				</footer>
 			</section>
 		</div>
+		if !readOnly && !isStitchDemo(ctx) {
+			<dialog class="br-picker" data-brand-picker aria-labelledby="br-title">
+				@brandingBrowser(true)
+			</dialog>
+		}
+		<dialog class="stitch-export-dialog" data-export-dialog aria-labelledby="stitch-export-heading">
+			<div class="stitch-export-dialog-header">
+				<h2 id="stitch-export-heading">Export project</h2>@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-export-close": "", "aria-label": "Close export dialog"}) {
+	{ "Close " }
+}
+			</div>
+			@StitchEditorExportForm(projectID, snapshot, audiobeds.List(), censorConfig, readOnly, operationKey)
+		</dialog>
 	</div>
 	<script src={ versionedAsset(ctx, "/static/dist/stitch-workspace.js") }></script>
+}
+
+templ stitchWorkspaceTool(panel, label, icon string) {
+	<a
+		class="stitch-workspace-tool"
+		href={ templ.SafeURL("#" + panel) }
+		data-tab={ panel }
+		aria-controls="stitch-workspace-tools"
+		data-attr:aria-current={ fmt.Sprintf("$active_tab === '%s' ? 'true' : null", panel) }
+		data-attr:aria-expanded={ fmt.Sprintf("$tools_open && $active_tab === '%s' ? 'true' : 'false'", panel) }
+		data-on:click={ fmt.Sprintf("$active_tab = '%s'; $tools_open = true", panel) }
+	>
+		@components.Icon(icon, "")
+		{ label }
+	</a>
+}
+
+templ StitchWorkspaceTitle(title string) {
+	<h1 id="stitch-workspace-title" class="stitch-project-title-heading" data-project-label data-saved-title={ title }>{ projectTitleLabel(title) }</h1>
+}
+
+func stitchPreviewDimensions(timeline stitch.Timeline, sourceWidth, sourceHeight int) (int, int) {
+	width, height := timeline.Width, timeline.Height
+	if width <= 0 || height <= 0 {
+		width, height = sourceWidth, sourceHeight
+	}
+	if width <= 0 || height <= 0 {
+		return 1920, 1080
+	}
+	return width, height
+}
+
+func projectTitleLabel(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "Untitled project"
+	}
+	return title
+}
+
+func stitchTimecode(durationUS int64, fps float64) string {
+	if fps <= 0 {
+		fps = 30
+	}
+	framesPerSecond := int64(math.Round(fps))
+	if framesPerSecond < 1 {
+		framesPerSecond = 30
+	}
+	frames := int64(math.Round(float64(durationUS) / 1_000_000 * fps))
+	seconds := frames / framesPerSecond
+	return fmt.Sprintf("%02d:%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60, frames%framesPerSecond)
 }

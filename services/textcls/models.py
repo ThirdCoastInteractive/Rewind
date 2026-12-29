@@ -37,6 +37,7 @@ MODELS = {
 }
 ROOT = Path(os.environ.get("TEXTCLS_MODEL_DIR", "/models/textcls"))
 VERIFIED = {}
+REJECTED = {}
 
 
 class ModelUnavailable(Exception):
@@ -66,14 +67,22 @@ def installed(name, verify=False):
             raise ValueError("model revision or recipe mismatch")
         local_files = list(spec["files"])
         stamps = tuple((file, (directory / file).stat().st_size, (directory / file).stat().st_mtime_ns) for file in local_files)
-        verify = verify or VERIFIED.get(name) != (fingerprint, stamps)
+        # An empty cache is not a mismatch. Hash when asked, or when a
+        # verified size/mtime changed. The same failed checksum does not hash again.
+        if not verify and REJECTED.get(name) == (fingerprint, stamps):
+            raise ValueError("checksum mismatch")
+        cached = VERIFIED.get(name)
+        verify = verify or (cached is not None and cached != (fingerprint, stamps))
         for file in local_files:
             path = directory / file
             if not path.is_file() or path.stat().st_size != manifest["files"][file]["size"]:
                 raise ValueError(f"missing or incomplete {file}")
             if verify and digest(path) != manifest["files"][file]["sha256"]:
+                REJECTED[name] = (fingerprint, stamps)
                 raise ValueError(f"checksum mismatch {file}")
-        VERIFIED[name] = (fingerprint, stamps)
+        if verify:
+            VERIFIED[name] = (fingerprint, stamps)
+            REJECTED.pop(name, None)
         return manifest
     except (OSError, ValueError, KeyError) as exc:
         raise ModelUnavailable(f"waiting_model: {name}: {exc}") from exc

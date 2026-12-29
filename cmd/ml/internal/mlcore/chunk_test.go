@@ -102,6 +102,110 @@ func TestCueChunkTargetFitsChatBudget(t *testing.T) {
 	}
 }
 
+func TestChunkTimelineBudgetsDenseAudioEvidence(t *testing.T) {
+	cues := make([]Cue, 20)
+	for i := range cues {
+		cues[i] = Cue{ID: i + 1, Start: float64(i), End: float64(i) + 0.8, Text: "spoken words"}
+	}
+	events := make([]AudioEvidence, 20)
+	for i := range events {
+		events[i] = AudioEvidence{ID: i + 1, Start: float64(i) + 0.1, End: float64(i) + 0.2, Kind: "laugh", ScorePeak: 0.9, ScoreMean: 0.4}
+	}
+	chunks := ChunkTimeline(cues, events, nil, 350, 20)
+	count := 0
+	for _, ch := range chunks {
+		if ch.BudgetExceeded || ch.TokenCount > 350 {
+			t.Fatalf("unbounded chunk: %d tokens", ch.TokenCount)
+		}
+		count += len(ch.Events)
+	}
+	if count != len(events) {
+		t.Fatalf("got %d event rows, want %d", count, len(events))
+	}
+	dense := ChunkTimeline(cues[:1], append(events[:], events[:5]...), nil, 350, 0)
+	if len(dense) != 1 || !dense[0].BudgetExceeded {
+		t.Fatalf("unrepresentable event burst must be explicit: %#v", dense)
+	}
+}
+
+func TestChunkCuesSpanCapSplitsMinuteCues(t *testing.T) {
+	// About one minute each, covering more than 15 minutes. Token budget is
+	// huge so only the span cap can split, and overlap still walks back.
+	const n = 20
+	cues := make([]Cue, n)
+	for i := 0; i < n; i++ {
+		start := float64(i) * 60
+		cues[i] = Cue{ID: i + 1, Start: start, End: start + 60, Text: "minute"}
+	}
+	if cues[n-1].End-cues[0].Start <= 900 {
+		t.Fatalf("fixture should exceed 15 minutes: %v", cues[n-1].End)
+	}
+	chunks := ChunkCues(cues, 1_000_000, 100)
+	if len(chunks) < 2 {
+		t.Fatalf("span cap should split, got %d", len(chunks))
+	}
+	for i, ch := range chunks {
+		span := ch.Cues[len(ch.Cues)-1].End - ch.Cues[0].Start
+		if len(ch.Cues) != 1 && span > 900 {
+			t.Fatalf("chunk %d span %v exceeds 900", i, span)
+		}
+	}
+	for i := 1; i < len(chunks); i++ {
+		if chunks[i].StartID > chunks[i-1].EndID {
+			t.Fatalf("chunk %d lost token overlap (%d > %d)", i, chunks[i].StartID, chunks[i-1].EndID)
+		}
+		if chunks[i].StartID <= chunks[i-1].StartID {
+			t.Fatalf("chunks not advancing")
+		}
+	}
+}
+
+func TestChunkCuesSingleCueLongerThanSpanCap(t *testing.T) {
+	cues := []Cue{{ID: 1, Start: 0, End: 1200, Text: "one long cue"}}
+	chunks := ChunkCues(cues, 24000, 2000)
+	if len(chunks) != 1 || len(chunks[0].Cues) != 1 {
+		t.Fatalf("overlong cue should stay one chunk, got %d chunks", len(chunks))
+	}
+	if chunks[0].Cues[0].Start != 0 || chunks[0].Cues[0].End != 1200 {
+		t.Fatalf("cue changed: %+v", chunks[0].Cues[0])
+	}
+}
+
+func TestChunkCuesTokenSplitUnderSpanCap(t *testing.T) {
+	const n = 40
+	cues := make([]Cue, n)
+	for i := 0; i < n; i++ {
+		start := float64(i) * 5
+		cues[i] = Cue{
+			ID:    i + 1,
+			Start: start,
+			End:   start + 4,
+			Text:  "token budget cue text that is long enough to split",
+		}
+	}
+	if span := cues[n-1].End - cues[0].Start; span > 900 {
+		t.Fatalf("fixture hits the span cap: %v", span)
+	}
+	chunks := ChunkCues(cues, 180, 40)
+	if len(chunks) < 2 {
+		t.Fatalf("expected token split under the span cap, got %d", len(chunks))
+	}
+	for i, ch := range chunks {
+		span := ch.Cues[len(ch.Cues)-1].End - ch.Cues[0].Start
+		if span > 900 {
+			t.Fatalf("chunk %d span %v", i, span)
+		}
+	}
+	for i := 1; i < len(chunks); i++ {
+		if chunks[i].StartID > chunks[i-1].EndID {
+			t.Fatalf("chunk %d lost token overlap (%d > %d)", i, chunks[i].StartID, chunks[i-1].EndID)
+		}
+		if chunks[i].StartID <= chunks[i-1].StartID {
+			t.Fatalf("chunks not advancing")
+		}
+	}
+}
+
 func TestChunkHourPlusSynthetic(t *testing.T) {
 	cues := hourCues(t)
 	if last := cues[len(cues)-1].End; last < 3600 {
@@ -119,6 +223,20 @@ func TestChunkHourPlusSynthetic(t *testing.T) {
 		if chunks[i].StartID < chunks[i-1].StartID {
 			t.Fatalf("chunks not advancing")
 		}
+	}
+}
+
+func TestChunkTimelinePlacesPicture(t *testing.T) {
+	cues := []Cue{
+		{ID: 1, Start: 0, End: 5, Text: "alpha alpha alpha alpha"},
+		{ID: 2, Start: 30, End: 40, Text: "beta beta beta beta beta"},
+	}
+	chunks := ChunkTimeline(cues, nil, []PictureEvidence{{ID: 3, At: 32, Kind: "change", Score: 0.5}, {ID: 4, At: 0, Kind: "stable", Score: 0.04}}, 4000, 0)
+	if len(chunks) != 1 || !strings.Contains(chunks[0].VisualText, "kind=change") || !strings.Contains(chunks[0].VisualText, "kind=stable") {
+		t.Fatalf("picture lines %#v", chunks)
+	}
+	if !strings.Contains(FormatMatchLine(5, 90, 0.31, true), "kind=match") || !strings.Contains(FormatMatchLine(5, 90, 0.31, true), "outside=true") {
+		t.Fatal(FormatMatchLine(5, 90, 0.31, true))
 	}
 }
 

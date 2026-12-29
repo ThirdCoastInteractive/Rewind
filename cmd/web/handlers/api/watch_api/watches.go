@@ -66,13 +66,21 @@ func HandleCreate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		q := dbc.Queries(ctx)
 
 		var sig struct {
-			URL        string `json:"watchUrl"`
-			Schedule   string `json:"watchSchedule"`
-			CustomCron string `json:"watchCustomCron"`
-			Label      string `json:"watchLabel"`
-			Backfill   bool   `json:"watchBackfill"`
+			URL         string     `json:"watchUrl"`
+			Schedule    string     `json:"watchSchedule"`
+			CustomCron  string     `json:"watchCustomCron"`
+			Label       string     `json:"watchLabel"`
+			Capture     string     `json:"watchCapture"`
+			Backfill    bool       `json:"watchBackfill"`
+			Age         signalText `json:"watchBackfillAge"`
+			AgeUnit     string     `json:"watchBackfillAgeUnit"`
+			Videos      signalText `json:"watchBackfillVideos"`
+			Storage     signalText `json:"watchBackfillStorage"`
+			StorageUnit string     `json:"watchBackfillStorageUnit"`
 		}
-		_ = datastar.ReadSignals(c.Request(), &sig)
+		if err := datastar.ReadSignals(c.Request(), &sig); err != nil {
+			return renderSection(c, q, "Could not read the follow form")
+		}
 
 		rawURL := strings.TrimSpace(sig.URL)
 		if rawURL == "" {
@@ -92,11 +100,20 @@ func HandleCreate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		if err := cronspec.Validate(schedule); err != nil {
 			return renderSection(c, q, err.Error())
 		}
+		capture, err := normalizeCapture(sig.Capture)
+		if err != nil {
+			return renderSection(c, q, err.Error())
+		}
 
 		ident := channelid.FromURL(rawURL)
 		canon := ident.CanonicalURL
 		if canon == "" {
 			canon = rawURL
+		}
+		identity := channelid.Present(ident.Platform, "", ident.Key, canon)
+		isYouTubeCatalog := ident.Platform == "youtube" && videoid.IsPlaylistOrChannelURL(rawURL)
+		if !identity.Groupable && !isYouTubeCatalog {
+			return renderSection(c, q, "That URL does not identify a channel or playlist")
 		}
 		label := strings.TrimSpace(sig.Label)
 		ch, err := q.UpsertChannel(ctx, &db.UpsertChannelParams{
@@ -123,14 +140,24 @@ func HandleCreate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 
 		// First scan runs immediately: backfill starts archiving right away,
 		// non-backfill seeds the seen-ledger so future uploads count as new.
+		// Limits apply only to that first backfill. Later scans still take new uploads.
+		now := time.Now()
+		limits, err := parseBackfillLimits(sig.Backfill, string(sig.Age), sig.AgeUnit, string(sig.Videos), string(sig.Storage), sig.StorageUnit, now)
+		if err != nil {
+			return renderSection(c, q, err.Error())
+		}
 		_, err = q.CreateWatchedChannel(ctx, &db.CreateWatchedChannelParams{
-			CreatedBy:    userUUID,
-			URL:          rawURL,
-			Label:        label,
-			CronSchedule: schedule,
-			Backfill:     sig.Backfill,
-			NextScanAt:   pgtype.Timestamptz{Time: time.Now(), Valid: true},
-			ChannelID:    ch.ID,
+			CreatedBy:         userUUID,
+			URL:               rawURL,
+			Label:             label,
+			CronSchedule:      schedule,
+			Backfill:          sig.Backfill,
+			BackfillMaxVideos: limits.Videos,
+			BackfillMaxBytes:  limits.Bytes,
+			BackfillSince:     limits.Since,
+			NextScanAt:        pgtype.Timestamptz{Time: now, Valid: true},
+			ChannelID:         ch.ID,
+			Capture:           capture,
 		})
 		if err != nil {
 			if db.IsUniqueViolationErr(err) {

@@ -2,6 +2,7 @@ package video_api
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -10,21 +11,12 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/ingest"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
 
-// validAssetScopes are the individual asset types that can be regenerated.
-var validAssetScopes = map[string]bool{
-	"thumbnail": true,
-	"preview":   true,
-	"seek":      true,
-	"waveform":  true,
-	"captions":  true,
-	"streams":   true,
-}
-
 // HandleRegenerateAssets triggers regeneration of video assets.
-// Query param ?scope=thumbnail|preview|seek|waveform limits to a single asset.
+// The optional scope selects one of the ingest regeneration steps.
 // Omitting scope regenerates all assets.
 func HandleRegenerateAssets(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -38,11 +30,14 @@ func HandleRegenerateAssets(sm *auth.SessionManager, dbc *db.DatabaseConnection)
 			return err
 		}
 
-		// Parse optional asset scope
-		var assetScope *string
+		// Omitted scope is the full asset pass. Store it as "all" so two clicks
+		// share one active row. A named scope stays a single asset.
+		scopeAll := "all"
+		assetScope := &scopeAll
 		if raw := strings.TrimSpace(c.QueryParam("scope")); raw != "" {
-			if !validAssetScopes[raw] {
-				return c.String(400, "invalid scope: must be thumbnail, preview, seek, or waveform")
+			names := ingest.AssetScopeNames()
+			if !slices.Contains(names, raw) {
+				return c.String(400, "invalid scope: expected one of "+strings.Join(names, ", "))
 			}
 			assetScope = &raw
 		}
@@ -57,12 +52,13 @@ func HandleRegenerateAssets(sm *auth.SessionManager, dbc *db.DatabaseConnection)
 		if err != nil {
 			return err
 		}
+		requested := strings.TrimSpace(*assetScope)
 		for _, existing := range active {
 			existingScope := ""
 			if existing.AssetScope != nil {
 				existingScope = strings.TrimSpace(*existing.AssetScope)
 			}
-			if assetScope == nil || existingScope == "" || existingScope == "all" || *existing.AssetScope == *assetScope {
+			if requested == "all" || existingScope == "" || existingScope == "all" || existingScope == requested {
 				if c.QueryParam("render") == "1" {
 					return datastar.NewSSE(c.Response(), c.Request()).PatchElementTempl(templates.VideoProcessingNotice("This asset already has queued or running work. See Download and asset jobs for progress."))
 				}

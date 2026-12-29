@@ -93,14 +93,19 @@ func TestResolveDoesNotCreateFromEntity(t *testing.T) {
 }
 
 func TestIsProcedural(t *testing.T) {
-	for _, s := range []string{"Minutes Approval", "Technical Setup", "Public Comment", "Opt-Out Mechanisms", "Personal Growth"} {
+	for _, s := range []string{"Minutes Approval", "Technical Setup", "Public Comment", "Opt-Out Mechanisms", "Personal Growth", "Opening", "Banter", "Sponsorship", "Ben", "Joe Rogan Intro"} {
 		if !IsProcedural(s) {
 			t.Fatalf("%q should be procedural", s)
 		}
 	}
-	for _, s := range []string{"Flock Cameras", "Consent", "Fourth Amendment", "Data Privacy"} {
+	for _, s := range []string{"Flock Cameras", "Consent", "Fourth Amendment", "Data Privacy", "2024 Presidential Election", "Ben Avery", "Donald Trump", "Police", "Joe Rogan"} {
 		if IsProcedural(s) {
 			t.Fatalf("%q should be durable", s)
+		}
+	}
+	for _, s := range []string{"2024", "2024 Science", "2026 Tech", "Science in 2024", "Movies in 2026", "2024 Gaming", "2024 Olympics", "2024 AI Safety", "2024 Space Exploration", "Gaming in 2024"} {
+		if !IsYearBucket(s) {
+			t.Fatalf("%q should be a year bucket", s)
 		}
 	}
 }

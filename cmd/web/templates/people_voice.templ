@@ -1,0 +1,182 @@
+package templates
+
+import (
+	"fmt"
+	"strconv"
+)
+
+templ PersonVoicePanel(view PersonVoicePanelView) {
+	<section id="person-voice" aria-labelledby="person-voice-title">
+		<div class="person-section-title"><h2 id="person-voice-title">Voice enrollment</h2></div>
+		<p class="people-muted">Enroll only a current, manually confirmed speaker. Preview checks the source and person without saving or queueing work.</p>
+		if view.Notice != "" {
+			<p role="status" class="people-muted">{ view.Notice }</p>
+		}
+		if view.Error != "" {
+			<p role="alert" class="people-muted">{ view.Error }</p>
+		}
+		if len(view.Options) == 0 {
+			<p class="people-empty">No current manually confirmed speakers are available to enroll.</p>
+		} else {
+			<form method="post" action={ templ.SafeURL("/people/" + view.PersonID + "/voice/enroll/preview") } class="people-links" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+				<label>
+					Video and speaker
+					<select class="form-input" name="selection" required>
+						<option value="">Choose a current speaker</option>
+						for _, option := range view.Options {
+							if option.CanWrite {
+								<option value={ option.SelectionKey } selected?={ option.SelectionKey == view.SelectedSelection }>{ option.Title } · { option.Speaker }</option>
+							}
+						}
+					</select>
+				</label>
+				<label>Start seconds <input class="form-input" type="number" name="range_start_seconds" min="0" step="0.1" value={ view.RangeStartInput } required/></label>
+				<label>End seconds <input class="form-input" type="number" name="range_end_seconds" min="0.1" step="0.1" value={ view.RangeEndInput } required/></label>
+				<label>Eligibility <select name="eligibility" class="form-input"><option value="consented">Person consented</option><option value="public_figure">Public figure</option></select></label>
+				<button type="submit" class="btn-ghost btn-sm">Preview selected range</button>
+			</form>
+			for _, option := range view.Options {
+				<article class="person-reference">
+					<a href={ templ.SafeURL("/videos/" + option.VideoID) }>{ option.Title }</a>
+					<p class="people-small">{ option.Speaker } · { fmt.Sprintf("%.1f seconds", option.SpeechSeconds) } stored speech</p>
+					if option.CanWrite {
+						<form method="post" action={ templ.SafeURL("/people/" + view.PersonID + "/voice/enroll/preview") } class="people-links" data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+							<input type="hidden" name="video_id" value={ option.VideoID }/>
+							<input type="hidden" name="speaker" value={ option.Speaker }/>
+							<input type="hidden" name="source_fingerprint" value={ option.SourceFingerprint }/>
+							<input type="hidden" name="turn_hash" value={ option.TurnHash }/> <label>Start seconds <input class="form-input" type="number" name="range_start_seconds" min="0" step="0.1" value={ fmt.Sprintf("%.1f", option.RangeStartSeconds) } required/></label>
+							<label>End seconds <input class="form-input" type="number" name="range_end_seconds" min="0.1" step="0.1" value={ fmt.Sprintf("%.1f", option.RangeEndSeconds) } required/></label>
+							<label>
+								Eligibility
+								<select name="eligibility" class="form-input">
+									<option value="consented">Person consented</option>
+									<option value="public_figure">Public figure</option>
+								</select>
+							</label>
+							<button type="submit" class="btn-ghost btn-sm">Preview enrollment</button>
+						</form>
+					}
+					if view.PreviewReady && view.PreviewVideoID == option.VideoID && view.PreviewSpeaker == option.Speaker {
+						<p role="status" class="people-small">Ready to save: { strconv.Itoa(view.PreviewSamples) } speech turns, { fmt.Sprintf("%.1f seconds", view.PreviewSpeechSeconds) }. At least 30 seconds of clean speech are needed for a usable reference.</p>
+						if view.PreviewAlreadySaved {
+							<p class="people-small">This exact reference is already saved.</p>
+						} else if option.CanWrite {
+							<form method="post" action={ templ.SafeURL("/people/" + view.PersonID + "/voice/enroll/apply") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="video_id" value={ option.VideoID }/>
+								<input type="hidden" name="speaker" value={ option.Speaker }/>
+								<input type="hidden" name="source_fingerprint" value={ option.SourceFingerprint }/>
+								<input type="hidden" name="turn_hash" value={ option.TurnHash }/>
+								<input type="hidden" name="eligibility" value={ view.PreviewEligibility }/>
+								<input type="hidden" name="range_start_seconds" value={ fmt.Sprintf("%.3f", view.PreviewStartSeconds) }/>
+								<input type="hidden" name="range_end_seconds" value={ fmt.Sprintf("%.3f", view.PreviewEndSeconds) }/>
+								<button type="submit" class="btn-ghost btn-sm">Save and queue reference</button>
+							</form>
+						}
+					}
+				</article>
+			}
+		}
+		<div id="person-reel" aria-labelledby="person-reel-title">
+			<h3 id="person-reel-title">Playable voice samples</h3>
+			if len(view.Samples) == 0 {
+				<p class="people-muted">No current playable samples are available.</p>
+			} else {
+				for _, sample := range view.Samples {
+					<div class="person-reference">
+						<a href={ templ.SafeURL("/videos/" + sample.VideoID) }>{ sample.Title } · { sample.Speaker }</a>
+						<audio controls preload="none" src={ templ.SafeURL(sample.AudioURL) }>Audio sample</audio>
+					</div>
+				}
+			}
+		</div>
+	</section>
+}
+
+templ PersonReviewPanel(view PersonReviewPanelView) {
+	<section id="person-review" aria-labelledby="person-review-title">
+		<div class="person-section-title">
+			<h2 id="person-review-title">Voice matches to review</h2>
+			<span class="people-muted">
+				@PersonReviewCount(view.PendingCount)
+				pending
+			</span>
+		</div>
+		@PersonReviewNotice(view.Notice)
+		if view.Error != "" {
+			<p role="alert" class="people-muted">{ view.Error }</p>
+		}
+		if len(view.Items) == 0 {
+			<p class="people-empty">No current voice match proposals need review.</p>
+		} else {
+			for _, item := range view.Items {
+				<article id={ item.RowID } class="person-reference">
+					<a href={ templ.SafeURL("/videos/" + item.VideoID) }>{ item.VideoTitle }</a>
+					<p class="people-small">{ item.Speaker } · { fmt.Sprintf("%.2f similarity", item.Score) } · { fmt.Sprintf("%.0f%% margin", item.Margin*100) } · { fmt.Sprintf("%.1f seconds speech", item.SpeechSeconds) }</p>
+					if item.RunnerUpName != "" {
+						<p class="people-small">Next candidate: { item.RunnerUpName }{ runnerUpScoreText(item.RunnerUpScore) }</p>
+					}
+					for _, sample := range item.Snippets {
+						<audio controls preload="none" src={ templ.SafeURL(sample.AudioURL) }>Candidate audio span</audio>
+					}
+					if item.CanWrite {
+						<div class="people-links">
+							<form method="post" action={ templ.SafeURL("/people/" + view.PersonID + "/voice/review/confirm") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="video_id" value={ item.VideoID }/><input type="hidden" name="review_offset" value={ strconv.Itoa(view.Offset) }/>
+								<input type="hidden" name="speaker" value={ item.Speaker }/>
+								<input type="hidden" name="source_fingerprint" value={ item.SourceFingerprint }/>
+								<input type="hidden" name="turn_hash" value={ item.TurnHash }/>
+								<button type="submit" class="btn-ghost btn-sm">Confirm as { item.PersonName }</button>
+							</form>
+							<form method="post" action={ templ.SafeURL("/people/" + view.PersonID + "/voice/review/reject") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="video_id" value={ item.VideoID }/><input type="hidden" name="review_offset" value={ strconv.Itoa(view.Offset) }/>
+								<input type="hidden" name="speaker" value={ item.Speaker }/>
+								<input type="hidden" name="source_fingerprint" value={ item.SourceFingerprint }/>
+								<input type="hidden" name="turn_hash" value={ item.TurnHash }/>
+								<button type="submit" class="btn-ghost btn-sm">Reject this person for this version</button>
+							</form>
+							<form method="post" action={ templ.SafeURL("/people/" + view.PersonID + "/voice/review/assign") } data-on:submit__prevent="@post(el.action, {contentType:'form',filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="video_id" value={ item.VideoID }/><input type="hidden" name="review_offset" value={ strconv.Itoa(view.Offset) }/><input type="hidden" name="speaker" value={ item.Speaker }/>
+								<input type="hidden" name="source_fingerprint" value={ item.SourceFingerprint }/><input type="hidden" name="turn_hash" value={ item.TurnHash }/>
+								<label>
+									Assign to
+									<select name="assigned_person_id" class="form-input" required>
+										for _, person := range view.AssignablePeople {
+											<option value={ person.ID }>{ personOptionLabel(person.Name, person.ID) }</option>
+										}
+									</select>
+								</label>
+								<button type="submit" class="btn-ghost btn-sm">Assign to someone else</button>
+							</form>
+						</div>
+					}
+				</article>
+			}
+		}
+		if view.NextOffset > 0 {
+			<a class="btn-ghost btn-sm" href={ templ.SafeURL("/people/" + view.PersonID + "?review_offset=" + strconv.Itoa(view.NextOffset) + "#person-review") }>Next review page</a>
+		}
+	</section>
+}
+
+func runnerUpScoreText(score *float64) string {
+	if score == nil {
+		return ""
+	}
+	return " · " + strconv.FormatFloat(*score, 'f', 2, 64)
+}
+
+templ PersonReviewCount(count int) {
+	<span id="person-review-count">{ strconv.Itoa(count) }</span>
+}
+
+templ PersonReviewRowMarker(id string) {
+	<article id={ id }></article>
+}
+
+templ PersonReviewNotice(message string) {
+	if message == "" {
+		<p id="person-review-notice" hidden></p>
+	} else {
+		<p id="person-review-notice" role="status" class="people-muted">{ message }</p>
+	}
+}

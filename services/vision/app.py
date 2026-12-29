@@ -1,7 +1,10 @@
 """Private Immich-compatible endpoints with independent CPU/GPU process lifetimes."""
 import json
+import importlib
+import math
 import multiprocessing as mp
 import os
+import re
 import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -9,11 +12,23 @@ from contextlib import asynccontextmanager
 import asyncio
 
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import PlainTextResponse, JSONResponse
+from fastapi.responses import PlainTextResponse, JSONResponse, Response
 from inference import Engine
-from models import MODELS, ROOT, VERIFIED, installed, install, ModelUnavailable
+from models import MODELS, ROOT, SUBJECT_INSTALL_ACTION, SUBJECT_MODEL, VERIFIED, installed, install, ModelUnavailable
+
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 MAX_BYTES = 24 * 1024 * 1024
+
+
+def _refuse_shared_encryption_key(name):
+    token = os.environ.get(name, "")
+    key = os.environ.get("ENCRYPTION_KEY", "")
+    if token and key and secrets.compare_digest(token, key):
+        raise SystemExit(name + " must not be the same secret as ENCRYPTION_KEY")
+
+
+_refuse_shared_encryption_key("VISION_TOKEN")
 
 def gpu_main(pipe):
     try:
@@ -89,13 +104,39 @@ class Runtime:
             self._release()
         return {"released": True}
 
+    def subject_mask(self, image):
+        with self.cpu_lock:
+            return self.cpu.subject_mask(image)
+
 runtime = Runtime()
 executor = ThreadPoolExecutor(max_workers=4)
 gpu_admission = asyncio.Lock()
 
+def _validate_face_runtime():
+    for module in (
+        "insightface",
+        "insightface.model_zoo.scrfd",
+        "insightface.model_zoo.arcface_onnx",
+        "insightface.app.common",
+    ):
+        importlib.import_module(module)
+
+def _validate_required_face_model():
+    installed("antelopev2", verify=True)
+
 @asynccontextmanager
 async def lifespan(app):
+    try:
+        _validate_face_runtime()
+    except Exception as exc:
+        raise RuntimeError(f"vision face runtime dependency unavailable: {type(exc).__name__}: {exc}") from exc
+    try:
+        _validate_required_face_model()
+    except ModelUnavailable as exc:
+        raise RuntimeError(f"vision required face model unavailable: {exc}") from exc
     for name in MODELS:
+        if name == "antelopev2":
+            continue
         try:
             installed(name, verify=True)
         except ModelUnavailable as exc:
@@ -126,16 +167,42 @@ async def manage_model(request: Request):
                 raise HTTPException(409, "model is actively used")
             try:
                 if action == "install":
-                    return install(name)
+                    return install(
+                        name,
+                        accept_face_license=bool(data.get("accept_face_license", False)),
+                        accept_subject_license=bool(data.get("accept_subject_license", False)),
+                    )
                 if action in ("load", "test"):
                     manifest = installed(name, verify=True)
-                    components = ("visual", "textual")
+                    if name in ("buffalo_l", "antelopev2"):
+                        components = ("detection", "recognition")
+                    elif name == SUBJECT_MODEL:
+                        components = ("segmentation",)
+                    else:
+                        components = ("visual", "textual")
                     for component in components:
                         runtime.cpu.session(name, component)
+                    if action == "test":
+                        # Use the same preprocessing, validation and engine as a real request.
+                        from io import BytesIO
+                        from PIL import Image
+                        sample = Image.new("RGB", (96, 96), (25, 48, 63))
+                        sample.paste((232, 182, 58), (32, 24, 72, 72))
+                        if name == SUBJECT_MODEL:
+                            encoded = BytesIO()
+                            sample.save(encoded, format="PNG")
+                            runtime.cpu.subject_mask(encoded.getvalue())
+                        elif name in ("buffalo_l", "antelopev2"):
+                            runtime.cpu.recognize(name, sample, 0.5)
+                        else:
+                            runtime.cpu.clip(name, "visual", sample)
+                            runtime.cpu.clip(name, "textual", "a yellow square")
+                        return {"inference": True, "device": "cpu", "fingerprint": manifest["fingerprint"]}
                     return {"loaded": True, "device": "cpu", "fingerprint": manifest["fingerprint"]}
                 runtime._release()
                 runtime.cpu.sessions = {key: value for key, value in runtime.cpu.sessions.items() if key[0] != name}
                 runtime.cpu.tokenizers.pop(name, None)
+                runtime.cpu.faces.pop(name, None)
                 if action == "remove":
                     # Remove only the allowlisted model's weights under the model root.
                     import shutil
@@ -143,7 +210,13 @@ async def manage_model(request: Request):
                     if directory.parent != ROOT.resolve() or (ROOT / name).is_symlink():
                         raise HTTPException(422, "invalid model directory")
                     if directory.exists():
-                        shutil.rmtree(directory)
+                        # Keep the worker-owned directory on host bind mounts.
+                        # The parent may belong to the Docker host administrator.
+                        for child in directory.iterdir():
+                            if not child.is_symlink() and child.is_dir():
+                                shutil.rmtree(child)
+                            else:
+                                child.unlink()
                     VERIFIED.pop(name, None)
                 return {"status": "completed", "action": action, "model": name}
             finally:
@@ -169,19 +242,63 @@ def ping():
 def capabilities():
     import onnxruntime as ort
     models = []
-    for name in MODELS:
+    for name, spec in MODELS.items():
+        row = {"name": name, "revision": spec["revision"], "license": spec["license"], "capability": spec["capability"]}
         try:
             manifest = installed(name)
-            models.append({"name": name, "ready": True, **{key: manifest[key] for key in ("fingerprint", "dimensions", "recipe", "revision", "license")}})
+            row.update(ready=True, **{key: manifest[key] for key in ("fingerprint", "dimensions", "recipe")})
         except ModelUnavailable as exc:
-            models.append({"name": name, "ready": False, "error": str(exc)})
+            row.update(ready=False, error=str(exc))
+            if getattr(exc, "cause", ""):
+                row["cause"] = exc.cause
+        models.append(row)
     return {"protocol": "immich-3.1.0", "models": models, "providers": ort.get_available_providers(), "max_batch": 32, "max_bytes": MAX_BYTES}
 
 async def run(**kwargs):
     try:
         return await asyncio.get_running_loop().run_in_executor(executor, lambda: runtime.predict(**kwargs))
     except ModelUnavailable as exc:
-        raise HTTPException(503, detail={"code": "waiting_model", "message": str(exc)}) from exc
+        detail = {"code": "waiting_model", "message": str(exc)}
+        if getattr(exc, "cause", ""):
+            detail["cause"] = exc.cause
+        raise HTTPException(503, detail=detail) from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503, detail={"code": "inference_failed", "message": str(exc)}) from exc
+
+def _format_timestamp(value):
+    text = f"{value:.6f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+def _subject_fields(values):
+    video_id = values.get("video_id")
+    if not isinstance(video_id, str) or _VIDEO_ID.fullmatch(video_id) is None:
+        raise HTTPException(422, "video_id is required")
+    raw_timestamp = values.get("timestamp")
+    if not isinstance(raw_timestamp, str):
+        raise HTTPException(422, "timestamp is required")
+    try:
+        timestamp = float(raw_timestamp)
+    except ValueError:
+        raise HTTPException(422, "timestamp is required") from None
+    if not math.isfinite(timestamp) or timestamp < 0:
+        raise HTTPException(422, "timestamp is required")
+    image = values.get("image")
+    if image is None or not hasattr(image, "read"):
+        raise HTTPException(422, "image must be an upload")
+    return video_id, timestamp, image
+
+async def run_subject(image):
+    try:
+        return await asyncio.get_running_loop().run_in_executor(executor, lambda: runtime.subject_mask(image))
+    except ModelUnavailable as exc:
+        detail = {"code": "waiting_model", "message": str(exc), "model": SUBJECT_MODEL}
+        if exc.cause != "model_unreadable" and "cause=model_unreadable" not in str(exc):
+            detail["action"] = SUBJECT_INSTALL_ACTION
+        if getattr(exc, "cause", ""):
+            detail["cause"] = exc.cause
+        raise HTTPException(503, detail=detail) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(422, detail=str(exc)) from exc
     except Exception as exc:
@@ -199,6 +316,27 @@ async def form(request):
         return await request.form(max_files=32, max_fields=8)
     except Exception as exc:
         raise HTTPException(422, "invalid multipart request") from exc
+
+@app.post("/v1/subject-mask")
+async def subject_mask(request: Request):
+    """Grayscale person mask for one frame. Missing weights are an error, not a face ellipse."""
+    values = await form(request)
+    try:
+        video_id, timestamp, image = _subject_fields(values)
+        raw = await image.read()
+        if not raw:
+            raise HTTPException(422, "image must be an upload")
+        png, width, height = await run_subject(raw)
+        return Response(content=png, media_type="image/png", headers={
+            "X-Vision-Model": SUBJECT_MODEL,
+            "X-Vision-Video-Id": video_id,
+            "X-Vision-Timestamp": _format_timestamp(timestamp),
+            "X-Vision-Width": str(width),
+            "X-Vision-Height": str(height),
+            "X-Vision-Mask-Encoding": "grayscale-png",
+        })
+    finally:
+        await values.close()
 
 @app.post("/predict")
 async def predict(request: Request):

@@ -12,11 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"thirdcoast.systems/rewind/internal/catalog"
-	"thirdcoast.systems/rewind/internal/compilation"
 	"thirdcoast.systems/rewind/internal/contextwindow"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/internal/jsnum"
 	"thirdcoast.systems/rewind/internal/search"
+	"thirdcoast.systems/rewind/internal/showseg"
+	"thirdcoast.systems/rewind/internal/speakeridentity"
 	"thirdcoast.systems/rewind/internal/waveform"
 	"thirdcoast.systems/rewind/pkg/captions"
 )
@@ -33,6 +34,10 @@ type transcriptSearchV2Args struct {
 	ChannelID      string     `json:"channel_id,omitempty"`
 	Limit          int32      `json:"limit,omitempty"`
 	ContextSeconds float64    `json:"context_seconds,omitempty"`
+	Phrase         bool       `json:"phrase,omitempty" jsonschema:"When true, the query is an exact case-insensitive substring of the cue text, not a tsquery."`
+	Speaker        string     `json:"speaker,omitempty" jsonschema:"Optional speaker label or stored person/display name. Empty means no speaker filter."`
+	DateFrom       string     `json:"date_from,omitempty" jsonschema:"Inclusive upload date YYYY-MM-DD. Omit when empty."`
+	DateTo         string     `json:"date_to,omitempty" jsonschema:"Inclusive upload date YYYY-MM-DD. Omit when empty."`
 }
 
 func searchTranscriptsV2(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *transcriptSearchV2Args) (*mcpsdk.CallToolResult, any, error) {
@@ -41,13 +46,24 @@ func searchTranscriptsV2(dbc *db.DatabaseConnection) func(context.Context, *mcps
 
 func searchTranscriptPage(dbc *db.DatabaseConnection, compact bool) func(context.Context, *mcpsdk.CallToolRequest, *transcriptSearchV2Args) (*mcpsdk.CallToolResult, any, error) {
 	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *transcriptSearchV2Args) (*mcpsdk.CallToolResult, any, error) {
-		compiled, tsquery, err := compileClipQueries(args.Query, args.Queries)
+		dateFrom, dateTo, err := parseUploadDateBounds(args.DateFrom, args.DateTo)
+		if err != nil {
+			return nil, nil, err
+		}
+		var phrases []string
+		var phraseGroups [][]string
+		var compiled []search.Result
 		var groups [][]search.Result
-		if len(args.QueryGroups) > 0 {
+		tsquery := ""
+		if args.Phrase {
+			phrases, phraseGroups, err = collectTranscriptPhrases(args.Query, args.Queries, args.QueryGroups)
+		} else if len(args.QueryGroups) > 0 {
 			if args.Query != "" || len(args.Queries) > 0 {
 				return nil, nil, fmt.Errorf("use query_groups or query/queries, not both")
 			}
 			groups, compiled, tsquery, err = compileTopicGroups(args.QueryGroups)
+		} else {
+			compiled, tsquery, err = compileClipQueries(args.Query, args.Queries)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -85,7 +101,11 @@ func searchTranscriptPage(dbc *db.DatabaseConnection, compact bool) func(context
 		if err != nil {
 			return nil, nil, err
 		}
-		rows, err := dbc.Queries(ctx).SearchTranscripts(ctx, &db.SearchTranscriptsParams{VideoID: videoIDFilter, Tsquery: tsquery, CreatorID: creatorID, ChannelID: channelID, TenantID: tenantID, PageLimit: 200, PageOffset: args.Offset})
+		rows, err := dbc.Queries(ctx).SearchTranscripts(ctx, &db.SearchTranscriptsParams{
+			Phrase: args.Phrase, Tsquery: tsquery, PhraseTexts: allPhraseTexts(phrases, phraseGroups),
+			VideoID: videoIDFilter, CreatorID: creatorID, ChannelID: channelID, TenantID: tenantID,
+			DateFrom: dateFrom, DateTo: dateTo, PageLimit: 200, PageOffset: args.Offset,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -114,31 +134,72 @@ func searchTranscriptPage(dbc *db.DatabaseConnection, compact bool) func(context
 			if len(cues) == 0 {
 				continue
 			}
+			labels := showseg.LabelRanges(cues, nil)
+			var speaking []bool
+			if strings.TrimSpace(args.Speaker) != "" {
+				speakerState, err := speakeridentity.LoadForTranscript(ctx, dbc.Queries(ctx), row.VideoID)
+				if err != nil {
+					return nil, nil, err
+				}
+				cues, speaking = speakerSearchCues(cues, speakerState, args.Speaker)
+			}
 			windows := byVideo[row.VideoID]
 			hits := make([]passageCandidate, 0)
 			for i, cue := range cues {
-				evidence := matchedClipEvidence(cues, i, compiled)
-				windowCues := cueWindow(cues, i, contextSeconds/2)
-				if len(groups) > 0 || args.MatchScope == "window" {
-					text := captions.PlainText(windowCues)
-					if !matchesTopicGroups(text, groups, compiled) {
+				if speaking != nil && !speaking[i] {
+					continue
+				}
+				windowStart, windowEnd := cueWindowBounds(cues, i, contextSeconds/2)
+				windowCues := cues[windowStart:windowEnd]
+				var evidence string
+				if args.Phrase {
+					if !cueMatchesPhrase(cue.Text, phrases, phraseGroups) {
 						continue
 					}
-					// Anchor on a cue contributing a topic, not an arbitrary earlier cue.
-					anchor := false
-					for _, query := range compiled {
-						if query.Match(cue.Text) {
-							anchor = true
-							break
+					evidence = cue.Text
+				} else {
+					// A multi-cue quotation must stop at a change in voice.
+					end := min(i+3, len(cues))
+					if speaking != nil {
+						for j := i + 1; j < end; j++ {
+							if !speaking[j] {
+								end = j
+								break
+							}
 						}
 					}
-					if !anchor && len(groups) > 0 {
+					evidence = matchedClipEvidence(cues[:end], i, compiled)
+					if len(groups) > 0 || args.MatchScope == "window" {
+						matchedWindow := windowCues
+						if speaking != nil {
+							matchedWindow = nil
+
+							for j, c := range windowCues {
+								if speaking[windowStart+j] {
+									matchedWindow = append(matchedWindow, c)
+								}
+							}
+						}
+						text := captions.PlainText(matchedWindow)
+						if !matchesTopicGroups(text, groups, compiled) {
+							continue
+						}
+						// Anchor on a cue contributing a topic, not an arbitrary earlier cue.
+						anchor := false
+						for _, query := range compiled {
+							if query.Match(cue.Text) {
+								anchor = true
+								break
+							}
+						}
+						if !anchor && (len(groups) > 0 || speaking != nil) {
+							continue
+						}
+						evidence = text
+					}
+					if evidence == "" {
 						continue
 					}
-					evidence = text
-				}
-				if evidence == "" {
-					continue
 				}
 				start, end := windowCues[0].Start, windowCues[len(windowCues)-1].End
 				hits = append(hits, passageCandidate{
@@ -147,10 +208,26 @@ func searchTranscriptPage(dbc *db.DatabaseConnection, compact bool) func(context
 					ContextEnd:    end,
 					MatchEvidence: evidence,
 					Cues:          windowCues,
-					Windows:       containingSpans(windows, cue.Start),
+					Windows:       containingSpans(windows, cue.Start, labels),
 				})
 			}
 			hits = skipNearbyPassages(collapsePassages(hits))
+			// The persisted duration can belong to a much older MP4 snapshot.
+			// Refresh only candidate videos whose cues reach that boundary, once
+			// per transcript rather than once per proposed clip.
+			if compact && len(hits) > 0 && (row.DurationSeconds == nil || cues[len(cues)-1].End+0.25 >= float64(*row.DurationSeconds)) {
+				video, err := dbc.Queries(ctx).GetVideoByID(ctx, row.VideoID)
+				if err != nil {
+					return nil, nil, err
+				}
+				if video.IngestOpen {
+					if video.PlayableThrough == nil || *video.PlayableThrough < 1 {
+						continue
+					}
+					seconds := int32(*video.PlayableThrough)
+					row.DurationSeconds = &seconds
+				}
+			}
 			videoID := uuidString(row.VideoID)
 			for hitIndex, hit := range hits {
 				if rowIndex == 0 && hitIndex < args.PassageOffset {
@@ -160,17 +237,17 @@ func searchTranscriptPage(dbc *db.DatabaseConnection, compact bool) func(context
 					return clipSearchResult(passages, args.Offset+int32(rowIndex), hitIndex, true)
 				}
 				entry := map[string]any{
-					"video_id": videoID, "title": row.Title, "uploader": row.Uploader,
+					"video_id": videoID, "title": row.Title, "uploader": row.Uploader, "upload_date": formatUploadDate(row.UploadDate),
 					"timestamp": hit.Timestamp, "web_path": fmt.Sprintf("/videos/%s?t=%.3f", videoID, hit.Timestamp),
 					"context_start": hit.ContextStart, "context_end": hit.ContextEnd, "cues": hit.Cues,
-					"match_evidence": hit.MatchEvidence, "context_windows": windowsIntersecting(windows, hit.ContextStart, hit.ContextEnd),
+					"match_evidence": hit.MatchEvidence, "context_windows": contextWindowViews(windowsIntersecting(windows, hit.ContextStart, hit.ContextEnd), labels),
 					"media_status": map[bool]string{true: "catalog-only", false: "playable"}[row.Media == "metadata"],
 				}
 				if !compact && row.Media != "metadata" {
 					entry["boundary_candidates"] = boundaryPair(videoID, hit.ContextStart, hit.ContextEnd, 5)
 				}
 				if compact {
-					entry = compactClipCandidate(row, hit, windows)
+					entry = compactClipCandidate(row, hit, windows, labels)
 				}
 				entry["speaker_attribution"] = "unverified; uploader is channel ownership, not speaker identity"
 				entry["transcript_coverage"] = json.RawMessage(transcript.Coverage)
@@ -182,7 +259,7 @@ func searchTranscriptPage(dbc *db.DatabaseConnection, compact bool) func(context
 	}
 }
 
-func cueWindow(cues []captions.Cue, index int, radius float64) []captions.Cue {
+func cueWindowBounds(cues []captions.Cue, index int, radius float64) (int, int) {
 	lo, hi := cues[index].Start-radius, cues[index].End+radius
 	start, end := index, index+1
 	for start > 0 && cues[start-1].End >= lo {
@@ -191,7 +268,7 @@ func cueWindow(cues []captions.Cue, index int, radius float64) []captions.Cue {
 	for end < len(cues) && cues[end].Start <= hi {
 		end++
 	}
-	return cues[start:end]
+	return start, end
 }
 
 type contextSpan struct {
@@ -334,15 +411,52 @@ func skipNearbyPassages(hits []passageCandidate) []passageCandidate {
 	return out
 }
 
-func containingSpans(rows []*db.ListContextWindowsForVideoRow, ts float64) []contextSpan {
+func containingSpans(rows []*db.ListContextWindowsForVideoRow, ts float64, labels []showseg.RangeLabel) []contextSpan {
 	out := make([]contextSpan, 0)
 	for _, w := range rows {
-		if w == nil || ts < w.StartTs || ts > w.EndTs {
+		if w == nil || ts < w.StartTs || ts > w.EndTs || isAdWindow(w, labels) {
 			continue
 		}
 		out = append(out, contextSpan{ID: uuidString(w.ID), Start: w.StartTs, End: w.EndTs})
 	}
 	return out
+}
+
+func isAdWindow(w *db.ListContextWindowsForVideoRow, labels []showseg.RangeLabel) bool {
+	if w == nil {
+		return false
+	}
+	return showseg.SpanKind(w.Title, w.Summary, w.StartTs, w.EndTs, labels) == "ad_read"
+}
+
+func contextWindowViews(rows []*db.ListContextWindowsForVideoRow, labels []showseg.RangeLabel) []*db.ListContextWindowsForVideoRow {
+	out := make([]*db.ListContextWindowsForVideoRow, 0, len(rows))
+	for _, w := range rows {
+		if isAdWindow(w, labels) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+func spanCitesAd(span *contextSpan, windows []*db.ListContextWindowsForVideoRow, labels []showseg.RangeLabel) bool {
+	if span == nil {
+		return false
+	}
+	for _, w := range windows {
+		if !isAdWindow(w, labels) {
+			continue
+		}
+		id := uuidString(w.ID)
+		if span.ID != "" && id != "" && span.ID == id {
+			return true
+		}
+		if w.StartTs == span.Start && w.EndTs == span.End {
+			return true
+		}
+	}
+	return false
 }
 
 func windowsIntersecting(rows []*db.ListContextWindowsForVideoRow, start, end float64) []*db.ListContextWindowsForVideoRow {
@@ -383,16 +497,26 @@ func getContextWindows(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(nestContextWindows(rows))
+		labels, err := rangeLabels(ctx, dbc.Queries(ctx), id)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(nestContextWindows(rows, labels))
 	}
+}
+
+type windowView struct {
+	*db.ListContextWindowsForVideoRow
+	ContentKind string `json:"content_kind"`
 }
 
 type nestedContextWindow struct {
 	*db.ListContextWindowsForVideoRow
-	Shorts []*db.ListContextWindowsForVideoRow `json:"shorts"`
+	ContentKind string       `json:"content_kind"`
+	Shorts      []windowView `json:"shorts"`
 }
 
-func nestContextWindows(rows []*db.ListContextWindowsForVideoRow) []nestedContextWindow {
+func nestContextWindows(rows []*db.ListContextWindowsForVideoRow, labels []showseg.RangeLabel) []nestedContextWindow {
 	children := map[[16]byte][]*db.ListContextWindowsForVideoRow{}
 	var parents []*db.ListContextWindowsForVideoRow
 	for _, r := range rows {
@@ -410,13 +534,21 @@ func nestContextWindows(rows []*db.ListContextWindowsForVideoRow) []nestedContex
 	}
 	out := make([]nestedContextWindow, 0, len(parents))
 	for _, p := range parents {
-		shorts := children[p.ID.Bytes]
-		if shorts == nil {
-			shorts = []*db.ListContextWindowsForVideoRow{}
+		rawShorts := children[p.ID.Bytes]
+		shorts := make([]windowView, 0, len(rawShorts))
+		for _, sh := range rawShorts {
+			shorts = append(shorts, windowView{ListContextWindowsForVideoRow: sh, ContentKind: windowContentKind(sh, labels)})
 		}
-		out = append(out, nestedContextWindow{ListContextWindowsForVideoRow: p, Shorts: shorts})
+		out = append(out, nestedContextWindow{ListContextWindowsForVideoRow: p, ContentKind: windowContentKind(p, labels), Shorts: shorts})
 	}
 	return out
+}
+
+func windowContentKind(w *db.ListContextWindowsForVideoRow, labels []showseg.RangeLabel) string {
+	if isAdWindow(w, labels) {
+		return "ad_read"
+	}
+	return "talk"
 }
 
 type boundaryArgs struct {
@@ -473,7 +605,7 @@ func createContextWindowMCP(dbc *db.DatabaseConnection) func(context.Context, *m
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := contextwindow.Validate(args.Start, args.End, args.Title, video.DurationSeconds); err != nil {
+		if err := contextwindow.ValidateForVideo(args.Start, args.End, args.Title, video); err != nil {
 			return nil, nil, err
 		}
 		evidence := args.Evidence
@@ -584,268 +716,6 @@ type savePlanArgs struct {
 	SortChronological bool               `json:"sort_chronological,omitempty" jsonschema:"Order segments by upload date then timestamp"`
 	MergeNearby       bool               `json:"merge_nearby,omitempty" jsonschema:"Merge same-video segments within 15 seconds"`
 }
-type updatePlanArgs struct {
-	Revision          int32              `json:"revision" jsonschema:"Expected current plan revision"`
-	PlanID            string             `json:"plan_id"`
-	Segments          []planSegmentInput `json:"segments"`
-	SortChronological bool               `json:"sort_chronological,omitempty"`
-	MergeNearby       bool               `json:"merge_nearby,omitempty"`
-}
-
-func saveCompilationPlan(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *savePlanArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *savePlanArgs) (*mcpsdk.CallToolResult, any, error) {
-		if err := requireWrite(ctx); err != nil {
-			return nil, nil, err
-		}
-		creatorID, err := optionalUUID(args.CreatorID)
-		if err != nil {
-			return nil, nil, err
-		}
-		q, tx, err := dbc.NewWithTX(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer tx.Rollback(ctx)
-		if err = requireWorkspaceSegments(ctx, q, args.Segments); err != nil {
-			return nil, nil, err
-		}
-		plan, err := q.CreateCompilationPlan(ctx, &db.CreateCompilationPlanParams{CreatedBy: tokenFrom(ctx).UserID, CreatorID: creatorID, SourceQuery: args.Query, Title: strings.TrimSpace(args.Title)})
-		if err != nil {
-			return nil, nil, err
-		}
-		duration, err := replacePlanSegments(ctx, q, plan.ID, args.Segments, args.SortChronological, args.MergeNearby)
-		if err != nil {
-			return nil, nil, err
-		}
-		plan, err = q.SetInitialCompilationPlanDuration(ctx, &db.SetInitialCompilationPlanDurationParams{ID: plan.ID, EstimatedDuration: duration})
-		if err != nil {
-			return nil, nil, err
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return nil, nil, err
-		}
-		return jsonResult(plan)
-	}
-}
-func updateCompilationPlan(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *updatePlanArgs) (*mcpsdk.CallToolResult, any, error) {
-	return editCompilationPlan(dbc, false)
-}
-
-func editCompilationPlan(dbc *db.DatabaseConnection, appendSegments bool) func(context.Context, *mcpsdk.CallToolRequest, *updatePlanArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, args *updatePlanArgs) (*mcpsdk.CallToolResult, any, error) {
-		if err := requireWrite(ctx); err != nil {
-			return nil, nil, err
-		}
-		id, err := parseUUID(args.PlanID)
-		if err != nil {
-			return nil, nil, err
-		}
-		q, tx, err := dbc.NewWithTX(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer tx.Rollback(ctx)
-		current, err := q.LockCompilationPlan(ctx, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		if current.CreatedBy != tokenFrom(ctx).UserID {
-			return nil, nil, fmt.Errorf("plan access denied")
-		}
-		if err = requireWorkspaceSegments(ctx, q, args.Segments); err != nil {
-			return nil, nil, err
-		}
-		if current.Revision != args.Revision {
-			return nil, nil, fmt.Errorf("revision conflict: current revision is %d", current.Revision)
-		}
-		segments := args.Segments
-		if appendSegments {
-			if len(segments) == 0 || len(segments) > 100 {
-				return nil, nil, fmt.Errorf("append 1–100 segments per call")
-			}
-			existing, err := q.ListCompilationPlanSegments(ctx, id)
-			if err != nil {
-				return nil, nil, err
-			}
-			combined := make([]planSegmentInput, 0, len(existing)+len(segments))
-			for _, s := range existing {
-				combined = append(combined, planSegmentInput{VideoID: uuidString(s.VideoID), Start: s.StartTs, End: s.EndTs, ContextWindowID: uuidString(s.ContextWindowID), MatchEvidence: json.RawMessage(s.MatchEvidence), SelectionRationale: s.SelectionRationale})
-			}
-			segments = append(combined, segments...)
-		}
-		if err = q.ClearCompilationPlanSegments(ctx, id); err != nil {
-			return nil, nil, err
-		}
-		duration, err := replacePlanSegments(ctx, q, id, segments, args.SortChronological, args.MergeNearby)
-		if err != nil {
-			return nil, nil, err
-		}
-		plan, err := q.BumpCompilationPlanRevision(ctx, &db.BumpCompilationPlanRevisionParams{ID: id, EstimatedDuration: duration})
-		if err != nil {
-			return nil, nil, err
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return nil, nil, err
-		}
-		return jsonResult(plan)
-	}
-}
-
-type datedPlanSegment struct {
-	in   planSegmentInput
-	id   pgtype.UUID
-	date pgtype.Date
-}
-
-func replacePlanSegments(ctx context.Context, q *db.Queries, planID pgtype.UUID, segments []planSegmentInput, chronological, mergeNearby bool) (float64, error) {
-	if len(segments) == 0 {
-		return 0, fmt.Errorf("at least one segment is required")
-	}
-	list := make([]datedPlanSegment, 0, len(segments))
-	for _, in := range segments {
-		id, err := parseUUID(in.VideoID)
-		if err != nil {
-			return 0, err
-		}
-		v, err := q.GetVideoByID(ctx, id)
-		if err != nil {
-			return 0, err
-		}
-		if in.Start < 0 || in.End <= in.Start || (v.DurationSeconds != nil && in.End > float64(*v.DurationSeconds)+.5) {
-			return 0, fmt.Errorf("invalid segment bounds for %s", in.VideoID)
-		}
-		list = append(list, datedPlanSegment{in: in, id: id, date: v.UploadDate})
-	}
-	merged := list
-	if chronological || mergeNearby {
-		merged = orderPlanSegments(list, chronological, mergeNearby)
-	}
-	total := 0.0
-	for i, item := range merged {
-		cw, err := optionalUUID(item.in.ContextWindowID)
-		if err != nil {
-			return 0, err
-		}
-		evidence, marshalErr := json.Marshal(item.in.MatchEvidence)
-		if marshalErr != nil {
-			return 0, marshalErr
-		}
-		if item.in.MatchEvidence == nil {
-			evidence = []byte(`{}`)
-		}
-		_, err = q.AddCompilationPlanSegment(ctx, &db.AddCompilationPlanSegmentParams{PlanID: planID, Position: int32(i), VideoID: item.id, StartTs: item.in.Start, EndTs: item.in.End, ContextWindowID: cw, MatchEvidence: evidence, SelectionRationale: item.in.SelectionRationale})
-		if err != nil {
-			return 0, err
-		}
-		total += item.in.End - item.in.Start
-	}
-	return total, nil
-}
-
-func orderPlanSegments(list []datedPlanSegment, chronological, mergeNearby bool) []datedPlanSegment {
-	if chronological {
-		list = sortPlanSegments(list)
-	}
-	if mergeNearby {
-		return mergeNearbyPlanSegments(list)
-	}
-	return list
-}
-
-func sortPlanSegments(list []datedPlanSegment) []datedPlanSegment {
-	sort.SliceStable(list, func(i, j int) bool {
-		if list[i].date.Valid != list[j].date.Valid {
-			return list[i].date.Valid
-		}
-		if list[i].date.Valid && !list[i].date.Time.Equal(list[j].date.Time) {
-			return list[i].date.Time.Before(list[j].date.Time)
-		}
-		if list[i].in.VideoID == list[j].in.VideoID {
-			return list[i].in.Start < list[j].in.Start
-		}
-		return list[i].in.VideoID < list[j].in.VideoID
-	})
-	return list
-}
-
-func mergeNearbyPlanSegments(list []datedPlanSegment) []datedPlanSegment {
-	merged := make([]datedPlanSegment, 0, len(list))
-	for _, item := range list {
-		if len(merged) > 0 {
-			last := &merged[len(merged)-1]
-			if last.in.VideoID == item.in.VideoID && item.in.Start-last.in.End <= 15 {
-				if item.in.End > last.in.End {
-					last.in.End = item.in.End
-				}
-				continue
-			}
-		}
-		merged = append(merged, item)
-	}
-	return merged
-}
-
-type planIDArgs struct {
-	PlanID   string `json:"plan_id"`
-	Revision int32  `json:"revision,omitempty" jsonschema:"Required expected revision when executing"`
-	Retry    bool   `json:"retry,omitempty" jsonschema:"Retry failed downloads or render for this revision"`
-}
-
-func listCompilationPlans(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *struct{}) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ *struct{}) (*mcpsdk.CallToolResult, any, error) {
-		tok := tokenFrom(ctx)
-		if tok == nil {
-			return nil, nil, fmt.Errorf("authentication required")
-		}
-		rows, err := dbc.Queries(ctx).ListCompilationPlansForUser(ctx, &db.ListCompilationPlansForUserParams{CreatedBy: tok.UserID, PageLimit: 100})
-		if err != nil {
-			return nil, nil, err
-		}
-		return jsonResult(rows)
-	}
-}
-
-func getCompilationPlan(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *planIDArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *planIDArgs) (*mcpsdk.CallToolResult, any, error) {
-		id, err := parseUUID(a.PlanID)
-		if err != nil {
-			return nil, nil, err
-		}
-		q := dbc.Queries(ctx)
-		plan, err := q.GetCompilationPlan(ctx, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		if tokenFrom(ctx) == nil || plan.CreatedBy != tokenFrom(ctx).UserID {
-			return nil, nil, fmt.Errorf("plan access denied")
-		}
-		segments, err := q.ListCompilationPlanSegments(ctx, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		executions, err := q.ListCompilationExecutions(ctx, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		return jsonResult(map[string]any{"plan": plan, "segments": segments, "executions": executions})
-	}
-}
-func createCompilation(dbc *db.DatabaseConnection) func(context.Context, *mcpsdk.CallToolRequest, *planIDArgs) (*mcpsdk.CallToolResult, any, error) {
-	return func(ctx context.Context, _ *mcpsdk.CallToolRequest, a *planIDArgs) (*mcpsdk.CallToolResult, any, error) {
-		if err := requireWrite(ctx); err != nil {
-			return nil, nil, err
-		}
-		id, err := parseUUID(a.PlanID)
-		if err != nil {
-			return nil, nil, err
-		}
-		execution, err := compilation.Execute(ctx, dbc, id, tokenFrom(ctx).UserID, a.Revision, a.Retry)
-		if err != nil {
-			return nil, nil, err
-		}
-		return jsonResult(execution)
-	}
-}
 
 func optionalUUID(value string) (pgtype.UUID, error) {
 	if strings.TrimSpace(value) == "" {
@@ -854,7 +724,9 @@ func optionalUUID(value string) (pgtype.UUID, error) {
 	return parseUUID(value)
 }
 
-const maxTranscriptCueBytes = 8 << 20
+// Even a bounded context query labels ranges from the full stored transcript.
+// A day-long stream with word timestamps can exceed 8 MiB.
+const maxTranscriptCueBytes = 32 << 20
 
 func decodeTranscriptCues(raw []byte) ([]captions.Cue, error) {
 	if len(raw) > maxTranscriptCueBytes {

@@ -47,28 +47,72 @@ func (q *Queries) ArchiveJobs(ctx context.Context, jobIds []pgtype.UUID) error {
 	return err
 }
 
-const cancelDownloadJob = `-- name: CancelDownloadJob :exec
+const claimPartialFinish = `-- name: ClaimPartialFinish :one
 UPDATE download_jobs
-SET status = 'failed',
-    last_error = 'Cancelled by user',
-    finished_at = NOW(),
-    process_pid = NULL,
+SET process_pid = -1,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = (
+    SELECT id
+    FROM download_jobs
+    WHERE status = 'processing'
+      AND finish_partial = TRUE
+      AND process_pid IS NULL
+    ORDER BY updated_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 `
 
-// CancelDownloadJob marks a job as cancelled.
+// ClaimPartialFinish locks one kept capture whose downloader is gone.
+// process_pid -1 means this process is archiving it.
 //
 //	UPDATE download_jobs
-//	SET status = 'failed',
-//	    last_error = 'Cancelled by user',
-//	    finished_at = NOW(),
-//	    process_pid = NULL,
+//	SET process_pid = -1,
 //	    updated_at = NOW()
-//	WHERE id = $1
-func (q *Queries) CancelDownloadJob(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, cancelDownloadJob, id)
-	return err
+//	WHERE id = (
+//	    SELECT id
+//	    FROM download_jobs
+//	    WHERE status = 'processing'
+//	      AND finish_partial = TRUE
+//	      AND process_pid IS NULL
+//	    ORDER BY updated_at
+//	    LIMIT 1
+//	    FOR UPDATE SKIP LOCKED
+//	)
+//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
+func (q *Queries) ClaimPartialFinish(ctx context.Context) (*DownloadJob, error) {
+	row := q.db.QueryRow(ctx, claimPartialFinish)
+	var i DownloadJob
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.URL,
+		&i.ArchivedBy,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.SpoolDir,
+		&i.InfoJsonPath,
+		&i.VideoID,
+		&i.Refresh,
+		&i.ProcessPid,
+		&i.Archived,
+		&i.ExtraArgs,
+		&i.Kind,
+		&i.ParentJobID,
+		&i.BatchLabel,
+		&i.BatchTotal,
+		&i.WatchID,
+		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
+	)
+	return &i, err
 }
 
 const completePlaylistJob = `-- name: CompletePlaylistJob :exec
@@ -104,11 +148,126 @@ func (q *Queries) CompletePlaylistJob(ctx context.Context, arg *CompletePlaylist
 	return err
 }
 
+const countAssetJobsAhead = `-- name: CountAssetJobsAhead :one
+WITH target AS (
+    SELECT ij.id,
+           ij.created_at,
+           CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END AS seek_rank,
+           CASE WHEN EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($1::uuid[]))
+                THEN 0 ELSE 1 END AS priority_rank
+    FROM ingest_jobs ij
+    JOIN download_jobs dj ON dj.id = ij.download_job_id
+    LEFT JOIN videos v ON v.id = dj.video_id
+    LEFT JOIN channels ch ON ch.id = v.channel_row_id
+    WHERE ij.id = $2
+)
+SELECT COUNT(*)::int AS ahead
+FROM ingest_jobs ij
+JOIN download_jobs dj ON dj.id = ij.download_job_id
+LEFT JOIN videos v ON v.id = dj.video_id
+LEFT JOIN channels ch ON ch.id = v.channel_row_id
+CROSS JOIN target t
+WHERE ij.status = 'queued'
+  AND ij.attempts < 5
+  AND ij.id <> t.id
+  AND NOT COALESCE(v.ingest_open,false)
+  AND (
+        (
+          (dj.info_json_path IS NULL OR btrim(dj.info_json_path) = '')
+          AND (dj.spool_dir IS NULL OR btrim(dj.spool_dir) = '')
+        )
+        OR (ij.asset_scope IS NOT NULL AND btrim(ij.asset_scope) <> '')
+      )
+  AND (
+        (CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END) < t.seek_rank
+        OR (
+          (CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END) = t.seek_rank
+          AND (CASE WHEN EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($1::uuid[]))
+                    THEN 0 ELSE 1 END) < t.priority_rank
+        )
+        OR (
+          (CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END) = t.seek_rank
+          AND (CASE WHEN EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($1::uuid[]))
+                    THEN 0 ELSE 1 END) = t.priority_rank
+          AND (ij.created_at < t.created_at OR (ij.created_at = t.created_at AND ij.id < t.id))
+        )
+      )
+`
+
+type CountAssetJobsAheadParams struct {
+	PriorityCreatorIds []pgtype.UUID `db:"priority_creator_ids" json:"PriorityCreatorIds"`
+	ID                 pgtype.UUID   `db:"id" json:"ID"`
+}
+
+// CountAssetJobsAhead counts queued asset jobs DequeueIngestJob would claim
+// before id. Seek stays last. Priority-show videos stay first.
+//
+//	WITH target AS (
+//	    SELECT ij.id,
+//	           ij.created_at,
+//	           CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END AS seek_rank,
+//	           CASE WHEN EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($1::uuid[]))
+//	                THEN 0 ELSE 1 END AS priority_rank
+//	    FROM ingest_jobs ij
+//	    JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	    LEFT JOIN videos v ON v.id = dj.video_id
+//	    LEFT JOIN channels ch ON ch.id = v.channel_row_id
+//	    WHERE ij.id = $2
+//	)
+//	SELECT COUNT(*)::int AS ahead
+//	FROM ingest_jobs ij
+//	JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	LEFT JOIN videos v ON v.id = dj.video_id
+//	LEFT JOIN channels ch ON ch.id = v.channel_row_id
+//	CROSS JOIN target t
+//	WHERE ij.status = 'queued'
+//	  AND ij.attempts < 5
+//	  AND ij.id <> t.id
+//	  AND NOT COALESCE(v.ingest_open,false)
+//	  AND (
+//	        (
+//	          (dj.info_json_path IS NULL OR btrim(dj.info_json_path) = '')
+//	          AND (dj.spool_dir IS NULL OR btrim(dj.spool_dir) = '')
+//	        )
+//	        OR (ij.asset_scope IS NOT NULL AND btrim(ij.asset_scope) <> '')
+//	      )
+//	  AND (
+//	        (CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END) < t.seek_rank
+//	        OR (
+//	          (CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END) = t.seek_rank
+//	          AND (CASE WHEN EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($1::uuid[]))
+//	                    THEN 0 ELSE 1 END) < t.priority_rank
+//	        )
+//	        OR (
+//	          (CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END) = t.seek_rank
+//	          AND (CASE WHEN EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($1::uuid[]))
+//	                    THEN 0 ELSE 1 END) = t.priority_rank
+//	          AND (ij.created_at < t.created_at OR (ij.created_at = t.created_at AND ij.id < t.id))
+//	        )
+//	      )
+func (q *Queries) CountAssetJobsAhead(ctx context.Context, arg *CountAssetJobsAheadParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAssetJobsAhead, arg.PriorityCreatorIds, arg.ID)
+	var ahead int32
+	err := row.Scan(&ahead)
+	return ahead, err
+}
+
 const dequeueDownloadJob = `-- name: DequeueDownloadJob :one
-WITH cte AS (
+WITH exhausted AS (
+    UPDATE download_jobs
+    SET status='failed',
+        last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        finished_at=COALESCE(finished_at,NOW()), updated_at=NOW()
+    WHERE id IN (
+        SELECT id FROM download_jobs WHERE status='queued' AND attempts>=5
+        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+), cte AS (
     SELECT id
     FROM download_jobs
     WHERE status = 'queued'
+      AND attempts < 5
     ORDER BY (CASE
         WHEN kind IN ('playlist', 'metadata-catalog') THEN 0
         WHEN kind = 'metadata' THEN 2
@@ -123,7 +282,7 @@ SET status = 'processing',
     started_at = COALESCE(started_at, NOW()),
     updated_at = NOW()
 WHERE id IN (SELECT id FROM cte)
-RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 `
 
 // DequeueDownloadJob claims one queued download job. Playlist/channel-scan
@@ -131,10 +290,21 @@ RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_e
 // whose expansion feeds the queue, and letting them ride FIFO behind a large
 // download backlog would delay watch scans (and playlist expansion) by hours.
 //
-//	WITH cte AS (
+//	WITH exhausted AS (
+//	    UPDATE download_jobs
+//	    SET status='failed',
+//	        last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        finished_at=COALESCE(finished_at,NOW()), updated_at=NOW()
+//	    WHERE id IN (
+//	        SELECT id FROM download_jobs WHERE status='queued' AND attempts>=5
+//	        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	    )
+//	    RETURNING id
+//	), cte AS (
 //	    SELECT id
 //	    FROM download_jobs
 //	    WHERE status = 'queued'
+//	      AND attempts < 5
 //	    ORDER BY (CASE
 //	        WHEN kind IN ('playlist', 'metadata-catalog') THEN 0
 //	        WHEN kind = 'metadata' THEN 2
@@ -149,7 +319,7 @@ RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_e
 //	    started_at = COALESCE(started_at, NOW()),
 //	    updated_at = NOW()
 //	WHERE id IN (SELECT id FROM cte)
-//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 func (q *Queries) DequeueDownloadJob(ctx context.Context) (*DownloadJob, error) {
 	row := q.db.QueryRow(ctx, dequeueDownloadJob)
 	var i DownloadJob
@@ -177,6 +347,9 @@ func (q *Queries) DequeueDownloadJob(ctx context.Context) (*DownloadJob, error) 
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
@@ -186,8 +359,12 @@ WITH cte AS (
     SELECT ij.id
     FROM ingest_jobs ij
     JOIN download_jobs dj ON dj.id = ij.download_job_id
+    LEFT JOIN videos v ON v.id = dj.video_id
+    LEFT JOIN channels ch ON ch.id = v.channel_row_id
     WHERE ij.status = 'queued'
       AND ij.attempts < 5
+      -- Derived assets must describe the final master, not a growing prefix.
+      AND (NOT $1::boolean OR NOT COALESCE(v.ingest_open,false))
       AND (
         CASE WHEN $1::boolean THEN
           (
@@ -208,8 +385,15 @@ WITH cte AS (
         END
       )
     -- Seek sheets decode the whole master. Claim every other asset job first.
+    -- Priority-show episodes jump the asset queue. Ingest (asset_jobs=false)
+    -- keeps arrival order.
     ORDER BY
       CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END,
+      CASE
+        WHEN $1::boolean
+         AND EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($2::uuid[]))
+        THEN 0 ELSE 1
+      END,
       ij.created_at
     LIMIT 1
     FOR UPDATE OF ij SKIP LOCKED
@@ -217,13 +401,14 @@ WITH cte AS (
 UPDATE ingest_jobs AS ij
 SET status = 'processing',
     attempts = ij.attempts + 1,
-    started_at = COALESCE(ij.started_at, NOW()),
+    started_at = NOW(),
     updated_at = NOW()
 FROM download_jobs AS dj
 WHERE ij.id IN (SELECT id FROM cte)
   AND dj.id = ij.download_job_id
 RETURNING
     ij.id AS ingest_job_id,
+    ij.started_at AS claim_started_at,
     ij.download_job_id,
     dj.url AS url,
     dj.archived_by AS archived_by,
@@ -236,18 +421,24 @@ RETURNING
     dj.kind AS kind
 `
 
+type DequeueIngestJobParams struct {
+	AssetJobs          bool          `db:"asset_jobs" json:"AssetJobs"`
+	PriorityCreatorIds []pgtype.UUID `db:"priority_creator_ids" json:"PriorityCreatorIds"`
+}
+
 type DequeueIngestJobRow struct {
-	IngestJobID   pgtype.UUID `db:"ingest_job_id" json:"IngestJobID"`
-	DownloadJobID pgtype.UUID `db:"download_job_id" json:"DownloadJobID"`
-	URL           string      `db:"url" json:"Url"`
-	ArchivedBy    pgtype.UUID `db:"archived_by" json:"ArchivedBy"`
-	Refresh       bool        `db:"refresh" json:"Refresh"`
-	SpoolDir      *string     `db:"spool_dir" json:"SpoolDir"`
-	InfoJsonPath  *string     `db:"info_json_path" json:"InfoJsonPath"`
-	VideoID       pgtype.UUID `db:"video_id" json:"VideoID"`
-	AssetScope    *string     `db:"asset_scope" json:"AssetScope"`
-	ExtraArgs     []string    `db:"extra_args" json:"ExtraArgs"`
-	Kind          string      `db:"kind" json:"Kind"`
+	IngestJobID    pgtype.UUID        `db:"ingest_job_id" json:"IngestJobID"`
+	ClaimStartedAt pgtype.Timestamptz `db:"claim_started_at" json:"ClaimStartedAt"`
+	DownloadJobID  pgtype.UUID        `db:"download_job_id" json:"DownloadJobID"`
+	URL            string             `db:"url" json:"Url"`
+	ArchivedBy     pgtype.UUID        `db:"archived_by" json:"ArchivedBy"`
+	Refresh        bool               `db:"refresh" json:"Refresh"`
+	SpoolDir       *string            `db:"spool_dir" json:"SpoolDir"`
+	InfoJsonPath   *string            `db:"info_json_path" json:"InfoJsonPath"`
+	VideoID        pgtype.UUID        `db:"video_id" json:"VideoID"`
+	AssetScope     *string            `db:"asset_scope" json:"AssetScope"`
+	ExtraArgs      []string           `db:"extra_args" json:"ExtraArgs"`
+	Kind           string             `db:"kind" json:"Kind"`
 }
 
 // DequeueIngestJob claims one queued ingest or derived-asset job.
@@ -261,8 +452,12 @@ type DequeueIngestJobRow struct {
 //	    SELECT ij.id
 //	    FROM ingest_jobs ij
 //	    JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	    LEFT JOIN videos v ON v.id = dj.video_id
+//	    LEFT JOIN channels ch ON ch.id = v.channel_row_id
 //	    WHERE ij.status = 'queued'
 //	      AND ij.attempts < 5
+//	      -- Derived assets must describe the final master, not a growing prefix.
+//	      AND (NOT $1::boolean OR NOT COALESCE(v.ingest_open,false))
 //	      AND (
 //	        CASE WHEN $1::boolean THEN
 //	          (
@@ -283,8 +478,15 @@ type DequeueIngestJobRow struct {
 //	        END
 //	      )
 //	    -- Seek sheets decode the whole master. Claim every other asset job first.
+//	    -- Priority-show episodes jump the asset queue. Ingest (asset_jobs=false)
+//	    -- keeps arrival order.
 //	    ORDER BY
 //	      CASE WHEN btrim(coalesce(ij.asset_scope, '')) = 'seek' THEN 1 ELSE 0 END,
+//	      CASE
+//	        WHEN $1::boolean
+//	         AND EXISTS (SELECT 1 FROM effective_video_shows evs WHERE evs.video_id=v.id AND evs.show_creator_id = ANY($2::uuid[]))
+//	        THEN 0 ELSE 1
+//	      END,
 //	      ij.created_at
 //	    LIMIT 1
 //	    FOR UPDATE OF ij SKIP LOCKED
@@ -292,13 +494,14 @@ type DequeueIngestJobRow struct {
 //	UPDATE ingest_jobs AS ij
 //	SET status = 'processing',
 //	    attempts = ij.attempts + 1,
-//	    started_at = COALESCE(ij.started_at, NOW()),
+//	    started_at = NOW(),
 //	    updated_at = NOW()
 //	FROM download_jobs AS dj
 //	WHERE ij.id IN (SELECT id FROM cte)
 //	  AND dj.id = ij.download_job_id
 //	RETURNING
 //	    ij.id AS ingest_job_id,
+//	    ij.started_at AS claim_started_at,
 //	    ij.download_job_id,
 //	    dj.url AS url,
 //	    dj.archived_by AS archived_by,
@@ -309,11 +512,12 @@ type DequeueIngestJobRow struct {
 //	    ij.asset_scope AS asset_scope,
 //	    dj.extra_args AS extra_args,
 //	    dj.kind AS kind
-func (q *Queries) DequeueIngestJob(ctx context.Context, assetJobs bool) (*DequeueIngestJobRow, error) {
-	row := q.db.QueryRow(ctx, dequeueIngestJob, assetJobs)
+func (q *Queries) DequeueIngestJob(ctx context.Context, arg *DequeueIngestJobParams) (*DequeueIngestJobRow, error) {
+	row := q.db.QueryRow(ctx, dequeueIngestJob, arg.AssetJobs, arg.PriorityCreatorIds)
 	var i DequeueIngestJobRow
 	err := row.Scan(
 		&i.IngestJobID,
+		&i.ClaimStartedAt,
 		&i.DownloadJobID,
 		&i.URL,
 		&i.ArchivedBy,
@@ -329,42 +533,41 @@ func (q *Queries) DequeueIngestJob(ctx context.Context, assetJobs bool) (*Dequeu
 }
 
 const enqueueAssetRegenerationJob = `-- name: EnqueueAssetRegenerationJob :one
-WITH new_download_job AS (
-    INSERT INTO download_jobs (
-        url,
-        archived_by,
-        refresh,
-        status,
-        video_id
-    )
-    SELECT
-        v.src,
-        v.archived_by,
-        true,
-        'succeeded',
-        v.id
+WITH locked AS (
+    SELECT v.id, v.src, v.archived_by
     FROM videos v
     WHERE v.id = $1
-    RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+    FOR UPDATE
 ),
-new_ingest_job AS (
-    INSERT INTO ingest_jobs (
-        download_job_id,
-        status,
-        asset_scope
-    )
-    SELECT
-        new_download_job.id,
-        'queued',
-        $2::text
-    FROM new_download_job
-    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+existing AS (
+    SELECT ij.id AS ingest_job_id, ij.download_job_id, ij.video_id
+    FROM ingest_jobs ij
+    WHERE ij.video_id = (SELECT id FROM locked)
+      AND ij.scope_key = coalesce(NULLIF($2::text,''), 'all')
+      AND ij.status IN ('queued', 'processing')
+    LIMIT 1
+),
+new_download AS (
+    INSERT INTO download_jobs (url, archived_by, refresh, status, video_id, kind)
+    SELECT v.src, v.archived_by, true, 'succeeded', v.id, 'assets'
+    FROM locked v
+    WHERE NOT EXISTS (SELECT 1 FROM existing)
+    RETURNING id, video_id
+),
+new_ingest AS (
+    INSERT INTO ingest_jobs (download_job_id, video_id, status, asset_scope)
+    SELECT nd.id, nd.video_id, 'queued', coalesce(NULLIF($2::text,''),'all')
+    FROM new_download nd
+    ON CONFLICT (video_id, scope_key)
+        WHERE status IN ('queued', 'processing') AND video_id IS NOT NULL
+        DO NOTHING
+    RETURNING id AS ingest_job_id, download_job_id, video_id
 )
-SELECT
-    new_ingest_job.id AS ingest_job_id,
-    new_download_job.id AS download_job_id,
-    new_download_job.video_id AS video_id
-FROM new_ingest_job, new_download_job
+SELECT ingest_job_id, download_job_id, video_id FROM new_ingest
+UNION ALL
+SELECT ingest_job_id, download_job_id, video_id FROM existing
+WHERE NOT EXISTS (SELECT 1 FROM new_ingest)
+LIMIT 1
 `
 
 type EnqueueAssetRegenerationJobParams struct {
@@ -380,43 +583,44 @@ type EnqueueAssetRegenerationJobRow struct {
 
 // EnqueueAssetRegenerationJob creates a download + ingest job pair for regenerating assets.
 // asset_scope: NULL = all assets, or one of 'thumbnail', 'preview', 'seek', 'waveform'.
+// The video row is locked so two clicks insert one active job. ON CONFLICT
+// returns the existing active row for that video and scope.
 //
-//	WITH new_download_job AS (
-//	    INSERT INTO download_jobs (
-//	        url,
-//	        archived_by,
-//	        refresh,
-//	        status,
-//	        video_id
-//	    )
-//	    SELECT
-//	        v.src,
-//	        v.archived_by,
-//	        true,
-//	        'succeeded',
-//	        v.id
+//	WITH locked AS (
+//	    SELECT v.id, v.src, v.archived_by
 //	    FROM videos v
 //	    WHERE v.id = $1
-//	    RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	    FOR UPDATE
 //	),
-//	new_ingest_job AS (
-//	    INSERT INTO ingest_jobs (
-//	        download_job_id,
-//	        status,
-//	        asset_scope
-//	    )
-//	    SELECT
-//	        new_download_job.id,
-//	        'queued',
-//	        $2::text
-//	    FROM new_download_job
-//	    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+//	existing AS (
+//	    SELECT ij.id AS ingest_job_id, ij.download_job_id, ij.video_id
+//	    FROM ingest_jobs ij
+//	    WHERE ij.video_id = (SELECT id FROM locked)
+//	      AND ij.scope_key = coalesce(NULLIF($2::text,''), 'all')
+//	      AND ij.status IN ('queued', 'processing')
+//	    LIMIT 1
+//	),
+//	new_download AS (
+//	    INSERT INTO download_jobs (url, archived_by, refresh, status, video_id, kind)
+//	    SELECT v.src, v.archived_by, true, 'succeeded', v.id, 'assets'
+//	    FROM locked v
+//	    WHERE NOT EXISTS (SELECT 1 FROM existing)
+//	    RETURNING id, video_id
+//	),
+//	new_ingest AS (
+//	    INSERT INTO ingest_jobs (download_job_id, video_id, status, asset_scope)
+//	    SELECT nd.id, nd.video_id, 'queued', coalesce(NULLIF($2::text,''),'all')
+//	    FROM new_download nd
+//	    ON CONFLICT (video_id, scope_key)
+//	        WHERE status IN ('queued', 'processing') AND video_id IS NOT NULL
+//	        DO NOTHING
+//	    RETURNING id AS ingest_job_id, download_job_id, video_id
 //	)
-//	SELECT
-//	    new_ingest_job.id AS ingest_job_id,
-//	    new_download_job.id AS download_job_id,
-//	    new_download_job.video_id AS video_id
-//	FROM new_ingest_job, new_download_job
+//	SELECT ingest_job_id, download_job_id, video_id FROM new_ingest
+//	UNION ALL
+//	SELECT ingest_job_id, download_job_id, video_id FROM existing
+//	WHERE NOT EXISTS (SELECT 1 FROM new_ingest)
+//	LIMIT 1
 func (q *Queries) EnqueueAssetRegenerationJob(ctx context.Context, arg *EnqueueAssetRegenerationJobParams) (*EnqueueAssetRegenerationJobRow, error) {
 	row := q.db.QueryRow(ctx, enqueueAssetRegenerationJob, arg.VideoID, arg.AssetScope)
 	var i EnqueueAssetRegenerationJobRow
@@ -491,7 +695,7 @@ VALUES (
     $3,
     $4
 )
-RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 `
 
 type EnqueueDownloadJobParams struct {
@@ -517,7 +721,7 @@ type EnqueueDownloadJobParams struct {
 //	    $3,
 //	    $4
 //	)
-//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 func (q *Queries) EnqueueDownloadJob(ctx context.Context, arg *EnqueueDownloadJobParams) (*DownloadJob, error) {
 	row := q.db.QueryRow(ctx, enqueueDownloadJob,
 		arg.URL,
@@ -550,6 +754,9 @@ func (q *Queries) EnqueueDownloadJob(ctx context.Context, arg *EnqueueDownloadJo
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
@@ -562,6 +769,8 @@ WITH existing AS (
       AND dj.kind = 'video'
       AND dj.parent_job_id IS NULL
       AND dj.status IN ('queued', 'processing', 'succeeded')
+      AND dj.refresh = $2
+      AND (dj.status <> 'succeeded' OR (NOT $3::boolean AND NOT dj.refresh))
     ORDER BY
       CASE dj.status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
       dj.created_at DESC
@@ -569,7 +778,8 @@ WITH existing AS (
 ),
 inserted AS (
     INSERT INTO download_jobs (url, archived_by, status, refresh, extra_args, dedupe_key)
-    SELECT $1, $2, 'queued', $3, $4, $1
+    SELECT $1, $4, 'queued', $2, $5,
+           CASE WHEN $2::boolean THEN 'refresh:' || $1::text ELSE 'media:' || $1::text END
     WHERE NOT EXISTS (SELECT 1 FROM existing)
     ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'processing')
     DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
@@ -583,8 +793,9 @@ LIMIT 1
 
 type EnqueueDownloadJobOnceParams struct {
 	URL        string      `db:"url" json:"Url"`
-	ArchivedBy pgtype.UUID `db:"archived_by" json:"ArchivedBy"`
 	Refresh    bool        `db:"refresh" json:"Refresh"`
+	ActiveOnly bool        `db:"active_only" json:"ActiveOnly"`
+	ArchivedBy pgtype.UUID `db:"archived_by" json:"ArchivedBy"`
 	ExtraArgs  []string    `db:"extra_args" json:"ExtraArgs"`
 }
 
@@ -594,8 +805,10 @@ type EnqueueDownloadJobOnceRow struct {
 }
 
 // EnqueueDownloadJobOnce atomically reuses a queued, processing, or succeeded
-// top-level video job for the same canonical URL. Explicit redownload and
-// format-selection actions use EnqueueDownloadJob instead.
+// top-level video job for the same canonical URL. Live channel URLs reuse
+// only active jobs, so the next broadcast starts a new capture. Explicit
+// redownload and format-selection actions use EnqueueDownloadJob instead.
+// A refresh fetches metadata only. Its in-flight key must never block media.
 //
 //	WITH existing AS (
 //	    SELECT dj.id
@@ -604,6 +817,8 @@ type EnqueueDownloadJobOnceRow struct {
 //	      AND dj.kind = 'video'
 //	      AND dj.parent_job_id IS NULL
 //	      AND dj.status IN ('queued', 'processing', 'succeeded')
+//	      AND dj.refresh = $2
+//	      AND (dj.status <> 'succeeded' OR (NOT $3::boolean AND NOT dj.refresh))
 //	    ORDER BY
 //	      CASE dj.status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
 //	      dj.created_at DESC
@@ -611,7 +826,8 @@ type EnqueueDownloadJobOnceRow struct {
 //	),
 //	inserted AS (
 //	    INSERT INTO download_jobs (url, archived_by, status, refresh, extra_args, dedupe_key)
-//	    SELECT $1, $2, 'queued', $3, $4, $1
+//	    SELECT $1, $4, 'queued', $2, $5,
+//	           CASE WHEN $2::boolean THEN 'refresh:' || $1::text ELSE 'media:' || $1::text END
 //	    WHERE NOT EXISTS (SELECT 1 FROM existing)
 //	    ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'processing')
 //	    DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
@@ -624,8 +840,9 @@ type EnqueueDownloadJobOnceRow struct {
 func (q *Queries) EnqueueDownloadJobOnce(ctx context.Context, arg *EnqueueDownloadJobOnceParams) (*EnqueueDownloadJobOnceRow, error) {
 	row := q.db.QueryRow(ctx, enqueueDownloadJobOnce,
 		arg.URL,
-		arg.ArchivedBy,
 		arg.Refresh,
+		arg.ActiveOnly,
+		arg.ArchivedBy,
 		arg.ExtraArgs,
 	)
 	var i EnqueueDownloadJobOnceRow
@@ -634,31 +851,71 @@ func (q *Queries) EnqueueDownloadJobOnce(ctx context.Context, arg *EnqueueDownlo
 }
 
 const enqueueIngestJob = `-- name: EnqueueIngestJob :one
-INSERT INTO ingest_jobs (
-    download_job_id,
-    status
+WITH ins AS (
+    INSERT INTO ingest_jobs (download_job_id, video_id, status)
+    SELECT dj.id, dj.video_id, 'queued'
+    FROM download_jobs dj
+    WHERE dj.id = $1
+    ON CONFLICT (video_id, scope_key)
+        WHERE status IN ('queued', 'processing') AND video_id IS NOT NULL
+        DO NOTHING
+    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
 )
-VALUES (
-    $1,
-    'queued'
-)
-RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+SELECT id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+FROM ins
+UNION ALL
+SELECT ij.id, ij.created_at, ij.updated_at, ij.download_job_id, ij.status, ij.attempts, ij.last_error, ij.started_at, ij.finished_at, ij.asset_scope
+FROM ingest_jobs ij
+JOIN download_jobs dj ON dj.video_id = ij.video_id
+WHERE dj.id = $1
+  AND ij.video_id IS NOT NULL
+  AND ij.status IN ('queued', 'processing')
+  AND ij.scope_key = ''
+  AND NOT EXISTS (SELECT 1 FROM ins)
+LIMIT 1
 `
 
+type EnqueueIngestJobRow struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	DownloadJobID pgtype.UUID        `db:"download_job_id" json:"DownloadJobID"`
+	Status        JobStatus          `db:"status" json:"Status"`
+	Attempts      int32              `db:"attempts" json:"Attempts"`
+	LastError     *string            `db:"last_error" json:"LastError"`
+	StartedAt     pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
+	FinishedAt    pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
+	AssetScope    *string            `db:"asset_scope" json:"AssetScope"`
+}
+
 // EnqueueIngestJob inserts a new ingest job from a download job.
+// A second active full ingest for the same video is the existing row.
 //
-//	INSERT INTO ingest_jobs (
-//	    download_job_id,
-//	    status
+//	WITH ins AS (
+//	    INSERT INTO ingest_jobs (download_job_id, video_id, status)
+//	    SELECT dj.id, dj.video_id, 'queued'
+//	    FROM download_jobs dj
+//	    WHERE dj.id = $1
+//	    ON CONFLICT (video_id, scope_key)
+//	        WHERE status IN ('queued', 'processing') AND video_id IS NOT NULL
+//	        DO NOTHING
+//	    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
 //	)
-//	VALUES (
-//	    $1,
-//	    'queued'
-//	)
-//	RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
-func (q *Queries) EnqueueIngestJob(ctx context.Context, downloadJobID pgtype.UUID) (*IngestJob, error) {
+//	SELECT id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+//	FROM ins
+//	UNION ALL
+//	SELECT ij.id, ij.created_at, ij.updated_at, ij.download_job_id, ij.status, ij.attempts, ij.last_error, ij.started_at, ij.finished_at, ij.asset_scope
+//	FROM ingest_jobs ij
+//	JOIN download_jobs dj ON dj.video_id = ij.video_id
+//	WHERE dj.id = $1
+//	  AND ij.video_id IS NOT NULL
+//	  AND ij.status IN ('queued', 'processing')
+//	  AND ij.scope_key = ''
+//	  AND NOT EXISTS (SELECT 1 FROM ins)
+//	LIMIT 1
+func (q *Queries) EnqueueIngestJob(ctx context.Context, downloadJobID pgtype.UUID) (*EnqueueIngestJobRow, error) {
 	row := q.db.QueryRow(ctx, enqueueIngestJob, downloadJobID)
-	var i IngestJob
+	var i EnqueueIngestJobRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedAt,
@@ -687,7 +944,7 @@ VALUES (
     'queued',
     'metadata-catalog'
 )
-RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 `
 
 type EnqueueMetadataCatalogJobParams struct {
@@ -709,7 +966,7 @@ type EnqueueMetadataCatalogJobParams struct {
 //	    'queued',
 //	    'metadata-catalog'
 //	)
-//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 func (q *Queries) EnqueueMetadataCatalogJob(ctx context.Context, arg *EnqueueMetadataCatalogJobParams) (*DownloadJob, error) {
 	row := q.db.QueryRow(ctx, enqueueMetadataCatalogJob, arg.URL, arg.ArchivedBy)
 	var i DownloadJob
@@ -737,6 +994,9 @@ func (q *Queries) EnqueueMetadataCatalogJob(ctx context.Context, arg *EnqueueMet
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
@@ -754,7 +1014,7 @@ VALUES (
     'queued',
     'playlist'
 )
-RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 `
 
 type EnqueuePlaylistJobParams struct {
@@ -777,7 +1037,7 @@ type EnqueuePlaylistJobParams struct {
 //	    'queued',
 //	    'playlist'
 //	)
-//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 func (q *Queries) EnqueuePlaylistJob(ctx context.Context, arg *EnqueuePlaylistJobParams) (*DownloadJob, error) {
 	row := q.db.QueryRow(ctx, enqueuePlaylistJob, arg.URL, arg.ArchivedBy)
 	var i DownloadJob
@@ -805,42 +1065,81 @@ func (q *Queries) EnqueuePlaylistJob(ctx context.Context, arg *EnqueuePlaylistJo
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
 
 const enqueuePostIngestAssetsJob = `-- name: EnqueuePostIngestAssetsJob :one
-INSERT INTO ingest_jobs (
-    download_job_id,
-    status,
-    asset_scope
+WITH ins AS (
+    INSERT INTO ingest_jobs (download_job_id, video_id, status, asset_scope)
+    SELECT dj.id, dj.video_id, 'queued', 'all'
+    FROM download_jobs dj
+    WHERE dj.id = $1
+      AND dj.video_id IS NOT NULL
+    ON CONFLICT (video_id, scope_key)
+        WHERE status IN ('queued', 'processing') AND video_id IS NOT NULL
+        DO NOTHING
+    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
 )
-VALUES (
-    $1,
-    'queued',
-    'all'
-)
-RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+SELECT id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+FROM ins
+UNION ALL
+SELECT ij.id, ij.created_at, ij.updated_at, ij.download_job_id, ij.status, ij.attempts, ij.last_error, ij.started_at, ij.finished_at, ij.asset_scope
+FROM ingest_jobs ij
+JOIN download_jobs dj ON dj.video_id = ij.video_id
+WHERE dj.id = $1
+  AND ij.status IN ('queued', 'processing')
+  AND ij.scope_key = 'all'
+  AND NOT EXISTS (SELECT 1 FROM ins)
+LIMIT 1
 `
+
+type EnqueuePostIngestAssetsJobRow struct {
+	ID            pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	DownloadJobID pgtype.UUID        `db:"download_job_id" json:"DownloadJobID"`
+	Status        JobStatus          `db:"status" json:"Status"`
+	Attempts      int32              `db:"attempts" json:"Attempts"`
+	LastError     *string            `db:"last_error" json:"LastError"`
+	StartedAt     pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
+	FinishedAt    pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
+	AssetScope    *string            `db:"asset_scope" json:"AssetScope"`
+}
 
 // EnqueuePostIngestAssetsJob queues derived-asset generation on the same
 // download job after ingest has published playable media. asset_scope='all'
 // is what separates this claim from the parent ingest job.
+// A second active 'all' job for the video returns the existing row.
 //
-//	INSERT INTO ingest_jobs (
-//	    download_job_id,
-//	    status,
-//	    asset_scope
+//	WITH ins AS (
+//	    INSERT INTO ingest_jobs (download_job_id, video_id, status, asset_scope)
+//	    SELECT dj.id, dj.video_id, 'queued', 'all'
+//	    FROM download_jobs dj
+//	    WHERE dj.id = $1
+//	      AND dj.video_id IS NOT NULL
+//	    ON CONFLICT (video_id, scope_key)
+//	        WHERE status IN ('queued', 'processing') AND video_id IS NOT NULL
+//	        DO NOTHING
+//	    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
 //	)
-//	VALUES (
-//	    $1,
-//	    'queued',
-//	    'all'
-//	)
-//	RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
-func (q *Queries) EnqueuePostIngestAssetsJob(ctx context.Context, downloadJobID pgtype.UUID) (*IngestJob, error) {
+//	SELECT id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+//	FROM ins
+//	UNION ALL
+//	SELECT ij.id, ij.created_at, ij.updated_at, ij.download_job_id, ij.status, ij.attempts, ij.last_error, ij.started_at, ij.finished_at, ij.asset_scope
+//	FROM ingest_jobs ij
+//	JOIN download_jobs dj ON dj.video_id = ij.video_id
+//	WHERE dj.id = $1
+//	  AND ij.status IN ('queued', 'processing')
+//	  AND ij.scope_key = 'all'
+//	  AND NOT EXISTS (SELECT 1 FROM ins)
+//	LIMIT 1
+func (q *Queries) EnqueuePostIngestAssetsJob(ctx context.Context, downloadJobID pgtype.UUID) (*EnqueuePostIngestAssetsJobRow, error) {
 	row := q.db.QueryRow(ctx, enqueuePostIngestAssetsJob, downloadJobID)
-	var i IngestJob
+	var i EnqueuePostIngestAssetsJobRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedAt,
@@ -876,7 +1175,7 @@ WITH new_download_job AS (
         $4,
         NOW()
     )
-    RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+    RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 ),
 new_ingest_job AS (
     INSERT INTO ingest_jobs (
@@ -885,7 +1184,7 @@ new_ingest_job AS (
     )
     SELECT new_download_job.id, 'queued'
     FROM new_download_job
-    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope, video_id, progress, scope_key
 )
 SELECT
     new_ingest_job.id AS ingest_job_id,
@@ -927,7 +1226,7 @@ type EnqueueUploadIngestJobRow struct {
 //	        $4,
 //	        NOW()
 //	    )
-//	    RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	    RETURNING id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 //	),
 //	new_ingest_job AS (
 //	    INSERT INTO ingest_jobs (
@@ -936,7 +1235,7 @@ type EnqueueUploadIngestJobRow struct {
 //	    )
 //	    SELECT new_download_job.id, 'queued'
 //	    FROM new_download_job
-//	    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope
+//	    RETURNING id, created_at, updated_at, download_job_id, status, attempts, last_error, started_at, finished_at, asset_scope, video_id, progress, scope_key
 //	)
 //	SELECT
 //	    new_ingest_job.id AS ingest_job_id,
@@ -954,32 +1253,71 @@ func (q *Queries) EnqueueUploadIngestJob(ctx context.Context, arg *EnqueueUpload
 	return &i, err
 }
 
-const failExcessiveRetryIngestJobs = `-- name: FailExcessiveRetryIngestJobs :execrows
-UPDATE ingest_jobs
+const failExcessiveRetryIngestJobs = `-- name: FailExcessiveRetryIngestJobs :many
+UPDATE ingest_jobs AS ij
 SET status = 'failed',
-    last_error = 'exceeded maximum retry attempts',
+    last_error = CASE
+      WHEN btrim(COALESCE(ij.last_error,'')) = '' THEN 'exceeded maximum retry attempts'
+      ELSE ij.last_error || '; exceeded maximum retry attempts'
+    END,
     finished_at = NOW(),
     updated_at = NOW()
-WHERE status = 'queued'
-  AND attempts >= 5
+FROM download_jobs AS dj
+WHERE dj.id = ij.download_job_id
+  AND ij.status = 'queued'
+  AND ij.attempts >= 5
+RETURNING ij.asset_scope, dj.video_id, dj.id AS download_job_id, dj.url, dj.kind
 `
+
+type FailExcessiveRetryIngestJobsRow struct {
+	AssetScope    *string     `db:"asset_scope" json:"AssetScope"`
+	VideoID       pgtype.UUID `db:"video_id" json:"VideoID"`
+	DownloadJobID pgtype.UUID `db:"download_job_id" json:"DownloadJobID"`
+	URL           string      `db:"url" json:"Url"`
+	Kind          string      `db:"kind" json:"Kind"`
+}
 
 // FailExcessiveRetryIngestJobs permanently fails jobs that have been retried too many times.
 // This prevents zombie jobs from wasting workers indefinitely.
+// The ingest service records video.download_failed for returned video ingests.
 //
-//	UPDATE ingest_jobs
+//	UPDATE ingest_jobs AS ij
 //	SET status = 'failed',
-//	    last_error = 'exceeded maximum retry attempts',
+//	    last_error = CASE
+//	      WHEN btrim(COALESCE(ij.last_error,'')) = '' THEN 'exceeded maximum retry attempts'
+//	      ELSE ij.last_error || '; exceeded maximum retry attempts'
+//	    END,
 //	    finished_at = NOW(),
 //	    updated_at = NOW()
-//	WHERE status = 'queued'
-//	  AND attempts >= 5
-func (q *Queries) FailExcessiveRetryIngestJobs(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, failExcessiveRetryIngestJobs)
+//	FROM download_jobs AS dj
+//	WHERE dj.id = ij.download_job_id
+//	  AND ij.status = 'queued'
+//	  AND ij.attempts >= 5
+//	RETURNING ij.asset_scope, dj.video_id, dj.id AS download_job_id, dj.url, dj.kind
+func (q *Queries) FailExcessiveRetryIngestJobs(ctx context.Context) ([]*FailExcessiveRetryIngestJobsRow, error) {
+	rows, err := q.db.Query(ctx, failExcessiveRetryIngestJobs)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []*FailExcessiveRetryIngestJobsRow
+	for rows.Next() {
+		var i FailExcessiveRetryIngestJobsRow
+		if err := rows.Scan(
+			&i.AssetScope,
+			&i.VideoID,
+			&i.DownloadJobID,
+			&i.URL,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getActiveAssetJobsForVideo = `-- name: GetActiveAssetJobsForVideo :many
@@ -1048,11 +1386,13 @@ func (q *Queries) GetDownloadJobPID(ctx context.Context, id pgtype.UUID) (*int64
 }
 
 const getReusableDownloadJobForVideo = `-- name: GetReusableDownloadJobForVideo :one
-SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 FROM download_jobs
-WHERE (video_id = $1 OR url = $2)
+WHERE (video_id = $1 OR (md5(url) = md5($2::text) AND url = $2))
+  AND kind = 'video' AND NOT refresh
   AND status IN ('queued', 'processing', 'succeeded')
 ORDER BY
+  CASE WHEN video_id = $1 THEN 0 ELSE 1 END,
   CASE status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
   created_at DESC
 LIMIT 1
@@ -1066,11 +1406,13 @@ type GetReusableDownloadJobForVideoParams struct {
 // GetReusableDownloadJobForVideo returns an existing useful job for an
 // already-archived video instead of creating another download row.
 //
-//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key
+//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active
 //	FROM download_jobs
-//	WHERE (video_id = $1 OR url = $2)
+//	WHERE (video_id = $1 OR (md5(url) = md5($2::text) AND url = $2))
+//	  AND kind = 'video' AND NOT refresh
 //	  AND status IN ('queued', 'processing', 'succeeded')
 //	ORDER BY
+//	  CASE WHEN video_id = $1 THEN 0 ELSE 1 END,
 //	  CASE status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
 //	  created_at DESC
 //	LIMIT 1
@@ -1101,26 +1443,36 @@ func (q *Queries) GetReusableDownloadJobForVideo(ctx context.Context, arg *GetRe
 		&i.BatchTotal,
 		&i.WatchID,
 		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
 	)
 	return &i, err
 }
 
 const heartbeatIngestJob = `-- name: HeartbeatIngestJob :exec
 UPDATE ingest_jobs
-SET updated_at = NOW()
-WHERE id = $1
+SET updated_at = NOW(),
+    progress = $1::jsonb
+WHERE id = $2
   AND status = 'processing'
 `
 
-// HeartbeatIngestJob touches updated_at to prevent the recovery goroutine from
-// resetting a long-running job back to "queued" while it is still being processed.
+type HeartbeatIngestJobParams struct {
+	Progress []byte      `db:"progress" json:"Progress"`
+	ID       pgtype.UUID `db:"id" json:"ID"`
+}
+
+// HeartbeatIngestJob touches updated_at and stores progress so a long ffmpeg
+// run is not treated as a dead worker. progress is {"step","percent"}.
 //
 //	UPDATE ingest_jobs
-//	SET updated_at = NOW()
-//	WHERE id = $1
+//	SET updated_at = NOW(),
+//	    progress = $1::jsonb
+//	WHERE id = $2
 //	  AND status = 'processing'
-func (q *Queries) HeartbeatIngestJob(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, heartbeatIngestJob, id)
+func (q *Queries) HeartbeatIngestJob(ctx context.Context, arg *HeartbeatIngestJobParams) error {
+	_, err := q.db.Exec(ctx, heartbeatIngestJob, arg.Progress, arg.ID)
 	return err
 }
 
@@ -1147,13 +1499,220 @@ func (q *Queries) LinkDownloadJobVideo(ctx context.Context, arg *LinkDownloadJob
 	return err
 }
 
-const markDownloadJobFailed = `-- name: MarkDownloadJobFailed :exec
+const listDownloadJobStages = `-- name: ListDownloadJobStages :many
+SELECT asset_scope, status, last_error
+FROM (
+    SELECT DISTINCT ON (asset_scope) asset_scope, status, last_error, created_at
+    FROM ingest_jobs
+    WHERE download_job_id = $1
+      AND (asset_scope IS NULL OR asset_scope = 'all')
+    ORDER BY asset_scope, created_at DESC, id DESC
+) stages
+ORDER BY asset_scope NULLS FIRST
+`
+
+type ListDownloadJobStagesRow struct {
+	AssetScope *string   `db:"asset_scope" json:"AssetScope"`
+	Status     JobStatus `db:"status" json:"Status"`
+	LastError  *string   `db:"last_error" json:"LastError"`
+}
+
+// ListDownloadJobStages
+//
+//	SELECT asset_scope, status, last_error
+//	FROM (
+//	    SELECT DISTINCT ON (asset_scope) asset_scope, status, last_error, created_at
+//	    FROM ingest_jobs
+//	    WHERE download_job_id = $1
+//	      AND (asset_scope IS NULL OR asset_scope = 'all')
+//	    ORDER BY asset_scope, created_at DESC, id DESC
+//	) stages
+//	ORDER BY asset_scope NULLS FIRST
+func (q *Queries) ListDownloadJobStages(ctx context.Context, downloadJobID pgtype.UUID) ([]*ListDownloadJobStagesRow, error) {
+	rows, err := q.db.Query(ctx, listDownloadJobStages, downloadJobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListDownloadJobStagesRow
+	for rows.Next() {
+		var i ListDownloadJobStagesRow
+		if err := rows.Scan(&i.AssetScope, &i.Status, &i.LastError); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIngestJobsForVideo = `-- name: ListIngestJobsForVideo :many
+SELECT ij.id,
+       ij.asset_scope,
+       ij.status,
+       ij.attempts,
+       ij.last_error,
+       ij.created_at,
+       ij.updated_at,
+       ij.started_at,
+       ij.finished_at,
+       ij.progress,
+       dj.spool_dir,
+       dj.info_json_path,
+       CASE
+         WHEN (ij.asset_scope IS NOT NULL AND btrim(ij.asset_scope) <> '')
+           OR (
+             (dj.spool_dir IS NULL OR btrim(dj.spool_dir) = '')
+             AND (dj.info_json_path IS NULL OR btrim(dj.info_json_path) = '')
+           )
+         THEN 'asset'
+         ELSE 'ingest'
+       END AS pool
+FROM ingest_jobs ij
+JOIN download_jobs dj ON dj.id = ij.download_job_id
+WHERE dj.video_id = $1
+ORDER BY ij.created_at DESC
+`
+
+type ListIngestJobsForVideoRow struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	AssetScope   *string            `db:"asset_scope" json:"AssetScope"`
+	Status       JobStatus          `db:"status" json:"Status"`
+	Attempts     int32              `db:"attempts" json:"Attempts"`
+	LastError    *string            `db:"last_error" json:"LastError"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	StartedAt    pgtype.Timestamptz `db:"started_at" json:"StartedAt"`
+	FinishedAt   pgtype.Timestamptz `db:"finished_at" json:"FinishedAt"`
+	Progress     []byte             `db:"progress" json:"Progress"`
+	SpoolDir     *string            `db:"spool_dir" json:"SpoolDir"`
+	InfoJsonPath *string            `db:"info_json_path" json:"InfoJsonPath"`
+	Pool         string             `db:"pool" json:"Pool"`
+}
+
+// ListIngestJobsForVideo returns every ingest row for a video, newest first.
+// pool is asset when the row is claimed by the asset worker, otherwise ingest.
+//
+//	SELECT ij.id,
+//	       ij.asset_scope,
+//	       ij.status,
+//	       ij.attempts,
+//	       ij.last_error,
+//	       ij.created_at,
+//	       ij.updated_at,
+//	       ij.started_at,
+//	       ij.finished_at,
+//	       ij.progress,
+//	       dj.spool_dir,
+//	       dj.info_json_path,
+//	       CASE
+//	         WHEN (ij.asset_scope IS NOT NULL AND btrim(ij.asset_scope) <> '')
+//	           OR (
+//	             (dj.spool_dir IS NULL OR btrim(dj.spool_dir) = '')
+//	             AND (dj.info_json_path IS NULL OR btrim(dj.info_json_path) = '')
+//	           )
+//	         THEN 'asset'
+//	         ELSE 'ingest'
+//	       END AS pool
+//	FROM ingest_jobs ij
+//	JOIN download_jobs dj ON dj.id = ij.download_job_id
+//	WHERE dj.video_id = $1
+//	ORDER BY ij.created_at DESC
+func (q *Queries) ListIngestJobsForVideo(ctx context.Context, videoID pgtype.UUID) ([]*ListIngestJobsForVideoRow, error) {
+	rows, err := q.db.Query(ctx, listIngestJobsForVideo, videoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListIngestJobsForVideoRow
+	for rows.Next() {
+		var i ListIngestJobsForVideoRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AssetScope,
+			&i.Status,
+			&i.Attempts,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.Progress,
+			&i.SpoolDir,
+			&i.InfoJsonPath,
+			&i.Pool,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockOwnedDownloadJobForRetry = `-- name: LockOwnedDownloadJobForRetry :one
+SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active FROM download_jobs
+WHERE id = $1 AND archived_by = $2
+FOR UPDATE
+`
+
+type LockOwnedDownloadJobForRetryParams struct {
+	ID         pgtype.UUID `db:"id" json:"ID"`
+	ArchivedBy pgtype.UUID `db:"archived_by" json:"ArchivedBy"`
+}
+
+// LockOwnedDownloadJobForRetry
+//
+//	SELECT id, created_at, updated_at, url, archived_by, status, attempts, last_error, started_at, finished_at, spool_dir, info_json_path, video_id, refresh, process_pid, archived, extra_args, kind, parent_job_id, batch_label, batch_total, watch_id, dedupe_key, finish_partial, cancelled_cleanup_at, cancelled_worker_active FROM download_jobs
+//	WHERE id = $1 AND archived_by = $2
+//	FOR UPDATE
+func (q *Queries) LockOwnedDownloadJobForRetry(ctx context.Context, arg *LockOwnedDownloadJobForRetryParams) (*DownloadJob, error) {
+	row := q.db.QueryRow(ctx, lockOwnedDownloadJobForRetry, arg.ID, arg.ArchivedBy)
+	var i DownloadJob
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.URL,
+		&i.ArchivedBy,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.SpoolDir,
+		&i.InfoJsonPath,
+		&i.VideoID,
+		&i.Refresh,
+		&i.ProcessPid,
+		&i.Archived,
+		&i.ExtraArgs,
+		&i.Kind,
+		&i.ParentJobID,
+		&i.BatchLabel,
+		&i.BatchTotal,
+		&i.WatchID,
+		&i.DedupeKey,
+		&i.FinishPartial,
+		&i.CancelledCleanupAt,
+		&i.CancelledWorkerActive,
+	)
+	return &i, err
+}
+
+const markDownloadJobFailed = `-- name: MarkDownloadJobFailed :execrows
 UPDATE download_jobs
 SET status = 'failed',
     finished_at = NOW(),
     updated_at = NOW(),
+    process_pid = NULL,
     last_error = $1
 WHERE id = $2
+  AND status = 'processing'
 `
 
 type MarkDownloadJobFailedParams struct {
@@ -1167,22 +1726,29 @@ type MarkDownloadJobFailedParams struct {
 //	SET status = 'failed',
 //	    finished_at = NOW(),
 //	    updated_at = NOW(),
+//	    process_pid = NULL,
 //	    last_error = $1
 //	WHERE id = $2
-func (q *Queries) MarkDownloadJobFailed(ctx context.Context, arg *MarkDownloadJobFailedParams) error {
-	_, err := q.db.Exec(ctx, markDownloadJobFailed, arg.LastError, arg.ID)
-	return err
+//	  AND status = 'processing'
+func (q *Queries) MarkDownloadJobFailed(ctx context.Context, arg *MarkDownloadJobFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDownloadJobFailed, arg.LastError, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const markDownloadJobSucceeded = `-- name: MarkDownloadJobSucceeded :exec
+const markDownloadJobSucceeded = `-- name: MarkDownloadJobSucceeded :execrows
 UPDATE download_jobs
 SET status = 'succeeded',
     finished_at = NOW(),
     updated_at = NOW(),
+    process_pid = NULL,
     spool_dir = $1,
     info_json_path = $2,
     last_error = NULL
 WHERE id = $3
+  AND status = 'processing'
 `
 
 type MarkDownloadJobSucceededParams struct {
@@ -1191,19 +1757,24 @@ type MarkDownloadJobSucceededParams struct {
 	ID           pgtype.UUID `db:"id" json:"ID"`
 }
 
-// MarkDownloadJobSucceeded stores paths and marks job done.
+// MarkDownloadJobSucceeded stores paths only while this worker still owns a running job.
 //
 //	UPDATE download_jobs
 //	SET status = 'succeeded',
 //	    finished_at = NOW(),
 //	    updated_at = NOW(),
+//	    process_pid = NULL,
 //	    spool_dir = $1,
 //	    info_json_path = $2,
 //	    last_error = NULL
 //	WHERE id = $3
-func (q *Queries) MarkDownloadJobSucceeded(ctx context.Context, arg *MarkDownloadJobSucceededParams) error {
-	_, err := q.db.Exec(ctx, markDownloadJobSucceeded, arg.SpoolDir, arg.InfoJsonPath, arg.ID)
-	return err
+//	  AND status = 'processing'
+func (q *Queries) MarkDownloadJobSucceeded(ctx context.Context, arg *MarkDownloadJobSucceededParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDownloadJobSucceeded, arg.SpoolDir, arg.InfoJsonPath, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markIngestJobFailed = `-- name: MarkIngestJobFailed :exec
@@ -1258,25 +1829,33 @@ func (q *Queries) MarkIngestJobSucceeded(ctx context.Context, id pgtype.UUID) er
 const recoverStuckDownloadJobs = `-- name: RecoverStuckDownloadJobs :exec
 UPDATE download_jobs
 SET status = 'queued',
+    attempts = GREATEST(attempts - 1, 0),
+    process_pid = NULL,
     updated_at = NOW()
 WHERE status = 'processing'
-  AND updated_at < NOW() - INTERVAL '5 minutes'
+  AND finish_partial = FALSE
 `
 
-// RecoverStuckDownloadJobs resets orphaned "processing" jobs back to "queued" on service startup.
-// Jobs stuck in "processing" for more than the timeout are assumed to have been orphaned by a crash or restart.
+// RecoverStuckDownloadJobs resets every processing download on service startup
+// except captures the user asked to keep. This process is the only downloader.
+// A restart leaves those rows processing with a fresh updated_at, because the
+// worker heartbeats that column, so an age cutoff never matches and the job
+// stays orphaned. Requeueing a kept live capture would record the rest of it.
+// Refund the interrupted claim: a service restart is not a download failure.
 //
 //	UPDATE download_jobs
 //	SET status = 'queued',
+//	    attempts = GREATEST(attempts - 1, 0),
+//	    process_pid = NULL,
 //	    updated_at = NOW()
 //	WHERE status = 'processing'
-//	  AND updated_at < NOW() - INTERVAL '5 minutes'
+//	  AND finish_partial = FALSE
 func (q *Queries) RecoverStuckDownloadJobs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, recoverStuckDownloadJobs)
 	return err
 }
 
-const recoverStuckIngestJobs = `-- name: RecoverStuckIngestJobs :exec
+const recoverStuckIngestJobs = `-- name: RecoverStuckIngestJobs :execrows
 UPDATE ingest_jobs
 SET status = 'queued',
     updated_at = NOW()
@@ -1284,17 +1863,114 @@ WHERE status = 'processing'
   AND updated_at < NOW() - INTERVAL '5 minutes'
 `
 
-// RecoverStuckIngestJobs resets orphaned "processing" jobs back to "queued" on service startup.
-// Jobs stuck in "processing" for more than the timeout are assumed to have been orphaned by a crash.
+// RecoverStuckIngestJobs requeues a processing job whose heartbeat is stale.
+// updated_at is the heartbeat. The ingest service runs this on startup and
+// every couple of minutes. It does not increment attempts.
 //
 //	UPDATE ingest_jobs
 //	SET status = 'queued',
 //	    updated_at = NOW()
 //	WHERE status = 'processing'
 //	  AND updated_at < NOW() - INTERVAL '5 minutes'
-func (q *Queries) RecoverStuckIngestJobs(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, recoverStuckIngestJobs)
+func (q *Queries) RecoverStuckIngestJobs(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, recoverStuckIngestJobs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releasePartialFinishDownloads = `-- name: ReleasePartialFinishDownloads :exec
+UPDATE download_jobs
+SET process_pid = NULL,
+    updated_at = NOW()
+WHERE status = 'processing'
+  AND finish_partial = TRUE
+`
+
+// ReleasePartialFinishDownloads clears the pid on a kept capture after a
+// restart so the downloader can archive the spool without launching yt-dlp.
+//
+//	UPDATE download_jobs
+//	SET process_pid = NULL,
+//	    updated_at = NOW()
+//	WHERE status = 'processing'
+//	  AND finish_partial = TRUE
+func (q *Queries) ReleasePartialFinishDownloads(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, releasePartialFinishDownloads)
 	return err
+}
+
+const reopenFailedDownloadForFinish = `-- name: ReopenFailedDownloadForFinish :execrows
+UPDATE download_jobs
+SET status = 'processing',
+    finish_partial = TRUE,
+    process_pid = NULL,
+    last_error = NULL,
+    finished_at = NULL,
+    updated_at = NOW()
+WHERE id = $1
+  AND status = 'failed'
+  AND kind = 'video'
+  AND refresh = FALSE
+  AND video_id IS NULL
+`
+
+// ReopenFailedDownloadForFinish archives a failed download's spool instead of
+// starting the capture over. Used when the process died before the kept file
+// was ingested.
+//
+//	UPDATE download_jobs
+//	SET status = 'processing',
+//	    finish_partial = TRUE,
+//	    process_pid = NULL,
+//	    last_error = NULL,
+//	    finished_at = NULL,
+//	    updated_at = NOW()
+//	WHERE id = $1
+//	  AND status = 'failed'
+//	  AND kind = 'video'
+//	  AND refresh = FALSE
+//	  AND video_id IS NULL
+func (q *Queries) ReopenFailedDownloadForFinish(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenFailedDownloadForFinish, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const requestDownloadFinish = `-- name: RequestDownloadFinish :execrows
+UPDATE download_jobs
+SET finish_partial = TRUE,
+    process_pid = COALESCE(process_pid, -2),
+    updated_at = NOW()
+WHERE id = $1
+  AND status = 'processing'
+  AND kind = 'video'
+  AND refresh = FALSE
+  AND finish_partial = FALSE
+`
+
+// RequestDownloadFinish marks a running video download to stop and keep.
+// A null pid is held as -2 so the orphan archive loop does not rename the
+// spool while this process is still writing it. -1 means that loop owns it.
+//
+//	UPDATE download_jobs
+//	SET finish_partial = TRUE,
+//	    process_pid = COALESCE(process_pid, -2),
+//	    updated_at = NOW()
+//	WHERE id = $1
+//	  AND status = 'processing'
+//	  AND kind = 'video'
+//	  AND refresh = FALSE
+//	  AND finish_partial = FALSE
+func (q *Queries) RequestDownloadFinish(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, requestDownloadFinish, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const retryDownloadJob = `-- name: RetryDownloadJob :exec
@@ -1303,9 +1979,12 @@ SET status = 'queued',
     last_error = NULL,
     started_at = NULL,
     finished_at = NULL,
+    attempts = 0,
     process_pid = NULL,
+    finish_partial = FALSE,
     updated_at = NOW()
 WHERE id = $1
+  AND status = 'failed'
 `
 
 // RetryDownloadJob resets a job to queued status for retry.
@@ -1315,11 +1994,74 @@ WHERE id = $1
 //	    last_error = NULL,
 //	    started_at = NULL,
 //	    finished_at = NULL,
+//	    attempts = 0,
 //	    process_pid = NULL,
+//	    finish_partial = FALSE,
 //	    updated_at = NOW()
 //	WHERE id = $1
+//	  AND status = 'failed'
 func (q *Queries) RetryDownloadJob(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, retryDownloadJob, id)
+	return err
+}
+
+const retryDownloadJobIfStatus = `-- name: RetryDownloadJobIfStatus :execrows
+UPDATE download_jobs
+SET status = 'queued', last_error = NULL, started_at = NULL, finished_at = NULL,
+    attempts = 0, process_pid = NULL, finish_partial = FALSE, updated_at = NOW()
+WHERE id = $1 AND status = $2
+  AND status IN ('failed','succeeded')
+  AND kind <> 'assets'
+  AND NOT (refresh AND attempts = 0 AND started_at IS NULL AND finished_at IS NULL
+           AND video_id IS NOT NULL AND COALESCE(btrim(spool_dir),'') = ''
+           AND COALESCE(btrim(info_json_path),'') = '')
+`
+
+type RetryDownloadJobIfStatusParams struct {
+	ID     pgtype.UUID `db:"id" json:"ID"`
+	Status JobStatus   `db:"status" json:"Status"`
+}
+
+// A web retry must still own the terminal state the handler authorized.
+// Asset jobs have no source download to restart.
+//
+//	UPDATE download_jobs
+//	SET status = 'queued', last_error = NULL, started_at = NULL, finished_at = NULL,
+//	    attempts = 0, process_pid = NULL, finish_partial = FALSE, updated_at = NOW()
+//	WHERE id = $1 AND status = $2
+//	  AND status IN ('failed','succeeded')
+//	  AND kind <> 'assets'
+//	  AND NOT (refresh AND attempts = 0 AND started_at IS NULL AND finished_at IS NULL
+//	           AND video_id IS NOT NULL AND COALESCE(btrim(spool_dir),'') = ''
+//	           AND COALESCE(btrim(info_json_path),'') = '')
+func (q *Queries) RetryDownloadJobIfStatus(ctx context.Context, arg *RetryDownloadJobIfStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retryDownloadJobIfStatus, arg.ID, arg.Status)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setIngestJobVideo = `-- name: SetIngestJobVideo :exec
+UPDATE ingest_jobs
+SET video_id = $1
+WHERE id = $2
+  AND (video_id IS NULL OR video_id <> $1)
+`
+
+type SetIngestJobVideoParams struct {
+	VideoID pgtype.UUID `db:"video_id" json:"VideoID"`
+	ID      pgtype.UUID `db:"id" json:"ID"`
+}
+
+// SetIngestJobVideo stamps the video on an ingest row so the one-active index applies.
+//
+//	UPDATE ingest_jobs
+//	SET video_id = $1
+//	WHERE id = $2
+//	  AND (video_id IS NULL OR video_id <> $1)
+func (q *Queries) SetIngestJobVideo(ctx context.Context, arg *SetIngestJobVideoParams) error {
+	_, err := q.db.Exec(ctx, setIngestJobVideo, arg.VideoID, arg.ID)
 	return err
 }
 
@@ -1346,6 +2088,7 @@ UPDATE download_jobs
 SET process_pid = $1,
     updated_at = NOW()
 WHERE id = $2
+  AND status = 'processing'
 `
 
 type UpdateDownloadJobPIDParams struct {
@@ -1359,6 +2102,7 @@ type UpdateDownloadJobPIDParams struct {
 //	SET process_pid = $1,
 //	    updated_at = NOW()
 //	WHERE id = $2
+//	  AND status = 'processing'
 func (q *Queries) UpdateDownloadJobPID(ctx context.Context, arg *UpdateDownloadJobPIDParams) error {
 	_, err := q.db.Exec(ctx, updateDownloadJobPID, arg.ProcessPid, arg.ID)
 	return err

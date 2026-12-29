@@ -1,0 +1,1009 @@
+diff --git a/yt_dlp/YoutubeDL.py b/yt_dlp/YoutubeDL.py
+index 2edf677..1690bc3 100644
+--- a/yt_dlp/YoutubeDL.py
++++ b/yt_dlp/YoutubeDL.py
+@@ -3384,10 +3384,17 @@ def check_max_downloads():
+                                    self.prepare_filename(info_dict, 'description')) is None:
+             return
+ 
+-        sub_files = self._write_subtitles(info_dict, temp_filename)
+-        if sub_files is None:
+-            return
+-        files_to_move.update(dict(sub_files))
++        # Kick and Twitch chat is a history pull. On a real download, fetch it
++        # after the video so a live capture is not blocked and the window
++        # includes the whole recording. --skip-download still fetches it here.
++        deferred_chat = self._take_deferred_live_chat(info_dict)
++        if deferred_chat:
++            self.to_screen('[info] Live chat will be downloaded after the video')
++        if info_dict.get('requested_subtitles') or not deferred_chat:
++            sub_files = self._write_subtitles(info_dict, temp_filename)
++            if sub_files is None:
++                return
++            files_to_move.update(dict(sub_files))
+ 
+         thumb_files = self._write_thumbnails(
+             'video', info_dict, temp_filename, self.prepare_filename(info_dict, 'thumbnail'))
+@@ -3599,6 +3606,15 @@ def correct_ext(filename, ext=new_ext):
+                 return
+ 
+             self._raise_pending_errors(info_dict)
++            if deferred_chat and success and full_filename != '-':
++                early_subs = info_dict.get('requested_subtitles') or {}
++                info_dict['requested_subtitles'] = deferred_chat
++                try:
++                    extra = self._write_subtitles(info_dict, temp_filename) or []
++                    files_to_move.update(dict(extra))
++                except DownloadError as err:
++                    self.report_warning(f'Unable to download live chat: {err}')
++                info_dict['requested_subtitles'] = {**early_subs, **deferred_chat}
+             if success and full_filename != '-':
+ 
+                 def fixup():
+@@ -4442,6 +4458,19 @@ def _write_description(self, label, ie_result, descfn):
+                 return None
+         return True
+ 
++    def _take_deferred_live_chat(self, info_dict):
++        """Pop Kick/Twitch live_chat subs so they download after the video."""
++        if self.params.get('skip_download'):
++            return {}
++        subs = info_dict.get('requested_subtitles')
++        if not subs:
++            return {}
++        deferred = {}
++        for lang in list(subs):
++            if subs[lang].get('protocol') in ('kick_live_chat', 'twitch_live_chat'):
++                deferred[lang] = subs.pop(lang)
++        return deferred
++
+     def _write_subtitles(self, info_dict, filename):
+         """ Write subtitles to file and return list of (sub_filename, final_sub_filename); or None if error"""
+         ret = []
+diff --git a/yt_dlp/downloader/__init__.py b/yt_dlp/downloader/__init__.py
+index 6771e20..b654782 100644
+--- a/yt_dlp/downloader/__init__.py
++++ b/yt_dlp/downloader/__init__.py
+@@ -34,6 +34,7 @@ def get_suitable_downloader(info_dict, params={}, default=NO_DEFAULT, protocol=N
+ from .rtmp import RtmpFD
+ from .websocket import WebSocketFragmentFD
+ from .youtube_live_chat import YoutubeLiveChatFD
++from .live_chat import KickLiveChatFD, TwitchLiveChatFD
+ from .bunnycdn import BunnyCdnFD
+ from .soop import SoopVodFD
+ 
+@@ -53,6 +54,8 @@ def get_suitable_downloader(info_dict, params={}, default=NO_DEFAULT, protocol=N
+     'websocket_frag': WebSocketFragmentFD,
+     'youtube_live_chat': YoutubeLiveChatFD,
+     'youtube_live_chat_replay': YoutubeLiveChatFD,
++    'kick_live_chat': KickLiveChatFD,
++    'twitch_live_chat': TwitchLiveChatFD,
+     'bunnycdn': BunnyCdnFD,
+     'soopvod': SoopVodFD,
+ }
+diff --git a/yt_dlp/downloader/live_chat.py b/yt_dlp/downloader/live_chat.py
+new file mode 100644
+index 0000000..276e88c
+--- /dev/null
++++ b/yt_dlp/downloader/live_chat.py
+@@ -0,0 +1,248 @@
++import json
++import time
++
++from .common import FileDownloader
++from ..utils import ExtractorError, float_or_none, parse_iso8601, try_get
++
++
++# A finished VOD with no duration used to replay from the broadcast start until
++# now, which walks later streams on the same channel. Cap that unknown window.
++_MISSING_DURATION_CAP = 12 * 60 * 60
++# Chat runs inside the yt-dlp process that holds a download worker. A long VOD
++# was paging channel history for many minutes after the video file was done.
++_CHAT_PAGE_BUDGET = 250
++_CHAT_TIME_BUDGET = 90
++
++
++def chat_window(info_dict, now=None):
++    """Return (start, end) unix seconds for a history replay.
++
++    A live download's end is the moment chat is fetched. Finished videos end
++    at start plus duration. A finished video with no duration is capped at
++    twelve hours from the start, and never past ``now``. ``now`` is injectable
++    for tests.
++    """
++    start = float_or_none(info_dict.get('start_timestamp'))
++    if start is None:
++        return None
++    if now is None:
++        now = time.time()
++    if info_dict.get('is_live'):
++        return start, now
++    duration = float_or_none(info_dict.get('duration'))
++    if not duration or duration <= 0:
++        return start, min(now, start + _MISSING_DURATION_CAP)
++    return start, start + duration
++
++
++class _JSONLiveChatFD(FileDownloader):
++    def _write_lines(self, filename, lines):
++        with open(filename, 'w', encoding='utf-8', newline='\n') as out:
++            for line in lines:
++                out.write(line)
++                out.write('\n')
++
++    def _page_limit_reached(self, page):
++        if self.params.get('test') and page >= 1:
++            self.to_screen(f'[{self.FD_NAME}] Test mode: stopped after one chat page')
++            return True
++        return False
++
++    def _chat_budget_reached(self, pages_done, started):
++        """Stop so a long replay cannot hold the download worker.
++
++        ``pages_done`` is how many pages have already been fetched. The first
++        page always runs. A stop keeps the messages already collected.
++        """
++        if self._page_limit_reached(pages_done):
++            return True
++        if pages_done >= _CHAT_PAGE_BUDGET:
++            self.report_warning(
++                f'{self.FD_NAME} chat stopped after {pages_done} pages; keeping messages collected so far')
++            return True
++        if started is not None and time.monotonic() - started >= _CHAT_TIME_BUDGET:
++            self.report_warning(
++                f'{self.FD_NAME} chat stopped after {_CHAT_TIME_BUDGET}s; keeping messages collected so far')
++            return True
++        return False
++
++
++class KickLiveChatFD(_JSONLiveChatFD):
++    """Download Kick chat history for one broadcast window.
++
++    ``GET /api/v2/channels/{id}/messages?cursor=`` is newest-first. The cursor
++    is a microsecond timestamp; pages walk backward until the broadcast start.
++    """
++
++    def real_download(self, filename, info_dict):
++        window = chat_window(info_dict)
++        channel_id = str(info_dict.get('channel_id') or '')
++        if window is None or not channel_id.isdecimal():
++            self.report_warning('Kick chat is missing a channel id or start time')
++            return False
++        start, end = window
++        self.to_screen(f'[{self.FD_NAME}] Downloading live chat')
++
++        from ..extractor.kick import KickBaseIE
++        ie = KickBaseIE(self.ydl)
++        # One second past the end so the last in-window message is included.
++        cursor = str(int((end + 1) * 1_000_000))
++        selected = []
++        seen = set()
++        video_id = info_dict.get('video_id') or channel_id
++        started = time.monotonic()
++
++        for page in range(1, 100001):
++            if self._chat_budget_reached(page - 1, started):
++                break
++            try:
++                payload = ie._call_api(
++                    f'v2/channels/{channel_id}/messages', video_id,
++                    note=False, query={'cursor': cursor}, fatal=True)
++            except ExtractorError as err:
++                if not selected:
++                    raise
++                self.report_warning(f'Kick chat stopped early: {err}')
++                break
++            messages = try_get(payload, lambda x: x['data']['messages'], list) or []
++            next_cursor = try_get(payload, lambda x: x['data']['cursor'], str)
++            if not messages:
++                break
++            stop = False
++            page_hits = []
++            for msg in messages:
++                if not isinstance(msg, dict):
++                    continue
++                ts = parse_iso8601(msg.get('created_at'))
++                if ts is None:
++                    continue
++                if ts < start - 1:
++                    stop = True
++                    continue
++                if ts > end + 2:
++                    continue
++                msg_id = str(msg.get('id') or '')
++                if not msg_id or msg_id in seen:
++                    continue
++                seen.add(msg_id)
++                msg['time_in_seconds'] = round(max(0, ts - start), 3)
++                page_hits.append(msg)
++            # Pages arrive newest-first. Keep that order and reverse once.
++            selected.extend(page_hits)
++            if page == 1 or page % 25 == 0:
++                self.to_screen(f'[{self.FD_NAME}] {len(selected)} messages ({page} pages)')
++            if stop or not next_cursor or next_cursor == cursor:
++                break
++            if cursor.isdigit() and next_cursor.isdigit() and int(next_cursor) >= int(cursor):
++                self.report_warning('Kick chat cursor did not move backward')
++                break
++            cursor = next_cursor
++
++        lines = [json.dumps(msg, ensure_ascii=False, separators=(',', ':'))
++                 for msg in reversed(selected)]
++        self._write_lines(filename, lines)
++        self.to_screen(f'[{self.FD_NAME}] Wrote {len(lines)} messages')
++        return True
++
++
++class TwitchLiveChatFD(_JSONLiveChatFD):
++    """Download Twitch VOD comments via VideoCommentsByOffsetOrCursor.
++
++    Pages are oldest-first. The edge cursor now fails Twitch's integrity
++    check unless the request carries a client-integrity token, so pages walk
++    forward with ``contentOffsetSeconds``. Each page overlaps the previous
++    boundary second and duplicate ids are dropped. ``contentOffsetSeconds``
++    on each comment is the offset into the broadcast.
++    """
++
++    def real_download(self, filename, info_dict):
++        video_id = str(info_dict.get('video_id') or '')
++        if video_id.startswith('v') and video_id[1:].isdigit():
++            video_id = video_id[1:]
++        if not video_id.isdigit():
++            self.report_warning('Twitch chat needs a numeric VOD id')
++            return False
++        window = chat_window(info_dict)
++        start = window[0] if window else None
++        duration = None if info_dict.get('is_live') else float_or_none(info_dict.get('duration'))
++        self.to_screen(f'[{self.FD_NAME}] Downloading live chat')
++
++        from ..extractor.twitch import TwitchBaseIE
++        ie = TwitchBaseIE(self.ydl)
++        offset_at = 0
++        seen_ids = set()
++        lines = []
++        started = time.monotonic()
++
++        for page in range(1, 100001):
++            if self._chat_budget_reached(page - 1, started):
++                break
++            variables = {'videoID': video_id, 'contentOffsetSeconds': offset_at}
++            try:
++                payload = ie._download_chat_page(video_id, variables)
++            except ExtractorError as err:
++                if not lines:
++                    raise
++                self.report_warning(f'Twitch chat stopped early: {err}')
++                break
++            if isinstance(payload, list):
++                payload = payload[0] if payload else {}
++            edges = try_get(payload, lambda x: x['data']['video']['comments']['edges'], list) or []
++            if not edges:
++                err = try_get(payload, lambda x: x['errors'][0]['message'], str)
++                if err and not lines:
++                    raise ExtractorError(f'Twitch chat: {err}', expected=True)
++                if err:
++                    self.report_warning(f'Twitch chat stopped early: {err}')
++                break
++            page_ids = 0
++            page_max = None
++            for edge in edges:
++                if not isinstance(edge, dict):
++                    continue
++                node = edge.get('node')
++                if not isinstance(node, dict):
++                    continue
++                msg_id = str(node.get('id') or '')
++                offset = float_or_none(node.get('contentOffsetSeconds'))
++                if offset is not None:
++                    page_max = offset if page_max is None else max(page_max, offset)
++                if duration is not None and offset is not None and offset > duration + 5:
++                    page_ids = -1
++                    break
++                if not msg_id or msg_id in seen_ids:
++                    continue
++                seen_ids.add(msg_id)
++                if offset is not None:
++                    node['time_in_seconds'] = round(max(0, offset), 3)
++                elif start is not None:
++                    ts = parse_iso8601(node.get('createdAt'))
++                    if ts is not None:
++                        node['time_in_seconds'] = round(max(0, ts - start), 3)
++                lines.append(json.dumps(node, ensure_ascii=False, separators=(',', ':')))
++                page_ids += 1
++            if page_ids < 0:
++                break
++            has_next = try_get(
++                payload, lambda x: x['data']['video']['comments']['pageInfo']['hasNextPage'], bool)
++            if page_ids == 0 or page_max is None:
++                # A full page of duplicates means this second did not fit in one
++                # response. Step past it when Twitch still has another page.
++                if page_max is None or has_next is False:
++                    break
++                offset_at = int(page_max) + 1
++                continue
++            if page == 1 or page % 25 == 0:
++                self.to_screen(f'[{self.FD_NAME}] {len(lines)} messages ({page} pages)')
++            if has_next is False:
++                break
++            # Re-request the boundary second so a second split across two pages
++            # is not skipped. A page that does not move forward steps one second.
++            nxt = int(page_max)
++            if nxt <= offset_at:
++                nxt = offset_at + 1
++            offset_at = nxt
++
++        self._write_lines(filename, lines)
++        self.to_screen(f'[{self.FD_NAME}] Wrote {len(lines)} messages')
++        return True
+diff --git a/yt_dlp/extractor/kick.py b/yt_dlp/extractor/kick.py
+index 857a943..0404a3f 100644
+--- a/yt_dlp/extractor/kick.py
++++ b/yt_dlp/extractor/kick.py
+@@ -1,6 +1,7 @@
+ import functools
+ import itertools
+ import json
++import re
+ import urllib.parse
+ 
+ from .common import InfoExtractor
+@@ -9,6 +10,7 @@
+     UserNotLive,
+     clean_html,
+     determine_ext,
++    float_or_none,
+     int_or_none,
+     join_nonempty,
+     parse_iso8601,
+@@ -109,6 +111,71 @@ def _extract_clip_metadata(clip_data):
+             })),
+         }
+ 
++    _PLAYBACK_BODY = json.dumps({
++        'video_player': {'player': {}},
++        'video_session': {},
++        'user_session': {'non_personalised_ads': True},
++    }).encode()
++
++    def _playback(self, video_id, fatal=True):
++        # v1 playback is on web.kick.com. Channel and VOD metadata stay on
++        # kick.com, which is the host current upstream calls.
++        return self._download_json(
++            f'https://web.kick.com/api/v1/stream/{video_id}/playback', video_id,
++            note='Downloading playback info',
++            headers={**self._api_headers, 'Content-Type': 'application/json'},
++            data=self._PLAYBACK_BODY, expected_status=404, fatal=fatal,
++            impersonate=True)
++
++    def _live_video_id(self, channel_data, channel_slug):
++        channel_id = traverse_obj(channel_data, ('id', {int}, {str_or_none}))
++        if not channel_id:
++            return None
++        videos = self._download_json(
++            f'https://web.kick.com/api/v1/channels/{channel_id}/videos', channel_slug,
++            note='Downloading livestream VOD list', fatal=False,
++            headers=self._api_headers, impersonate=True)
++        return traverse_obj(videos, (
++            'data', lambda _, v: v.get('is_live') is True, 'id', {str}, any))
++
++    def _hls_formats(self, url, video_id, m3u8_id, from_start=False, fatal=False, live=False):
++        if not url:
++            return []
++        formats = self._extract_m3u8_formats(
++            url, video_id, 'mp4', m3u8_id=m3u8_id, fatal=fatal, live=live)
++        if from_start:
++            for fmt in formats:
++                fmt['is_from_start'] = True
++                # Live m3u8 is always given to ffmpeg, which starts near the
++                # edge unless this index is pinned to the first segment.
++                fmt.setdefault('downloader_options', {}).update({
++                    'ffmpeg_args': ['-live_start_index', '0'],
++                })
++        return formats
++
++    def _live_chat_subtitles(self, video_id, channel_id, start_timestamp, duration, is_live):
++        """Advertise chat history as a live_chat subtitle.
++
++        The downloader pages /api/v2/channels/{id}/messages across the
++        broadcast window. A missing start or channel id omits the track.
++        """
++        channel_id = str_or_none(channel_id)
++        start = int_or_none(start_timestamp)
++        if not channel_id or not channel_id.isdecimal() or not start:
++            return None
++        return {
++            'live_chat': [{
++                'url': f'{self._BASE_URL}/api/v2/channels/{channel_id}/messages',
++                'ext': 'json',
++                'protocol': 'kick_live_chat',
++                'video_id': str(video_id),
++                'channel_id': channel_id,
++                'start_timestamp': start,
++                'duration': int_or_none(duration),
++                'is_live': bool(is_live),
++            }],
++        }
++
+ 
+ class KickIE(KickBaseIE):
+     IE_NAME = 'kick:live'
+@@ -149,46 +216,58 @@ def suitable(cls, url):
+         ) else super().suitable(url)
+ 
+     def _real_extract(self, url):
+-        channel_slug = self._match_id(url).lower()
+-        channel_data = self._call_api(f'v2/channels/{channel_slug}', channel_slug)
+-        if not traverse_obj(channel_data, ('livestream', {dict})):
+-            raise UserNotLive(video_id=channel_slug)
+-
+-        m3u8_url = traverse_obj(channel_data, (
+-            'playback_url', {url_or_none}, {require('m3u8 URL')}))
+-
+-        return {
+-            'formats': self._extract_m3u8_formats(m3u8_url, channel_slug, 'mp4'),
++        channel = self._match_id(url).lower()
++        response = self._call_api(f'v2/channels/{channel}', channel)
++        if not traverse_obj(response, ('livestream', {dict})):
++            raise UserNotLive(video_id=channel)
++
++        formats = self._extract_m3u8_formats(response['playback_url'], channel, 'mp4', live=True)
++        # playback_url on the channel is the live edge. The DVR playlist, when
++        # the streamer has not disabled it, is the from-start archive.
++        video_id = self._live_video_id(response, channel)
++        if video_id:
++            playback = self._playback(video_id, fatal=False)
++            dvr_url = traverse_obj(playback, ('playback_url', 'dvr', {url_or_none}))
++            formats.extend(self._hls_formats(dvr_url, channel, 'dvr', from_start=True))
++
++        info = {
++            'channel': channel,
+             'is_live': True,
+-            'uploader_id': channel_slug,
+-            **traverse_obj(channel_data, {
++            'formats': formats,
++            'uploader_id': channel,
++            **traverse_obj(response, {
++                'id': ('livestream', 'slug', {str}),
++                'title': ('livestream', 'session_title', {clean_html}, filter),
+                 'channel_follower_count': ('followers_count', {int_or_none}),
+-                'channel_id': ('id', {int}, {str_or_none}),
++                'channel_id': (('id', ('livestream', 'channel_id'), ('livestream', 'channel', 'id')), {int}, {str_or_none}, any),
+                 'channel_is_verified': ('verified', {bool}),
++                'uploader': (('name', ('user', 'username')), {clean_html}, filter, any),
++                'uploader_id': (('user_id', ('user', 'id')), {int}, {str_or_none}, any),
++                'timestamp': ('livestream', 'created_at', {unified_timestamp}),
++                'release_timestamp': ('livestream', 'start_time', {unified_timestamp}),
++                'thumbnail': ('livestream', 'thumbnail', 'url', {url_or_none}),
++                'categories': ('recent_categories', ..., 'name', {clean_html}, filter, all, filter),
++                'concurrent_view_count': ('livestream', 'viewer_count', {int_or_none}),
++                'age_limit': ('livestream', 'is_mature', {bool}, {lambda x: 18 if x else 0}),
++                'tags': ('livestream', 'tags', ..., {clean_html}, filter, all, filter),
++                'description': ('user', 'bio', {clean_html}, filter),
+             }),
+-            **traverse_obj(channel_data, ('livestream', {
+-                'id': ('id', {str_or_none}),
+-                'title': ('session_title', {clean_html}, filter),
+-                'age_limit': ('is_mature', {bool}, {lambda x: 18 if x else None}),
+-                'categories': ('categories', ..., 'name', {clean_html}, filter, all, filter),
+-                'concurrent_view_count': ('viewer_count', {int_or_none}),
+-                'release_timestamp': ('start_time', {unified_timestamp}),
+-                'tags': ('tags', ..., {clean_html}, filter, all, filter),
+-                'thumbnail': ('thumbnail', 'url', {url_or_none}),
+-                'timestamp': ('created_at', {unified_timestamp}),
+-            })),
+-            **traverse_obj(channel_data, ('user', {
+-                'channel': ('username', {str}, filter),
+-                'description': ('bio', {clean_html}, filter),
+-                'uploader': ('username', {str}, filter),
+-            })),
+         }
++        subs = self._live_chat_subtitles(
++            info.get('id') or channel,
++            info.get('channel_id'),
++            info.get('release_timestamp'),
++            None,
++            True)
++        if subs:
++            info['subtitles'] = subs
++        return info
+ 
+ 
+ class KickVODIE(KickBaseIE):
+     IE_NAME = 'kick:vod'
+ 
+-    _VALID_URL = r'https?://(?:www\.)?kick\.com/[\w-]+/videos/(?P<id>[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})'
++    _VALID_URL = r'https?://(?:www\.)?kick\.com/(?:video/|[\w-]+/videos/)(?P<id>[\w-]+)'
+     _TESTS = [{
+         'url': 'https://kick.com/xqc/videos/01a0251f-ef48-702d-9289-d66922da0e84',
+         'info_dict': {
+@@ -247,48 +326,87 @@ def _is_subscribed(self, creator_id):
+         return self._subscription_cache[creator_id]
+ 
+     def _real_extract(self, url):
+-        url, smuggled_data = unsmuggle_url(url, {})
++        url, _smuggled_data = unsmuggle_url(url, {})
+         video_id = self._match_id(url)
++        channel_match = re.match(r'https?://(?:www\.)?kick\.com/([^/?#]+)/videos/([^/?#]+)', url)
++        response = None
++        if channel_match:
++            channel_slug, routed_video_id = channel_match.groups()
++            channel = self._call_api(f'v2/channels/{channel_slug}', channel_slug)
++            channel_id = traverse_obj(channel, ('id', {int}, {str_or_none}))
++            modern = self._download_json(
++                f'https://web.kick.com/api/v1/channels/{channel_id}/videos/{routed_video_id}',
++                routed_video_id, note='Downloading VOD metadata', fatal=False,
++                headers=self._api_headers, impersonate=True) if channel_id else None
++            data = traverse_obj(modern, ('data', {dict}))
++            modern_id = traverse_obj(data, ('id', {str}))
++            modern_channel_id = traverse_obj(data, ('channel', 'id', {int}, {str_or_none}))
++            modern_channel_slug = traverse_obj(data, ('channel', 'slug', {str}))
++            if modern_id == routed_video_id and modern_channel_id == str(channel_id) and modern_channel_slug == channel_slug:
++                response = {
++                    'source': traverse_obj(data, ('recording_url', {url_or_none})),
++                    'title': traverse_obj(data, ('title', {str})),
++                    'created_at': traverse_obj(data, ('start_time', {str})),
++                    'duration': traverse_obj(data, ('duration', {int_or_none})),
++                    'channel_id': modern_channel_id,
++                    'channel': traverse_obj(data, ('channel', {dict})),
++                    'is_live': traverse_obj(data, ('is_live', {bool})),
++                    'livestream': {
++                        'session_title': traverse_obj(data, ('title', {str})),
++                        'duration': float_or_none(data.get('duration'), invscale=1000),
++                        'thumbnail': traverse_obj(data, ('thumbnail', 'src', {url_or_none})),
++                        'channel': traverse_obj(data, ('channel', {dict})),
++                        'is_live': traverse_obj(data, ('is_live', {bool})),
++                        'start_time': traverse_obj(data, ('start_time', {str})),
++                        'channel_id': modern_channel_id,
++                    },
++                    'thumbnail': traverse_obj(data, ('thumbnail', 'src', {url_or_none})),
++                }
++                video_id = routed_video_id
++        if not response:
++            response = self._call_api(f'v1/video/{video_id}', video_id)
+ 
+-        playback = self._call_api(
+-            f'v1/stream/{video_id}/playback', video_id, headers={
+-                'Content-Type': 'application/json',
+-            }, data=json.dumps({
+-                'video_player': {'player': {}},
+-                'video_session': {},
+-                'user_session': {
+-                    'non_personalised_ads': True,
+-                },
+-            }).encode(), expected_status=404)
+-        if data := traverse_obj(playback, ('data', {dict})):
+-            err_msg = join_nonempty('type', 'details', delim=': ', from_dict=data)
+-            raise ExtractorError(
+-                err_msg or 'API returned an error response', expected=True)
+-        creator_id = traverse_obj(playback, (
+-            'video_session', 'creator_id', {str}, {require('creator ID')}))
+-
+-        metadata = {}
+-        if 'availability' in smuggled_data:
+-            availability = smuggled_data['availability']
+-        else:
+-            videos = self._call_api(f'v1/channels/{creator_id}/videos', creator_id)
+-            video_data = traverse_obj(videos, (
+-                'data', lambda _, v: v['id'] == video_id, {dict}, any))
+-            metadata = self._extract_vod_metadata(video_data)
+-            availability = metadata['availability']
+-
+-        m3u8_url = traverse_obj(playback, ('playback_url', 'vod', {url_or_none}))
+-        if not m3u8_url:
+-            if availability == 'subscriber_only' and not self._is_subscribed(creator_id):
+-                self.raise_login_required(
+-                    'This video requires a channel subscription', metadata_available=True)
+-
+-        return {
++        info = {
+             'id': video_id,
+-            'channel_id': creator_id,
+-            'formats': self._extract_m3u8_formats(m3u8_url, video_id, 'mp4'),
+-            **metadata,
++            'formats': self._extract_m3u8_formats(response['source'], video_id, 'mp4'),
++            **traverse_obj(response, {
++                'title': ('livestream', ('session_title', 'slug'), {str}, any),
++                'description': ('livestream', 'channel', 'user', 'bio', {str}),
++                'channel': ('livestream', 'channel', 'slug', {str}),
++                'channel_id': ('livestream', 'channel', 'id', {int}, {str_or_none}),
++                'uploader': ('livestream', 'channel', 'user', 'username', {str}),
++                'uploader_id': ('livestream', 'channel', 'user_id', {int}, {str_or_none}),
++                'timestamp': ('created_at', {parse_iso8601}),
++                'duration': ('livestream', 'duration', {float_or_none(scale=1000)}),
++                'thumbnail': ('livestream', 'thumbnail', {url_or_none}),
++                'categories': ('livestream', 'categories', ..., 'name', {str}),
++                'view_count': ('views', {int_or_none}),
++                'age_limit': ('livestream', 'is_mature', {bool}, {lambda x: 18 if x else 0}),
++                'is_live': ('livestream', 'is_live', {bool}),
++            }),
+         }
++        # An open DVR is the growing from-start playlist. The vod URL on that
++        # same response is a closed snapshot and must not compete with it.
++        # A finished VOD can still expose playback_url.dvr. Forcing is_live
++        # made chat replay from the broadcast start until now.
++        playback = self._playback(video_id, fatal=False)
++        dvr_url = traverse_obj(playback, ('playback_url', 'dvr', {url_or_none}))
++        if dvr_url and info.get('is_live') is not False:
++            live_url = traverse_obj(playback, ('playback_url', 'live', {url_or_none}))
++            is_live = info.get('is_live')
++            if is_live is None:
++                is_live = True
++            info['formats'] = [
++                *self._hls_formats(dvr_url, video_id, 'dvr', from_start=True),
++                *self._hls_formats(live_url, video_id, 'live'),
++            ]
++            info['is_live'] = is_live
++        subs = self._live_chat_subtitles(
++            video_id, info.get('channel_id'), info.get('timestamp'),
++            info.get('duration'), info.get('is_live'))
++        if subs:
++            info['subtitles'] = subs
++        return info
+ 
+ 
+ class KickClipIE(KickBaseIE):
+diff --git a/yt_dlp/extractor/rumble.py b/yt_dlp/extractor/rumble.py
+index c4a7971..b6d64bd 100644
+--- a/yt_dlp/extractor/rumble.py
++++ b/yt_dlp/extractor/rumble.py
+@@ -1,5 +1,7 @@
+ import itertools
++import json
+ import re
++import urllib.parse
+ 
+ from .common import InfoExtractor
+ from ..networking.exceptions import HTTPError
+@@ -254,7 +256,7 @@ def _real_extract(self, url):
+ 
+ 
+ class RumbleIE(InfoExtractor):
+-    _VALID_URL = r'https?://(?:www\.)?rumble\.com/(?P<id>v(?!ideos)[\w.-]+)[^/]*$'
++    _VALID_URL = r'https?://(?:www\.)?rumble\.com/(?:shorts/)?(?P<id>v(?!ideos)[\w.-]+)[^/]*$'
+     _EMBED_REGEX = [
+         r'<a class=video-item--a href=(?P<url>/v[\w.-]+\.html)>',
+         r'<a[^>]+class="videostream__link link"[^>]+href=(?P<url>/v[\w.-]+\.html)[^>]*>']
+@@ -282,6 +284,9 @@ class RumbleIE(InfoExtractor):
+     }, {
+         'url': 'http://www.rumble.com/vDMUM1?key=value',
+         'only_matching': True,
++    }, {
++        'url': 'https://rumble.com/shorts/v7g9ldy',
++        'only_matching': True,
+     }, {
+         'note': 'timeline format',
+         'url': 'https://rumble.com/v2ea9qb-the-u.s.-cannot-hide-this-in-ukraine-anymore-redacted-with-natali-and-clayt.html',
+@@ -354,12 +359,80 @@ class RumbleIE(InfoExtractor):
+         },
+     }]
+ 
++    def _inline_video(self, webpage, page_id):
++        # Shorts pages have no embed player. The same grid item JSON the
++        # channel tab uses is inlined instead.
++        for match in re.finditer(
++                r'<script\b[^>]*type=["\']application/json["\'][^>]*>\s*(.*?)\s*</script>',
++                webpage, re.DOTALL):
++            try:
++                data = json.loads(match.group(1))
++            except json.JSONDecodeError:
++                continue
++            items = []
++            if isinstance(data, dict) and isinstance(data.get('items'), list):
++                items = data['items']
++            elif isinstance(data, dict) and data.get('object_type') == 'video':
++                items = [data]
++            for item in items:
++                if not isinstance(item, dict):
++                    continue
++                permalink = str(item.get('permalink_id') or '')
++                if permalink and (permalink == page_id or page_id.startswith(permalink)):
++                    return item
++        return None
++
++    def _info_from_item(self, item, page_url):
++        author = item.get('by') or {}
++        votes = item.get('rumble_votes') or {}
++        if item.get('live') is True:
++            live_status = 'is_live'
++        elif item.get('live_streamed_on') or item.get('livestream_has_dvr'):
++            live_status = 'was_live'
++        else:
++            live_status = 'not_live'
++        formats = []
++        for video in item.get('videos') or []:
++            if not isinstance(video, dict) or not video.get('url'):
++                continue
++            kind = video.get('type') or 'http'
++            formats.append({
++                'url': video['url'],
++                'format_id': str(kind),
++                'height': int_or_none(video.get('resolution') if video.get('resolution') not in (0, None) else video.get('res')),
++                'ext': 'mp4' if kind == 'mp4' else None,
++                'protocol': 'm3u8_native' if kind == 'hls' else None,
++            })
++        thumb = item.get('thumb')
++        return {
++            'id': item.get('permalink_id') or item.get('eid'),
++            'title': item.get('title'),
++            'formats': formats,
++            'thumbnail': thumb if isinstance(thumb, str) else None,
++            'timestamp': parse_iso8601(item.get('upload_date')),
++            'duration': int_or_none(item.get('duration')),
++            'view_count': int_or_none(item.get('views')),
++            'like_count': int_or_none(votes.get('num_votes_up')) if isinstance(votes, dict) else None,
++            'dislike_count': int_or_none(votes.get('num_votes_down')) if isinstance(votes, dict) else None,
++            'channel': author.get('name') or author.get('title'),
++            'channel_url': author.get('url'),
++            'uploader': author.get('name') or author.get('title'),
++            'uploader_url': author.get('url'),
++            'live_status': live_status,
++            'media_type': 'short' if item.get('is_short') else None,
++            'availability': 'premium_only' if item.get('availability') == 'premium' else None,
++            'webpage_url': item.get('url') or page_url,
++        }
++
+     def _real_extract(self, url):
+         page_id = self._match_id(url)
+         webpage = self._download_webpage(url, page_id)
+         url_info = next(RumbleEmbedIE.extract_from_webpage(self._downloader, url, webpage), None)
+         if not url_info:
+-            raise UnsupportedError(url)
++            item = self._inline_video(webpage, page_id)
++            if not item:
++                raise UnsupportedError(url)
++            return self._info_from_item(item, url)
+ 
+         return {
+             '_type': 'url_transparent',
+@@ -374,11 +447,14 @@ def _real_extract(self, url):
+             'dislike_count': parse_count(self._search_regex(
+                 r'<span data-js="rumbles_down_votes">\s*([\d,.KM]+)', webpage, 'dislike count', default=None)),
+             'description': clean_html(get_element_by_class('media-description', webpage)),
++            'media_type': 'short' if re.search(r'"is_short"\s*:\s*true', webpage) else None,
+         }
+ 
+ 
+ class RumbleChannelIE(InfoExtractor):
+-    _VALID_URL = r'(?P<url>https?://(?:www\.)?rumble\.com/(?:c|user)/(?P<id>[^&?#$/]+))'
++    # Tab is part of the match. A prefix-only match used to treat
++    # /videos, /shorts, and /livestreams as the channel root.
++    _VALID_URL = r'https?://(?:www\.)?rumble\.com/(?:c|user)/(?P<id>[^/?&#]+)(?:/(?P<tab>videos|shorts|livestreams|exclusive))?'
+ 
+     _TESTS = [{
+         'url': 'https://rumble.com/c/Styxhexenhammer666',
+@@ -392,21 +468,155 @@ class RumbleChannelIE(InfoExtractor):
+         'info_dict': {
+             'id': 'goldenpoodleharleyeuna',
+         },
++    }, {
++        'url': 'https://rumble.com/c/TheQuartering/videos',
++        'only_matching': True,
++    }, {
++        'url': 'https://rumble.com/c/TheQuartering/livestreams?page=2',
++        'only_matching': True,
+     }]
+ 
+-    def entries(self, url, playlist_id):
+-        for page in itertools.count(1):
++    def _grid_items(self, webpage):
++        found = False
++        best = []
++        for match in re.finditer(
++                r'<rum-videos-grid\b[^>]*>\s*<script\b[^>]*type=["\']application/json["\'][^>]*>\s*(.*?)\s*</script>',
++                webpage, re.DOTALL):
++            found = True
++            try:
++                data = json.loads(match.group(1))
++            except json.JSONDecodeError:
++                continue
++            items = data.get('items') if isinstance(data, dict) else None
++            if isinstance(items, list) and len(items) > len(best):
++                best = items
++        if not found:
++            return None
++        return best
++
++    def _keep_item(self, tab, item):
++        if not isinstance(item, dict):
++            return False
++        if tab == 'shorts':
++            return bool(item.get('is_short'))
++        if tab == 'livestreams':
++            if item.get('live_streamed_on') or item.get('livestream_has_dvr'):
++                return True
++            status = item.get('livestream_status')
++            return status not in (None, '', 'None')
++        return True
++
++    # Public grid JSON redacts the embed id inside log.view, e.g.
++    # "/l/view...7eb6uo.1mnsoqa". A full extract stores that id with a
++    # leading "v" (v7eb6uo). permalink_id is a different slug and must
++    # not be used for videos that resolve through the embed player.
++    _LOG_EMBED_ID = re.compile(r'/l/view(?:\.\.\.|/)(v?[0-9a-z]+)\.')
++
++    def _catalog_video_id(self, item):
++        if not isinstance(item, dict):
++            return None
++        # Shorts pages have no embed. The stored id is permalink_id.
++        if item.get('is_short'):
++            return item.get('permalink_id') or None
++        log = item.get('log')
++        view = log.get('view') if isinstance(log, dict) else None
++        if isinstance(view, str):
++            match = self._LOG_EMBED_ID.search(view)
++            if match:
++                token = match.group(1)
++                return token if token.startswith('v') else f'v{token}'
++        return item.get('permalink_id') or None
++
++    def _flat_kwargs(self, item, video_url):
++        # --flat-playlist never opens the watch page. The grid item already
++        # has the public counts Rewind stores, so they have to ride on the
++        # URL result. Formats are omitted: a flat entry must not be downloadable.
++        author = item.get('by') or {}
++        votes = item.get('rumble_votes') or {}
++        if item.get('live') is True:
++            live_status = 'is_live'
++        elif item.get('live_streamed_on') or item.get('livestream_has_dvr'):
++            live_status = 'was_live'
++        else:
++            live_status = 'not_live'
++        kwargs = {
++            'timestamp': parse_iso8601(item.get('upload_date')),
++            'duration': int_or_none(item.get('duration')),
++            'view_count': int_or_none(item.get('views')),
++            'like_count': int_or_none(votes.get('num_votes_up')) if isinstance(votes, dict) else None,
++            'live_status': live_status,
++            'channel': author.get('name') or author.get('title'),
++            'channel_url': author.get('url'),
++            'uploader': author.get('name') or author.get('title'),
++        }
++        comments = item.get('comments') or {}
++        if isinstance(comments, dict):
++            kwargs['comment_count'] = int_or_none(comments.get('count'))
++        if item.get('is_short'):
++            kwargs['media_type'] = 'short'
++        if item.get('availability') == 'premium':
++            kwargs['availability'] = 'premium_only'
++        return {key: value for key, value in kwargs.items() if value is not None}
++
++    def _entries_from_items(self, items):
++        for item in items:
++            video_url = item.get('url') or urljoin('https://rumble.com', item.get('relative_url') or '')
++            if not video_url:
++                continue
++            # Flat playlist entries without an id are dropped by Rewind,
++            # which then marks the catalog page complete.
++            yield self.url_result(
++                video_url, RumbleIE, self._catalog_video_id(item), item.get('title'),
++                **self._flat_kwargs(item, video_url))
++
++    def entries(self, url, playlist_id, tab):
++        parsed = urllib.parse.urlparse(url)
++        query = urllib.parse.parse_qs(parsed.query)
++        fixed_page = int_or_none(query['page'][0]) if query.get('page') else None
++        base = urllib.parse.urlunparse(parsed._replace(query='', fragment=''))
++        pages = [fixed_page or 1] if fixed_page else itertools.count(1)
++        previous_first = None
++        for page in pages:
++            # A caller that pinned ?page=N, including page 1, gets that URL.
++            # Stripping page 1 used to fetch the tab root and could disagree
++            # with the page the crawler asked for.
++            page_url = url if fixed_page else (base if page == 1 else f'{base}?page={page}')
+             try:
+-                webpage = self._download_webpage(f'{url}?page={page}', playlist_id, note=f'Downloading page {page}')
++                webpage = self._download_webpage(page_url, playlist_id, note=f'Downloading page {page}')
+             except ExtractorError as e:
+                 if isinstance(e.cause, HTTPError) and e.cause.status == 404:
+                     break
+                 raise
+-            for video_url in traverse_obj(
+-                get_elements_html_by_class('videostream__link', webpage), (..., {extract_attributes}, 'href'),
+-            ):
+-                yield self.url_result(urljoin('https://rumble.com', video_url), RumbleIE)
++            items = self._grid_items(webpage)
++            if items is None:
++                found = False
++                for video_url in traverse_obj(
++                    get_elements_html_by_class('videostream__link', webpage), (..., {extract_attributes}, 'href'),
++                ):
++                    found = True
++                    yield self.url_result(
++                        urljoin('https://rumble.com', video_url), RumbleIE,
++                        self._search_regex(RumbleIE._VALID_URL, video_url, 'video id', default=None))
++                if not found:
++                    if fixed_page:
++                        raise ExtractorError('Rumble channel page had no video grid', expected=True)
++                    break
++                if fixed_page:
++                    break
++                continue
++            kept = [item for item in items if self._keep_item(tab, item)]
++            if not kept:
++                break
++            first = kept[0].get('permalink_id') or kept[0].get('url')
++            if previous_first is not None and first == previous_first:
++                break
++            previous_first = first
++            yield from self._entries_from_items(kept)
++            if fixed_page:
++                break
+ 
+     def _real_extract(self, url):
+-        url, playlist_id = self._match_valid_url(url).groups()
+-        return self.playlist_result(self.entries(url, playlist_id), playlist_id=playlist_id)
++        match = self._match_valid_url(url)
++        playlist_id, tab = match.group('id'), match.group('tab')
++        display_id = f'{playlist_id}/{tab}' if tab else playlist_id
++        return self.playlist_result(self.entries(url, display_id, tab), playlist_id=display_id)
+diff --git a/yt_dlp/extractor/twitch.py b/yt_dlp/extractor/twitch.py
+index b198867..0d694f9 100644
+--- a/yt_dlp/extractor/twitch.py
++++ b/yt_dlp/extractor/twitch.py
+@@ -180,6 +180,55 @@ def _download_access_token(self, video_id, token_kind, param_name):
+             video_id, ops,
+             f'Downloading {token_kind} access token GraphQL')['data'][method]
+ 
++    # The web client's id. VideoCommentsByOffsetOrCursor rejects the playback client id.
++    _CHAT_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko'
++    _CHAT_HASH = 'b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a'
++
++    def _download_chat_page(self, video_id, variables):
++        headers = {
++            'Content-Type': 'application/json',
++            'Client-ID': self._CHAT_CLIENT_ID,
++        }
++        gql_auth = self._get_cookies('https://gql.twitch.tv').get('auth-token')
++        if gql_auth:
++            headers['Authorization'] = 'OAuth ' + gql_auth.value
++        op = {
++            'operationName': 'VideoCommentsByOffsetOrCursor',
++            'variables': variables,
++            'extensions': {
++                'persistedQuery': {
++                    'version': 1,
++                    'sha256Hash': self._CHAT_HASH,
++                },
++            },
++        }
++        return self._download_json(
++            'https://gql.twitch.tv/gql', video_id, note=False,
++            data=json.dumps([op]).encode(), headers=headers)
++
++    def _live_chat_subtitles(self, video_id, start_timestamp, duration, is_live):
++        """Advertise VOD comments as a live_chat subtitle.
++
++        ``video_id`` may be the archive id (``v`` + digits) or the numeric id
++        the comments query wants. Live edge streams with no VOD id are skipped.
++        """
++        vod_id = str(video_id or '')
++        if vod_id.startswith('v') and vod_id[1:].isdigit():
++            vod_id = vod_id[1:]
++        if not vod_id.isdigit():
++            return None
++        return {
++            'live_chat': [{
++                'url': f'https://www.twitch.tv/videos/{vod_id}',
++                'ext': 'json',
++                'protocol': 'twitch_live_chat',
++                'video_id': vod_id,
++                'start_timestamp': int_or_none(start_timestamp) or 0,
++                'duration': int_or_none(duration),
++                'is_live': bool(is_live),
++            }],
++        }
++
+     def _get_thumbnails(self, thumbnail):
+         return [{
+             'url': re.sub(r'\d+x\d+(\.\w+)($|(?=[?#]))', r'0x0\g<1>', thumbnail),
+@@ -589,6 +638,10 @@ def _real_extract(self, url):
+         if 't' in query:
+             info['start_time'] = parse_duration(query['t'][0])
+ 
++        subs = self._live_chat_subtitles(
++            vod_id, info.get('timestamp'), info.get('duration'), info.get('is_live'))
++        if subs:
++            info['subtitles'] = subs
+         return info
+ 
+ 

@@ -1,0 +1,450 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchReviewChapter is one planned YouTube chapter on the review queue.
+type StitchReviewChapter struct {
+	StartUS int64
+	Clock   string
+	Title   string
+}
+
+// StitchReviewMoment is a marker or section a reviewer left for an agent.
+type StitchReviewMoment struct {
+	Kind    string
+	Clock   string
+	Label   string
+	StartUS int64
+	Index   int
+}
+
+// StitchReviewItem is the project currently on the review queue.
+type StitchReviewItem struct {
+	ReviewVersion    string
+	ID               string
+	Title            string
+	Owner            string
+	Description      string
+	DescriptionEmpty bool
+	Tags             []string
+	Playlist         string
+	Chapters         []StitchReviewChapter
+	When             string
+	Note             string
+	Response         string
+	ResponseRevision *int64
+	Revision         int64
+	Moments          []StitchReviewMoment
+	VideoURL         string
+	PosterURL        string
+	Href             string
+	Portrait         bool
+	Show             string
+	ThumbnailURL     string
+	CoverCheck       bool
+	Index            int
+	Total            int
+	CanLivePreview   bool
+}
+
+// StitchReviewJump is one project in the filtered review queue.
+type StitchReviewJump struct {
+	Index    int
+	Title    string
+	Show     string
+	Portrait bool
+	Current  bool
+	Href     string
+}
+
+// StitchReviewIssue is a common reason a reviewer sends a project back.
+type StitchReviewIssue struct {
+	Key   string
+	Label string
+	Note  string
+}
+
+// StitchReviewLive is the editor preview for a project with no ready export.
+type StitchReviewLive struct {
+	Revision int64
+	Timeline stitch.Timeline
+	Error    string
+	Width    int
+	Height   int
+}
+
+// StitchReviewView is one project waiting for review, plus how many are already approved.
+// Show is the active filter. Shows lists every show in the unfiltered waiting queue.
+// Queue is the filtered waiting list. Issues are the common notes a reviewer can check.
+type StitchReviewView struct {
+	Item        *StitchReviewItem
+	UploadCount int
+	Show        string
+	Shows       []string
+	Queue       []StitchReviewJump
+	Issues      []StitchReviewIssue
+}
+
+templ StitchReviewPage(username string, view StitchReviewView) {
+	@Layout(reviewLabel, username) {
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/stitch-workspace.css") }/>
+		<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/video-player.css") }/>
+		@Container("full") {
+			<h1 class="sr-only">{ reviewLabel }</h1>
+			@StitchReviewStatus("")
+			@StitchReviewBoard(view)
+		}
+		<script src={ versionedAsset(ctx, "/static/dist/stitch-review.js") }></script>
+	}
+}
+
+templ StitchReviewStatus(message string) {
+	<p id="stitch-review-status" role="status" class="stitch-review-status">{ message }</p>
+}
+
+templ stitchReviewTools(view StitchReviewView) {
+	<div class="stitch-review-tools">
+		<form method="get" action="/review/queue">
+			<label for="stitch-review-show">Show</label>
+			<select id="stitch-review-show" name="show" aria-label="Filter by show" onchange="this.form.requestSubmit()">
+				<option value="" selected?={ view.Show == "" }>All shows</option>
+				if view.Show != "" && !reviewShowListed(view.Shows, view.Show) {
+					<option value={ view.Show } selected>{ view.Show }</option>
+				}
+				for _, show := range view.Shows {
+					<option value={ show } selected?={ show == view.Show }>{ show }</option>
+				}
+			</select>
+			<button type="submit">Show</button>
+		</form>
+		if len(view.Queue) == 0 {
+			<p>Nothing in this show is waiting.</p>
+		} else {
+			<nav aria-label="Waiting projects">
+				<ul class="stitch-review-jump" id="stitch-review-jump">
+					for _, jump := range view.Queue {
+						<li>
+							<a
+								href={ templ.SafeURL(jump.Href) }
+								if jump.Current {
+									class="is-current"
+									aria-current="page"
+								}
+							>
+								{ jump.Title }
+								if jump.Show != "" {
+									<span>{ jump.Show }</span>
+								}
+								if jump.Portrait {
+									<span>Short</span>
+								}
+							</a>
+						</li>
+					}
+				</ul>
+			</nav>
+		}
+	</div>
+}
+
+templ StitchReviewBoard(view StitchReviewView) {
+	<div id="stitch-review-board">
+		if view.Item == nil {
+			<nav class="stitch-review-nav" aria-label="Review queue">
+				<a class="stitch-review-back" href="/stitch">{ projectsLabel }</a>
+				<a class="stitch-review-back" href="/review">{ reviewLabel }</a>
+				@stitchReviewApprovedLink(view.UploadCount)
+			</nav>
+			if view.Show != "" || len(view.Shows) > 0 {
+				@stitchReviewTools(view)
+			} else {
+				<p class="studio-empty">Nothing is waiting for review.</p>
+			}
+		} else {
+			{{ item := *view.Item }}
+			<nav class="stitch-review-nav" aria-label="Review queue">
+				<a class="stitch-review-back" href="/stitch">{ projectsLabel }</a>
+				<a class="stitch-review-back" href="/review">{ reviewLabel }</a>
+				if item.Index > 0 {
+					<a class="ghost-btn-sm stitch-tap-44" href={ templ.SafeURL(reviewQueueHref(item.Index-1, view.Show)) }>Previous</a>
+				} else {
+					<span class="ghost-btn-sm stitch-review-nav-disabled" aria-disabled="true">Previous</span>
+				}
+				<p class="stitch-review-position">{ reviewPosition(item.Index, item.Total) }</p>
+				if item.Index+1 < item.Total {
+					<a class="ghost-btn-sm stitch-tap-44" href={ templ.SafeURL(reviewQueueHref(item.Index+1, view.Show)) }>Next</a>
+				} else {
+					<span class="ghost-btn-sm stitch-review-nav-disabled" aria-disabled="true">Next</span>
+				}
+				@stitchReviewApprovedLink(view.UploadCount)
+			</nav>
+			@stitchReviewTools(view)
+			<div class="stitch-review-stage" data-portrait={ strconv.FormatBool(item.Portrait) }>
+				@stitchReviewPlayer(item)
+				<div class="stitch-review-meta">
+					<div>
+						<h2 class="studio-project-title">{ item.Title }</h2>
+						<p class="studio-project-meta">{ item.Owner }</p>
+						if item.When != "" {
+							<p class="studio-project-meta">{ item.When }</p>
+						}
+						<p class="studio-project-meta">{ "Revision " + strconv.FormatInt(item.Revision, 10) }</p>
+						if item.ThumbnailURL != "" {
+							<img class="stitch-review-cover mt-2 w-40 object-contain" src={ templ.SafeURL(item.ThumbnailURL) } loading="lazy" decoding="async" alt="Selected thumbnail"/>
+						} else {
+							<p class="studio-project-meta">No rendered thumbnail selected.</p>
+						}
+						if item.CoverCheck {
+							<p class="studio-project-meta">The cut is already approved. This cover changed.</p>
+						}
+						<a class="text-sm underline" href={ templ.SafeURL(item.Href) }>Open in Stitch</a>
+					</div>
+					<section aria-labelledby="stitch-review-youtube">
+						<h3 id="stitch-review-youtube" class="stitch-review-kicker">YouTube</h3>
+						<p class={ "stitch-review-copy", templ.KV("is-empty", item.DescriptionEmpty) }>{ item.Description }</p>
+						if item.Playlist != "" {
+							<p class="studio-project-meta">Playlist { item.Playlist }</p>
+						}
+						if len(item.Tags) > 0 {
+							<ul class="stitch-review-tags">
+								for _, tag := range item.Tags {
+									<li>{ tag }</li>
+								}
+							</ul>
+						}
+						if len(item.Chapters) > 0 {
+							<ol class="stitch-review-chapters">
+								for _, chapter := range item.Chapters {
+									<li><button type="button" data-review-seek={ strconv.FormatInt(chapter.StartUS, 10) }>{ chapter.Clock } { chapter.Title }</button></li>
+								}
+							</ol>
+						}
+					</section>
+					@stitchReviewMoments(item, view.Show)
+					if item.Note != "" {
+						<section aria-labelledby="stitch-review-feedback">
+							<h3 id="stitch-review-feedback" class="stitch-review-kicker">Reviewer feedback</h3>
+							<p class="stitch-review-last-note">{ item.Note }</p>
+							if item.Response != "" {
+								<h4 class="stitch-review-kicker">Agent response</h4>
+								if item.ResponseRevision != nil && *item.ResponseRevision != item.Revision {
+									<p class="studio-project-meta">Response recorded for revision { strconv.FormatInt(*item.ResponseRevision, 10) }.</p>
+								}
+								<p class="stitch-review-last-note">{ item.Response }</p>
+							} else {
+								<p class="studio-project-meta">No agent response recorded.</p>
+							}
+						</section>
+					}
+					<div class="stitch-review-actions">
+						<div class="stitch-review-decide">
+							<form id={ "stitch-review-upload-" + item.ID } method="post" action={ "/api/stitch/projects/" + item.ID + "/ready-for-upload" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="n" value={ strconv.Itoa(item.Index) }/>
+								<input type="hidden" name="show" value={ view.Show }/>
+								if item.ReviewVersion != "" {
+									<input type="hidden" name="review_version" value={ item.ReviewVersion }/>
+								}
+								<button type="submit" class="btn-primary btn-md stitch-tap-44" aria-label={ "Approve " + item.Title }>Approve</button>
+							</form>
+							<form id={ "stitch-review-drop-" + item.ID } method="post" action={ "/api/stitch/projects/" + item.ID + "/review-drop" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+								<input type="hidden" name="n" value={ strconv.Itoa(item.Index) }/>
+								<input type="hidden" name="show" value={ view.Show }/>
+								if item.ReviewVersion != "" {
+									<input type="hidden" name="review_version" value={ item.ReviewVersion }/>
+								}
+								<button type="submit" class="btn-danger btn-md stitch-tap-44" aria-label={ "Drop " + item.Title } title="Archive this project. Do not fix it.">Drop</button>
+							</form>
+						</div>
+						<form id={ "stitch-review-note-" + item.ID } class="stitch-review-note" method="post" action={ "/api/stitch/projects/" + item.ID + "/review-note" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+							@reviewNoteFields("stitch-review-note-body-"+item.ID, view.Issues) {
+								<p class="stitch-review-shortcuts">Space or K plays and pauses. J/L skips 10s. ←/→ skips 5s or 30s with Shift. Use , and . to step frames while paused, &lt; and &gt; for speed, ↑/↓ for volume and M to mute.</p>
+								<p class="stitch-review-shortcuts">N next, P previous, A approve, D drop, 1–9, 0 and - toggle issues, F filter, S list. Select issues or add a note before sending back. Drop archives the project.</p>
+							}
+							<input type="hidden" name="n" value={ strconv.Itoa(item.Index) }/>
+							<input type="hidden" name="show" value={ view.Show }/>
+							@StitchReviewNoteStatus("")
+							if item.ReviewVersion != "" {
+								<input type="hidden" name="review_version" value={ item.ReviewVersion }/>
+							}
+							<button type="submit" class="ghost-btn-sm stitch-tap-44" aria-label={ "Send back " + item.Title + " with feedback" }>Send back with feedback</button>
+						</form>
+					</div>
+				</div>
+			</div>
+		}
+	</div>
+}
+
+templ reviewNoteFields(id string, issues []StitchReviewIssue) {
+	<label class="form-label" for={ id }>Note for the agent</label>
+	<fieldset class="stitch-review-issues">
+		<legend>Common issues</legend>
+		for _, issue := range issues {
+			<label>
+				<input type="checkbox" name="issue" value={ issue.Key } class="stitch-review-issue" title={ issue.Note }/>
+				{ issue.Label }
+			</label>
+		}
+	</fieldset>
+	{ children... }
+	<textarea id={ id } class="form-textarea" name="note" maxlength="4000"></textarea>
+}
+
+templ stitchReviewMoments(item StitchReviewItem, show string) {
+	<section aria-labelledby="stitch-review-moments">
+		<h3 id="stitch-review-moments" class="stitch-review-kicker">Moments</h3>
+		if len(item.Moments) == 0 {
+			<p class="studio-project-meta">No moments yet.</p>
+		} else {
+			<ul class="stitch-review-moments">
+				for _, moment := range item.Moments {
+					<li>
+						<button type="button" class="stitch-review-moment-clock" data-review-seek={ strconv.FormatInt(moment.StartUS, 10) } aria-label={ "Play from " + moment.Clock }>{ moment.Clock }</button>
+						<span class="stitch-review-moment-kind">{ moment.Kind }</span>
+						<span class="stitch-review-moment-label">{ moment.Label }</span>
+						<form id={ "stitch-review-mark-remove-" + item.ID + "-" + strconv.Itoa(moment.Index) } method="post" action={ "/api/stitch/projects/" + item.ID + "/review-marks" } data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+							<input type="hidden" name="op" value="remove"/>
+							<input type="hidden" name="index" value={ strconv.Itoa(moment.Index) }/>
+							<input type="hidden" name="n" value={ strconv.Itoa(item.Index) }/>
+							<input type="hidden" name="show" value={ show }/>
+							<button type="submit" class="ghost-btn-sm" aria-label={ "Remove " + moment.Kind + " " + moment.Clock }>Remove</button>
+						</form>
+					</li>
+				}
+			</ul>
+		}
+		<form id={ "stitch-review-mark-" + item.ID } class="stitch-review-mark-form" method="post" action={ "/api/stitch/projects/" + item.ID + "/review-marks" } data-review-mark-add data-on:submit__prevent="@post(el.action, {contentType:'form',selector:'#'+el.id,filterSignals:{include:/^$/},retry:'never'})">
+			<label class="form-label" for={ "stitch-review-mark-label-" + item.ID }>Moment</label>
+			<input id={ "stitch-review-mark-label-" + item.ID } class="form-input" name="label" maxlength="80" required placeholder="What should the agent change?"/>
+			<input type="hidden" name="op" value="add"/>
+			<input type="hidden" name="kind" value="marker"/>
+			<input type="hidden" name="start_us" value="0"/>
+			<input type="hidden" name="end_us" value="0"/>
+			<input type="hidden" name="n" value={ strconv.Itoa(item.Index) }/>
+			<input type="hidden" name="show" value={ show }/>
+			<div class="stitch-review-mark-actions">
+				<button type="submit" class="ghost-btn-sm stitch-tap-44" value="marker">Add marker</button>
+				<button type="button" class="ghost-btn-sm stitch-tap-44" data-review-in>Set in</button>
+				<span class="studio-project-meta" data-review-in-clock>In not set</span>
+				<button type="submit" class="ghost-btn-sm stitch-tap-44" value="section">Add section</button>
+			</div>
+			<p class="studio-project-meta" data-review-mark-status></p>
+		</form>
+	</section>
+}
+
+templ stitchReviewPlayer(item StitchReviewItem) {
+	if item.VideoURL == "" && item.CanLivePreview {
+		{{ action := fmt.Sprintf("@get('/review/%s/preview?rev=%d', {retry:'never',filterSignals:{include:/^$/}})", item.ID, item.Revision) }}
+		<div id={ StitchReviewLiveID(item.ID, item.Revision) } class="stitch-review-live is-loading" data-ignore-morph data-init={ action }>
+			<p class="stitch-review-kicker">Editor preview</p>
+			<div class="stitch-preview-wrap">
+				<div class="stitch-review-screen">
+					<span role="status">Loading editor preview…</span>
+					<button type="button" class="ghost-btn-sm" data-on:click={ action }>Reload preview</button>
+				</div>
+			</div>
+			<div class="stitch-review-reserve" inert aria-hidden="true">
+				@StitchLiveTransport(stitch.Timeline{})
+			</div>
+		</div>
+	} else if item.VideoURL == "" {
+		<div id={ "stitch-review-player-" + item.ID } class="stitch-review-screen"><span>No preview for this project.</span></div>
+	} else {
+		<div class="stitch-review-file" data-stitch-live-stage data-init="window.mountStitchLiveStages?.()">
+			<p class="stitch-review-kicker">Current export</p>
+			<video
+				id={ "stitch-review-player-" + item.ID }
+				class={ "stitch-review-player", templ.KV("is-portrait", item.Portrait) }
+				controls
+				playsinline
+				preload="metadata"
+				src={ item.VideoURL }
+				if item.PosterURL != "" {
+					poster={ item.PosterURL }
+				}
+			></video>
+			@StitchLiveTransport(stitch.Timeline{})
+			<p class="stitch-review-playback-error" data-review-playback-error role="status"></p>
+		</div>
+	}
+}
+
+templ StitchReviewLivePlayer(projectID string, live StitchReviewLive) {
+	<div id={ StitchReviewLiveID(projectID, live.Revision) } class="stitch-review-live" data-project-id={ projectID } data-timing-url={ fmt.Sprintf("/review/%s/preview?rev=%d&timings=1", projectID, live.Revision) } data-timing-pending={ strconv.FormatBool(live.Timeline.TimingPending) } data-stitch-live-stage data-ignore-morph data-init="window.mountStitchLiveStages?.()">
+		<p class="stitch-review-kicker">
+			Editor preview
+			if live.Timeline.TimingPending {
+				<span data-timing-progress role="status">· Checking word times…</span>
+			}
+			if len(live.Timeline.Overlays) > 0 && live.Error == "" {
+				<button type="button" class="stitch-button" data-review-frame title="Check this frame with the export renderer">Render frame</button>
+			}
+		</p>
+		<div class="stitch-preview-wrap">
+			<div id="stitch-preview" class="stitch-preview" data-preview>
+				@StitchLivePreview(live.Revision, live.Timeline, live.Error, live.Width, live.Height)
+				if len(live.Timeline.Overlays) > 0 && live.Error == "" {
+					<div class="stitch-frame-preview-result" data-frame-preview-result hidden>
+						<img data-frame-preview-image alt="Rendered frame at the playhead"/>
+					</div>
+				}
+			</div>
+		</div>
+		@StitchLiveTransport(live.Timeline)
+		<p class="stitch-review-playback-error" data-review-playback-error role="status"></p>
+	</div>
+}
+
+func StitchReviewLiveID(projectID string, revision int64) string {
+	return fmt.Sprintf("stitch-review-live-%s-%d", projectID, revision)
+}
+
+func reviewShowListed(shows []string, show string) bool {
+	for _, name := range shows {
+		if name == show {
+			return true
+		}
+	}
+	return false
+}
+
+func reviewPosition(index, total int) string {
+	return strconv.Itoa(index+1) + " of " + strconv.Itoa(total)
+}
+
+func reviewQueueHref(index int, show string) string {
+	href := "/review/queue?n=" + strconv.Itoa(index)
+	if show == "" {
+		return href
+	}
+	return href + "&show=" + url.QueryEscape(show)
+}
+
+func reviewUploadLine(n int) string {
+	if n == 1 {
+		return "1 approved"
+	}
+	return strconv.Itoa(n) + " approved"
+}
+
+func reviewApprovedLink(n int) string {
+	if n <= 0 {
+		return "Approved"
+	}
+	return reviewUploadLine(n)
+}
+
+templ stitchReviewApprovedLink(count int) {
+	<a class="stitch-review-approved" href="/review/approved">{ reviewApprovedLink(count) }</a>
+}
+
+templ StitchReviewNoteStatus(message string) {
+	<p id="stitch-review-note-status" role="status" class="stitch-review-status">{ message }</p>
+}

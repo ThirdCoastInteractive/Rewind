@@ -1,0 +1,344 @@
+package templates
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchTimelineTrackLabel renders the disclosure control shared by timeline tracks.
+templ StitchTimelineTrackLabel(track, label string) {
+	<button type="button" class="timeline-track-label" data-lane-toggle={ track } aria-expanded="false">
+		@components.Icon("chevron-right", "timeline-track-chevron")
+		<span>{ label }</span>
+	</button>
+}
+
+// StitchEditorTimeline renders the resolved project timeline without requiring JavaScript.
+templ StitchEditorTimeline(timeline stitch.Timeline) {
+	<div id="stitch-timeline" class="stitch-timeline" data-timeline data-beats={ timelineBeats(timeline.AudioMarkers) } data-duration-us={ strconv.FormatInt(timeline.DurationUS, 10) } data-project-gain-db={ strconv.FormatFloat(timeline.ProjectGainDB, 'f', -1, 64) } data-fps={ strconv.FormatFloat(timeline.FPS, 'f', -1, 64) } style="--timeline-gutter:6rem; --sw-gutter:6rem;">
+		<div id="stitch-timeline-ruler" class="timeline-ruler" data-ruler aria-label="Timeline ruler">
+			<div class="timeline-ruler-content" style="margin-left:var(--sw-gutter);width:var(--timeline-content);position:relative;height:100%">
+				for i := 0; i <= 10; i++ {
+					<span data-ruler-tick data-time-us={ strconv.FormatInt(timeline.DurationUS*int64(i)/10, 10) } style={ fmt.Sprintf("left:%d%%", i*10) }>{ fmt.Sprintf("%.1fs", float64(timeline.DurationUS)*float64(i)/10_000_000) }</span>
+				}
+			</div>
+		</div>
+		<div id="stitch-timeline-tracks" class="timeline-tracks" data-track-list>
+			if len(timeline.Effects) > 0 {
+				<div class="timeline-track" data-track="effects">
+					@StitchTimelineTrackLabel("effects", "Effects")
+					<div class="timeline-track-lane" data-track-lane="effects">
+						for _, effect := range timeline.Effects {
+							<span class="timeline-clip" data-time-us={ strconv.FormatInt(effect.StartUS, 10) } title={ effectLabel(effect.Kind) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(effect.StartUS, timeline.DurationUS), timelinePosition(effect.EndUS-effect.StartUS, timeline.DurationUS)) }>{ effectLabel(effect.Kind) }</span>
+						}
+					</div>
+				</div>
+			}
+			<div class="timeline-track" data-track="sequence">
+				@StitchTimelineTrackLabel("sequence", "Sequence")
+				<div class="timeline-track-lane" data-track-lane="sequence">
+					for _, segment := range timeline.Segments {
+						<span id={ "stitch-timeline-segment-" + segment.ID } class={ "timeline-clip " + segment.Type } data-timeline-segment data-segment-id={ segment.ID } data-segment-type={ segment.Type } data-clip-id={ segment.ClipID } data-start-us={ strconv.FormatInt(segment.StartUS, 10) } data-end-us={ strconv.FormatInt(segment.EndUS, 10) } data-source-in-us={ strconv.FormatInt(segment.SourceInUS, 10) } data-time-us={ strconv.FormatInt(segment.StartUS, 10) } data-video-id={ segment.VideoID } data-thumbnail-state={ timelineThumbnailState(segment.VideoID) } data-waveform-state={ timelineWaveformState(segment.VideoID) } data-stitch-waveform?={ segment.VideoID != "" } aria-busy?={ segment.VideoID != "" } tabindex="0" role="button" aria-label={ fmt.Sprintf("%s, %.3f to %.3f seconds", timelineSegmentLabel(segment), float64(segment.StartUS)/1_000_000, float64(segment.EndUS)/1_000_000) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(segment.StartUS, timeline.DurationUS), timelinePosition(timelineSegmentSpan(segment), timeline.DurationUS)) } title={ fmt.Sprintf("%s · %.3fs–%.3fs · trim-in may extend to source start; trim-out is limited to the current cut", timelineSegmentLabel(segment), float64(segment.StartUS)/1_000_000, float64(segment.EndUS)/1_000_000) }>
+							<span class="timeline-trim-handle timeline-trim-start" data-trim-edge="start" aria-hidden="true"></span>
+							if segment.VideoID != "" {
+								<img class="timeline-source-thumbnail" data-timeline-thumbnail data-thumbnail-url={ templ.SafeURL("/api/videos/" + segment.VideoID + "/thumbnail?w=xs") } alt="" aria-hidden="true"/>
+								<span class="timeline-media-status" data-media-status="thumbnail">Loading thumbnail</span>
+								<canvas class="timeline-waveform" aria-hidden="true"></canvas>
+								<span class="timeline-media-status" data-media-status="waveform">Loading waveform</span>
+							} else {
+								<span class="timeline-media-status is-unavailable" data-media-status="thumbnail">No video</span>
+								<span class="timeline-media-status is-unavailable" data-media-status="waveform">No audio</span>
+							}
+							<span class="timeline-clip-label">{ timelineSegmentLabel(segment) }</span><span class="timeline-trim-handle timeline-trim-end" data-trim-edge="end" aria-hidden="true"></span>
+						</span>
+					}
+					for _, segment := range timeline.Segments {
+						if start, end, ok := timelineVisible(segment.AudioStartUS, segment.AudioEndUS, timeline.DurationUS); ok && segment.AudioSplit {
+							<span class="timeline-audio" data-timeline-audio data-segment-id={ segment.ID } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(start, timeline.DurationUS), timelinePosition(end-start, timeline.DurationUS)) } title="Sound"></span>
+						}
+					}
+				</div>
+			</div>
+			<div class="timeline-track" data-track="captions">
+				@StitchTimelineTrackLabel("captions", "Captions")
+				<div class="timeline-track-lane" data-track-lane="captions">
+					for _, caption := range timeline.Captions {
+						<span id={ "stitch-timeline-caption-" + caption.ID } class="timeline-clip caption" data-timeline-caption data-caption-id={ caption.ID } data-start-us={ strconv.FormatInt(caption.StartUS, 10) } data-end-us={ strconv.FormatInt(caption.EndUS, 10) } data-time-us={ strconv.FormatInt(caption.StartUS, 10) } tabindex="0" role="button" aria-label={ fmt.Sprintf("Caption, %.3f to %.3f seconds: %s", float64(caption.StartUS)/1e6, float64(caption.EndUS)/1e6, caption.Text) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(caption.StartUS, timeline.DurationUS), timelinePosition(caption.EndUS-caption.StartUS, timeline.DurationUS)) } title={ caption.Text }><span class="timeline-trim-handle" data-trim-edge="start" aria-hidden="true"></span><span class="timeline-clip-label">{ caption.Text }</span><span class="timeline-trim-handle" data-trim-edge="end" aria-hidden="true"></span></span>
+					}
+				</div>
+			</div>
+			<div class="timeline-track" data-track="overlays">
+				@StitchTimelineTrackLabel("overlays", "Overlays")
+				<div class="timeline-track-lane" data-track-lane="overlays">
+					for _, overlay := range timeline.Overlays {
+						if overlay.Visible && overlay.EndUS > overlay.StartUS {
+							<span id={ "stitch-timeline-overlay-" + overlay.ID } class="timeline-clip overlay" data-timeline-overlay data-overlay-id={ overlay.ID } data-start-us={ strconv.FormatInt(overlay.StartUS, 10) } data-end-us={ strconv.FormatInt(overlay.EndUS, 10) } data-time-us={ strconv.FormatInt(overlay.StartUS, 10) } tabindex="0" role="button" aria-label={ fmt.Sprintf("Overlay, %.3f to %.3f seconds: %s", float64(overlay.StartUS)/1e6, float64(overlay.EndUS)/1e6, overlay.Text) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(overlay.StartUS, timeline.DurationUS), timelinePosition(overlay.EndUS-overlay.StartUS, timeline.DurationUS)) } title={ overlay.Text }><span class="timeline-trim-handle" data-trim-edge="start" aria-hidden="true"></span><span class="timeline-clip-label">{ overlay.Text }</span><span class="timeline-trim-handle" data-trim-edge="end" aria-hidden="true"></span></span>
+						}
+					}
+				</div>
+			</div>
+			<div class="timeline-track" data-track="bleeps">
+				@StitchTimelineTrackLabel("bleeps", "Bleeps")
+				<div class="timeline-track-lane" data-track-lane="bleeps">
+					for _, interval := range timeline.CensorIntervals {
+						if start, end, ok := timelineVisible(interval.StartUS, interval.EndUS, timeline.DurationUS); ok {
+							if interval.Manual {
+								<span id={ "stitch-timeline-bleep-" + interval.ID } class="timeline-censor timeline-censor-mark" data-timeline-bleep data-censor-mark data-mark-id={ interval.ID } data-start-us={ strconv.FormatInt(start, 10) } data-end-us={ strconv.FormatInt(end, 10) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(start, timeline.DurationUS), timelinePosition(end-start, timeline.DurationUS)) } title={ interval.Word + " · shift-click to remove" }>{ interval.Word }</span>
+							} else {
+								<span id={ "stitch-timeline-bleep-" + interval.ID } class="timeline-censor" data-timeline-bleep data-segment-id={ interval.SegmentID } data-start-us={ strconv.FormatInt(start, 10) } data-end-us={ strconv.FormatInt(end, 10) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(start, timeline.DurationUS), timelinePosition(end-start, timeline.DurationUS)) } title={ interval.Word }></span>
+							}
+						}
+					}
+				</div>
+			</div>
+			for _, track := range timeline.Tracks {
+				<div class="timeline-track is-mix" data-mix-track data-track-id={ track.ID } data-kind={ track.Kind } data-gain-db={ strconv.FormatFloat(track.GainDB, 'f', -1, 64) }>
+					<div class="timeline-mix-label">
+						<span class="timeline-mix-name" title={ track.Name }>{ track.Name }</span>
+						<span class="timeline-mix-controls">
+							<button type="button" data-mix-mute aria-pressed={ strconv.FormatBool(track.Mute) } aria-label={ "Mute " + track.Name }>M</button>
+							<button type="button" data-mix-solo aria-pressed={ strconv.FormatBool(track.Solo) } aria-label={ "Solo " + track.Name }>S</button>
+							<button type="button" data-mix-remove aria-label={ "Remove " + track.Name }>×</button>
+							<select data-mix-parameter aria-label={ "Curve for " + track.Name }>
+								<option value="volume">Vol</option>
+								for band := 0; band < stitch.EQBandCount; band++ {
+									<option value={ "eq:" + strconv.Itoa(band) } title={ stitch.EQBandLabel(band) }>{ timelineEQShort(band) }</option>
+								}
+							</select>
+						</span>
+					</div>
+					<div class="timeline-track-lane" data-track-lane={ "mix-" + track.ID }>
+						for _, clip := range track.Clips {
+							<span class="timeline-clip mix" data-track-clip data-clip-id={ clip.ID } data-video-id={ clip.VideoID } data-source-url={ clip.SourceURL } data-start-us={ strconv.FormatInt(clip.StartUS, 10) } data-end-us={ strconv.FormatInt(clip.EndUS, 10) } data-source-in-us={ strconv.FormatInt(clip.SourceInUS, 10) } data-duration-us={ strconv.FormatInt(clip.DurationUS, 10) } data-gain-db={ strconv.FormatFloat(clip.GainDB, 'f', -1, 64) } data-x={ strconv.FormatFloat(clip.X, 'f', -1, 64) } data-y={ strconv.FormatFloat(clip.Y, 'f', -1, 64) } data-width={ strconv.FormatFloat(clip.Width, 'f', -1, 64) } data-height={ strconv.FormatFloat(clip.Height, 'f', -1, 64) } data-opacity={ strconv.FormatFloat(clip.Opacity, 'f', -1, 64) } data-volume={ timelineJSON(clip.Volume) } data-eq={ timelineJSON(clip.EQ) } data-audible={ strconv.FormatBool(clip.Audible) } data-shown={ strconv.FormatBool(clip.Shown) } style={ fmt.Sprintf("left:%.6f%%;width:%.6f%%", timelinePosition(clip.StartUS, timeline.DurationUS), timelinePosition(clip.DurationUS, timeline.DurationUS)) } title={ track.Name }>
+								<svg class="timeline-envelope" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+									<line class="timeline-envelope-unity" data-envelope-unity x1="0" x2="1000" y1={ strconv.FormatFloat(clip.UnityY, 'f', 2, 64) } y2={ strconv.FormatFloat(clip.UnityY, 'f', 2, 64) }></line>
+									<path data-envelope-path d={ clip.VolumePath } vector-effect="non-scaling-stroke"></path>
+								</svg>
+							</span>
+						}
+					</div>
+				</div>
+			}
+			<div class="timeline-mix-actions">
+				<button type="button" data-add-track="audio">Add audio track</button>
+				<button type="button" data-add-track="video">Add video track</button>
+			</div>
+		</div>
+		<div id="stitch-timeline-playhead" class="timeline-playhead" data-playhead aria-hidden="true"></div>
+	</div>
+}
+
+templ StitchTimelineCommandForm(projectID string, revision int64, readOnly bool) {
+	if !readOnly {
+		<dialog class="stitch-export-dialog" data-beat-dialog aria-labelledby="beat-grid-title" style="max-width:29rem">
+			<form method="dialog" style="display:grid;gap:0.8rem">
+				<div class="stitch-export-dialog-header">
+					<h2 id="beat-grid-title">Beat grid</h2>
+					<button type="submit" value="cancel" formnovalidate>Cancel</button>
+				</div>
+				<p>Replace sequence beats in this range. Start sets the first downbeat. Leave the end tempo blank for a steady beat.</p>
+				<label>First downbeat (seconds) <input name="start" type="number" min="0" step="any" required/></label>
+				<button type="button" data-beat-anchor="start">Start at playhead</button>
+				<label>End (seconds, exclusive) <input name="end" type="number" min="0" step="any" required/></label>
+				<button type="button" data-beat-anchor="end">End at playhead</button>
+				<label>Start BPM <input name="bpm" type="number" min="20" max="400" step="any" value="120" required/></label>
+				<label>End BPM <input name="end_bpm" type="number" min="20" max="400" step="any" placeholder="Constant"/></label>
+				<label>Beats per bar <input name="beats_per_bar" type="number" min="1" max="16" step="1" value="4" required/></label>
+				<output data-beat-info aria-live="polite"></output>
+				<div class="stitch-export-dialog-header">
+					<button type="submit" value="clear" formnovalidate>Clear range</button>
+					<button type="submit" value="apply">Apply grid</button>
+				</div>
+			</form>
+		</dialog>
+		<form id="stitch-timeline-command" class="sr-only" data-timeline-command-form data-on:submit__prevent={ editorFormAction(projectID, "stitch-timeline-command") }>
+			<input type="hidden" name="expected_revision" data-editor-revision-field value={ strconv.FormatInt(revision, 10) }/>
+			<input type="hidden" name="action" value="" data-command-action/>
+			<input type="hidden" name="target_id" value="" data-command-target/>
+			<input type="hidden" name="before_id" value="" data-command-before/>
+			<input type="hidden" name="start_seconds" value="0" data-command-start/>
+			<input type="hidden" name="end_seconds" value="0" data-command-end/>
+			<input type="hidden" name="delta_us" value="0" data-command-delta/>
+			<input type="hidden" name="text" value="" data-command-text/>
+			<input type="hidden" name="kind" value="" data-command-kind/>
+			<input type="hidden" name="bpm" value="" data-command-bpm/>
+			<input type="hidden" name="end_bpm" value="" data-command-end_bpm/>
+			<input type="hidden" name="beats_per_bar" value="" data-command-beats_per_bar/>
+			<input type="hidden" name="track_id" value="" data-command-track_id/>
+			<input type="hidden" name="parameter" value="" data-command-parameter/>
+			<input type="hidden" name="automation" value="" data-command-automation/>
+			<input type="hidden" name="gain_db" value="" data-command-gain_db/>
+			<input type="hidden" name="mute" value="" data-command-mute/>
+			<input type="hidden" name="solo" value="" data-command-solo/>
+		</form>
+	}
+}
+
+// Keep marker IDs, labels, hits and meter samples out of the ruler payload.
+func timelineBeats(markers []stitch.AudioMarker) string {
+	var points [][3]float64
+	for _, m := range markers {
+		if m.TrackID != "" || (m.Kind != stitch.MarkerBeat && m.Kind != stitch.MarkerDownbeat) {
+			continue
+		}
+		down := 0.0
+		if m.Kind == stitch.MarkerDownbeat {
+			down = 1
+		}
+		points = append(points, [3]float64{float64(m.TimeUS), down, m.Value})
+	}
+	return timelineJSON(points)
+}
+
+func timelineJSON(v any) string {
+	encoded, err := json.Marshal(v)
+	if err != nil || string(encoded) == "null" {
+		return ""
+	}
+	return string(encoded)
+}
+
+func timelineEQShort(index int) string {
+	switch index {
+	case 0:
+		return "80"
+	case 1:
+		return "160"
+	case 2:
+		return "320"
+	case 3:
+		return "640"
+	case 4:
+		return "1.3k"
+	case 5:
+		return "2.6k"
+	case 6:
+		return "5k"
+	case 7:
+		return "10k"
+	default:
+		return stitch.EQBandLabel(index)
+	}
+}
+
+func timelineVisible(start, end, duration int64) (int64, int64, bool) {
+	if start < 0 {
+		start = 0
+	}
+	if duration > 0 && end > duration {
+		end = duration
+	}
+	if end <= start {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func timelinePosition(value, duration int64) float64 {
+	if value <= 0 || duration <= 0 {
+		return 0
+	}
+	if value >= duration {
+		return 100
+	}
+	return float64(value) * 100 / float64(duration)
+}
+
+func timelineSegmentSpan(segment stitch.TimelineSegment) int64 {
+	if segment.EndUS > segment.StartUS {
+		return segment.EndUS - segment.StartUS
+	}
+	if segment.DurationUS > 0 {
+		return segment.DurationUS
+	}
+	return 0
+}
+
+func timelineThumbnailState(videoID string) string {
+	if strings.TrimSpace(videoID) == "" {
+		return "unavailable"
+	}
+	return "loading"
+}
+
+func timelineWaveformState(videoID string) string {
+	if strings.TrimSpace(videoID) == "" {
+		return "unavailable"
+	}
+	return "loading"
+}
+
+func timelineSegmentLabel(segment stitch.TimelineSegment) string {
+	if text := strings.TrimSpace(segment.Text); text != "" {
+		return text
+	}
+	if legacy := timelineLegacyLabel(segment.Legacy); legacy != "" {
+		return legacy
+	}
+	kind := timelineKindLabel(segment.Type)
+	if hint := timelineSourceHint(segment); hint != "" {
+		return kind + " · " + hint
+	}
+	return kind
+}
+
+func timelineLegacyLabel(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var legacy struct {
+		Text  string `json:"text"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(raw, &legacy) != nil {
+		return ""
+	}
+	if text := strings.TrimSpace(legacy.Text); text != "" {
+		return text
+	}
+	return strings.TrimSpace(legacy.Title)
+}
+
+func timelineKindLabel(segmentType string) string {
+	switch strings.ToLower(strings.TrimSpace(segmentType)) {
+	case "gap":
+		return "Gap"
+	case "title":
+		return "Title"
+	case "video":
+		return "Video"
+	case "clip":
+		return "Clip"
+	case "image":
+		return "Image"
+	case "stitch":
+		return "Stitch"
+	default:
+		trimmed := strings.TrimSpace(segmentType)
+		if trimmed == "" {
+			return "Clip"
+		}
+		return strings.ToUpper(trimmed[:1]) + trimmed[1:]
+	}
+}
+
+func timelineSourceHint(segment stitch.TimelineSegment) string {
+	id := strings.TrimSpace(segment.ClipID)
+	if id == "" {
+		id = strings.TrimSpace(segment.VideoID)
+	}
+	if id == "" {
+		return ""
+	}
+	if dash := strings.IndexByte(id, '-'); dash > 0 {
+		id = id[:dash]
+	}
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return id
+}

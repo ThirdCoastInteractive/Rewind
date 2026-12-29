@@ -150,12 +150,16 @@ func (q *Queries) RevokeAPIToken(ctx context.Context, arg *RevokeAPITokenParams)
 }
 
 const touchAPIToken = `-- name: TouchAPIToken :exec
-UPDATE api_tokens SET last_used_at = NOW() WHERE id = $1
+UPDATE api_tokens SET last_used_at = NOW()
+WHERE id = $1 AND revoked_at IS NULL
+  AND (last_used_at IS NULL OR last_used_at <= NOW() - interval '5 minutes')
 `
 
 // TouchAPIToken
 //
-//	UPDATE api_tokens SET last_used_at = NOW() WHERE id = $1
+//	UPDATE api_tokens SET last_used_at = NOW()
+//	WHERE id = $1 AND revoked_at IS NULL
+//	  AND (last_used_at IS NULL OR last_used_at <= NOW() - interval '5 minutes')
 func (q *Queries) TouchAPIToken(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, touchAPIToken, id)
 	return err

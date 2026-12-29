@@ -1,26 +1,22 @@
-# NVIDIA overlay: whisper.cpp / Ollama / vision CUDA on rewind-ml.
-#
-# Set ML_RUNTIME=runtime-cuda and WHISPER_DEVICE=cuda in .env, then `make up`.
-# Or: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
-#
-# Requires the NVIDIA Container Toolkit. Weights live in ./bin/models;
-# Ollama/vision binaries live in ./bin/runtime.
+# Source builds and installations that also need GPU access for video exports.
+# For ML alone, set ML_IMAGE_SUFFIX=-cuda in .env and use docker-compose.yml.
+# For local builds, set ML_RUNTIME=runtime-cuda and run make up.
 
 services:
-  rewind-ml:
-    build:
-      target: runtime-cuda
+  rewind:
     environment:
-      WHISPER_DEVICE: cuda
-      ML_RUNTIME: runtime-cuda
-      OLLAMA_LLM_LIBRARY: ${OLLAMA_LLM_LIBRARY:-cuda_v12}
-      VISION_DEVICE: cuda
-      TEXTCLS_DEVICE: cuda
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+      # Export selection stays CPU by default until quality has been calibrated.
+      # Set processing.export_encoder to auto or nvenc in runtime settings.
+      EXPORT_ENCODER: ${EXPORT_ENCODER:-cpu}
     deploy:
-      replicas: 1
       resources:
         reservations:
           devices:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+  rewind-ml:
+    extends:
+      file: hwaccel.ml.yml
+      service: ml-cuda

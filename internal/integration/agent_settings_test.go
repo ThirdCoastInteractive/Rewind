@@ -5,6 +5,8 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -17,6 +19,22 @@ import (
 )
 
 func TestLiveSettingsAndRuntimeIsolation(t *testing.T) {
+	// Start installs a process-wide live snapshot. Keep it out of the test
+	// process that also exercises jobs against independent database fixtures.
+	const child = "REWIND_TEST_LIVE_SETTINGS_CHILD"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestLiveSettingsAndRuntimeIsolation$", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("live settings subprocess: %v\n%s", err, output)
+		}
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool, err := application.OpenDBPoolWithRetry(ctx, config.Config{DatabaseDSN: "postgres://rewind_test:disposable-test-only@127.0.0.1:15439/rewind_test?sslmode=disable", DatabaseRetries: 1})

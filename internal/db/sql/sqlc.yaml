@@ -3,7 +3,9 @@ sql:
   - engine: "postgresql"
     queries:
       - "./queries"
-    schema: "./migrations"
+    schema:
+      - "./migrations"
+      - "./sqlc_catalog.sql"
     gen:
       go:
         out: ".."
@@ -35,6 +37,11 @@ sql:
         overrides:
           - db_type: "vector"
             go_type: "string"
+          - db_type: "vector"
+            nullable: true
+            go_type:
+              type: "string"
+              pointer: true
           # Custom domain type mappings
           - db_type: "asset_status_map"
             go_type:

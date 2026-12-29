@@ -14,13 +14,16 @@ templ FontsPreviewLink() {
 }
 
 templ FontsWorkbench() {
-	<div class="space-y-3" data-signals="{fontQ:'', fontCat:''}" data-init="@get('/api/fonts'); @get('/api/fonts/catalog')">
+	<div class="space-y-3" data-section-lazy="fonts" data-signals="{fontQ:'', fontCat:'', _fontsLoadError:false}" data-init="requestAnimationFrame(() => { if (el.isConnected) el.dispatchEvent(new Event('rewind-section-reveal')); })" data-on:rewind-section-reveal={ fontsWorkbenchLoad() }>
+		<p role="status" data-show="$_fontsLoadError" style="display:none" class="text-muted">Fonts could not load. <button type="button" class="rw-button" data-on:click="el.closest('[data-section-lazy]').dispatchEvent(new Event('rewind-section-reveal'))">Retry</button></p>
 		@fontSearchField(false)
 		@fontCategoryChips(false)
-		@FontsCatalog(typefaces.Popular, "", false)
+		<div id="font-catalog"><p class="text-muted text-sm" role="status">Loading the typeface catalog…</p></div>
 		<div>
 			<div class="text-[10px] font-mono text-white/40 uppercase tracking-wider mb-1">Installed for export</div>
-			@FontsInstalled(typefaces.Installed())
+			<div data-on:rewind-fonts-installed="@get('/api/fonts', {filterSignals:{include:/^$/}, retryMaxCount:1})" data-fonts-installed-loader>
+				<div id="font-installed"><p class="text-muted text-sm" role="status">Loading installed typefaces…</p></div>
+			</div>
 		</div>
 	</div>
 }
@@ -122,6 +125,10 @@ templ FontPickerOverlay() {
 
 templ FontsInstalled(faces []typefaces.Face) {
 	<div id="font-installed" class="space-y-1">
+		<form id="font-upload" method="post" enctype="multipart/form-data" action="/api/fonts/upload" class="flex items-center gap-2 py-1.5 border-b border-white/10" data-on:submit__prevent="@post(el.action, {contentType:'form', filterSignals:{include:/^$/}, retryMaxCount:1})">
+			<input type="file" name="font" accept=".ttf,.otf" required aria-label="Upload a TTF or OTF" class="min-w-0 flex-1 text-[10px] text-white/70"/>
+			<button type="submit" class="ghost-btn-sm">Upload</button>
+		</form>
 		if len(faces) == 0 {
 			<p class="font-mono text-xs text-white/40">Nothing downloaded yet. Search or tap Install.</p>
 		} else {
@@ -136,11 +143,11 @@ templ FontsInstalled(faces []typefaces.Face) {
 							}
 						</div>
 					</div>
-					if f.Source == "google" {
+					if f.Source == "google" || f.Source == "uploaded" {
 						<button
 							type="button"
 							class="ghost-btn-sm text-red-400/70 border-red-500/40 hover:border-red-400 hover:text-red-300"
-							data-on:click={ "@delete('/api/fonts/" + f.ID + "')" }
+							data-on:click={ "@delete('/api/fonts/" + f.ID + "', {filterSignals:{include:/^$/}, retryMaxCount:1})" }
 						>Remove</button>
 					}
 				</div>
@@ -208,14 +215,7 @@ templ fontCatalogRow(it typefaces.CatalogItem, installed bool, pickable bool) {
 }
 
 templ fontSearchField(pickable bool) {
-	<input
-		type="search"
-		class="form-input w-full"
-		placeholder="Search 1,400+ Google Fonts…"
-		data-bind="fontQ"
-		data-on:input__debounce.350ms={ catalogGet(pickable) }
-		aria-label="Search Google Fonts"
-	/>
+	@SearchField("", "Search Google Fonts", "Search 1,400+ Google Fonts…", "", templ.Attributes{"class": "w-full", "data-bind": "fontQ", "data-on:input__debounce.350ms": catalogGet(pickable)})
 }
 
 templ fontCategoryChips(pickable bool) {
@@ -258,7 +258,11 @@ func catalogGet(pickable bool) string {
 	if pickable {
 		pick = "+ '&pick=1'"
 	}
-	return "@get('/api/fonts/catalog?q=' + encodeURIComponent($fontQ||'') + '&cat=' + encodeURIComponent($fontCat||'')" + pick + ")"
+	return "@get('/api/fonts/catalog?q=' + encodeURIComponent($fontQ||'') + '&cat=' + encodeURIComponent($fontCat||'')" + pick + ", {filterSignals:{include:/^$/}, retryMaxCount:1})"
+}
+
+func fontsWorkbenchLoad() string {
+	return "if (!el.closest('[data-section-panel]').hidden && !el.dataset.fontsLoaded) { el.dataset.fontsLoaded='true'; $_fontsLoadError=false; el.querySelector('[data-fonts-installed-loader]').dispatchEvent(new Event('rewind-fonts-installed')); " + catalogGet(false) + "; }"
 }
 
 func OpenFontPicker(mode string, idx int) string {
@@ -284,7 +288,7 @@ func fontPickClick(it typefaces.CatalogItem, installed, pickable bool) string {
 	if pickable {
 		post += "+ '&pick=1'"
 	}
-	post += ")"
+	post += ", {filterSignals:{include:/^$/}, retryMaxCount:1})"
 	if !pickable {
 		return post
 	}

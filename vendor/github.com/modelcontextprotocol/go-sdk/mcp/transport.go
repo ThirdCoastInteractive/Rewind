@@ -243,7 +243,9 @@ func (c *canceller) Preempt(ctx context.Context, req *jsonrpc.Request) (result a
 		if err != nil {
 			return nil, err
 		}
-		go c.conn.Cancel(id)
+		// Rewind: finish cancellation in the serial reader before it accepts
+		// another request that reuses this ID. Reapply after go mod vendor.
+		c.conn.Cancel(id)
 	}
 	return nil, jsonrpc2.ErrNotHandled
 }

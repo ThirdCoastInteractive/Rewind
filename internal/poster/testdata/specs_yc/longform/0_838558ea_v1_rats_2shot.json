@@ -1,0 +1,90 @@
+{
+ "style": "kino",
+ "out": "/workspace/rewind/thumbs/838558ea-9725-5763-a6fd-e6383ede3949/v1_rats_2shot.jpg",
+ "layers": [
+  {
+   "type": "frame",
+   "t": 4010,
+   "crop": [
+    180,
+    250,
+    1000,
+    860
+   ],
+   "box": [
+    0,
+    0,
+    640,
+    720
+   ],
+   "focus": [
+    0.45,
+    0.3
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 4010,
+   "crop": [
+    1180,
+    250,
+    1920,
+    860
+   ],
+   "box": [
+    640,
+    0,
+    640,
+    720
+   ],
+   "focus": [
+    0.5,
+    0.3
+   ]
+  },
+  {
+   "type": "bar",
+   "box": [
+    634,
+    0,
+    12,
+    720
+   ]
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "25,000",
+     "fill2"
+    ]
+   ],
+   "xy": [
+    640,
+    0
+   ],
+   "size": 170,
+   "anchor": "center",
+   "maxw": 900
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "RATS",
+     null
+    ]
+   ],
+   "xy": [
+    640,
+    160
+   ],
+   "size": 170,
+   "anchor": "center",
+   "maxw": 700,
+   "effect": {
+    "rotate": 3
+   }
+  }
+ ]
+}

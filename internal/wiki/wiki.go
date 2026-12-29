@@ -1,6 +1,7 @@
 package wiki
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -15,12 +16,17 @@ const (
 	TreeChannel  = "channel"
 	TreeClipping = "clipping"
 	TreeTopic    = "topic"
+	TreeDocs     = "docs"
 )
 
-var Trees = []string{TreeCreator, TreeChannel, TreeClipping, TreeTopic}
+var Trees = []string{TreeCreator, TreeChannel, TreeClipping, TreeTopic, TreeDocs}
 
 // ErrNotFound is returned when a page does not exist.
-var ErrNotFound = fmt.Errorf("wiki: not found")
+var ErrNotFound = errors.New("wiki: not found")
+
+// ErrDeleted is returned when a write targets a soft-deleted page.
+// Restore the page before editing it. The row and its revisions are still there.
+var ErrDeleted = errors.New("wiki: page is deleted")
 
 // ErrConflict is the UI/MCP name for a stale expected_revision.
 var ErrConflict = ErrRevisionConflict
@@ -36,6 +42,8 @@ func TreeLabel(tree string) string {
 		return "Clipping"
 	case TreeTopic:
 		return "Topics"
+	case TreeDocs:
+		return "Documentation"
 	default:
 		return tree
 	}
@@ -52,6 +60,8 @@ func TreeBlurb(tree string) string {
 		return "Show structure, episode pages, and how to cut."
 	case TreeTopic:
 		return "Subjects that span creators and episodes."
+	case TreeDocs:
+		return "Engineering, operations, and agent conventions."
 	default:
 		return ""
 	}
@@ -125,6 +135,24 @@ func SlugFromName(name string) string {
 	return Slug(strings.ReplaceAll(name, "/", " "))
 }
 
+// SlugParts splits a nested slug on slashes.
+func SlugParts(slug string) []string {
+	slug = strings.Trim(slug, "/")
+	if slug == "" {
+		return nil
+	}
+	return strings.Split(slug, "/")
+}
+
+// SlugPrefix is the nested slug through part index i.
+func SlugPrefix(slug string, i int) string {
+	parts := SlugParts(slug)
+	if i < 0 || i >= len(parts) {
+		return slug
+	}
+	return strings.Join(parts[:i+1], "/")
+}
+
 // PageURL is the show URL for a vault page.
 func PageURL(tree, slug string) string {
 	return "/wiki/" + tree + "/" + slug
@@ -148,7 +176,7 @@ var (
 // ValidTree reports whether t is one of the four wiki trees.
 func ValidTree(t string) bool {
 	switch t {
-	case TreeCreator, TreeChannel, TreeClipping, TreeTopic:
+	case TreeCreator, TreeChannel, TreeClipping, TreeTopic, TreeDocs:
 		return true
 	default:
 		return false
@@ -275,20 +303,36 @@ func (a Actor) valid() bool {
 
 // Page is the current tip of a wiki page.
 type Page struct {
-	Tree      string
-	Slug      string
-	Title     string
-	Body      string
-	Revision  int32
-	CreatorID pgtype.UUID
-	ChannelID pgtype.UUID
-	UpdatedBy string
-	UpdatedAt time.Time
-	Summary   string
-	HTML      string
-	Headline  string
-	Links     []Link
-	Backlinks []Ref
+	Tree            string
+	Slug            string
+	Title           string
+	Body            string
+	Revision        int32
+	CreatorID       pgtype.UUID
+	ChannelID       pgtype.UUID
+	UpdatedBy       string
+	UpdatedAt       time.Time
+	Summary         string
+	HTML            string
+	Headline        string
+	Links           []Link
+	Backlinks       []Ref
+	Status          string
+	Hidden          bool
+	WindowCount     int
+	ChannelCount    int
+	EpisodeCount    int
+	TopChannel      string
+	TopChannelCount int
+	LastMomentAt    time.Time
+	SampleTitles    []string
+	Nights          int
+	StitchLinks     int
+	TimestampCount  int
+	WikiLinkCount   int
+	WeakCount       int
+	ConfidentCount  int
+	RuntimeSeconds  int
 }
 
 // Ref is a lightweight page pointer (backlinks / history listings).
@@ -300,14 +344,14 @@ type Ref struct {
 
 // Revision is one immutable snapshot.
 type Revision struct {
-	ID        pgtype.UUID
-	Tree      string
-	Slug      string
-	Revision  int32
-	Title     string
-	Body      string
-	Diff      string
-	Summary   string
+	ID         pgtype.UUID
+	Tree       string
+	Slug       string
+	Revision   int32
+	Title      string
+	Body       string
+	Diff       string
+	Summary    string
 	ActorKind  string
 	ActorID    string
 	SessionID  string
@@ -335,4 +379,6 @@ type PutInput struct {
 	CreatorID        pgtype.UUID
 	ChannelID        pgtype.UUID
 	Actor            Actor
+	// ForceStatus overrides the usual promotion. Distill uses draft.
+	ForceStatus string
 }

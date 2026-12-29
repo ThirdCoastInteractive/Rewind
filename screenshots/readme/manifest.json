@@ -1,34 +1,487 @@
 {
-  "baseUrl": "http://localhost:9115",
-  "capturedAt": "2026-09-19T21:56:13.498Z",
-  "elapsedMs": 169177,
-  "images": [
-    "home.png",
-    "jobs.png",
-    "job-detail.png",
-    "videos.png",
-    "videos-scrolled.png",
-    "channels.png",
-    "channel-view.png",
-    "creators.png",
-    "creator-view.png",
-    "follows.png",
-    "wiki.png",
-    "wiki-page.png",
-    "stitch.png",
-    "stitch-editor.png",
-    "show-notes.png",
-    "show-notes-editor.png",
-    "visual.png",
-    "video-detail.png",
-    "video-detail-search.png",
-    "video-detail-context.png",
-    "cut-editor.png",
-    "cut-editor-clip.png",
-    "cut-editor-export.png",
-    "cut-editor-filters.png",
-    "settings.png",
-    "keybindings.png",
-    "admin.png"
+  "capturedAt": "2026-10-28T02:54:56.502Z",
+  "fixture": "rewind-redesign-media",
+  "build": "9879D4B555B3A1700308C93586E006B6DEA8440D68497A6314108CB234B005F8",
+  "baseUrl": "http://localhost:19115",
+  "assets": [
+    "/static/dist/main.css?v=a963de6fc82d",
+    "/static/dist/main.js?v=a963de6fc82d"
+  ],
+  "targets": {
+    "video": "5cd1063e-c78a-5bf6-8a9b-af6352daa169",
+    "stitch": "54000000-0000-4000-8000-000000000001",
+    "show": "52000000-0000-4000-8000-000000000001",
+    "creator": "b9ee7600-9428-435b-86a2-c7d8786236fa",
+    "clip": "50000000-0000-4000-8000-000000000001"
+  },
+  "outputs": [
+    {
+      "file": "home.png",
+      "route": "/",
+      "requiredSelector": "form[action=\"/archive\"]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "aef4527bfe4d3682afaee4eef28de7f251a7fe612f936f58f2e14146f3f4968e"
+    },
+    {
+      "file": "videos.png",
+      "route": "/videos?scope=all",
+      "requiredSelector": "#videos-grid a",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "34ecde880356c98ac64110c4c5f750d4340201d1605133922937b54e2286ce35"
+    },
+    {
+      "file": "creators.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "bc1ec9ff3f0672f65e1336176dfe80c2e27d043a48d48f4e70c9ad175dce65c3"
+    },
+    {
+      "file": "creator-view.png",
+      "route": "/creators/channels/b9ee7600-9428-435b-86a2-c7d8786236fa",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "6effc42a78138e3e321cc1c1bffb48958afc854b3c25aee74bb8ace1861cce4b"
+    },
+    {
+      "file": "follows.png",
+      "route": "/follows",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "4687c143fb83660a96d136786b50ce620b67470ab7119d37d2bd1c7578aa2eb4"
+    },
+    {
+      "file": "network.png",
+      "route": "/network",
+      "requiredSelector": "#network-graph svg circle",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "13fb9e5cc6f5903ab43e842cc85ee6f5cded9aff7e28eadbf3631bea678de92e"
+    },
+    {
+      "file": "wiki.png",
+      "route": "/wiki",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "21064e25582a668d81949ff6f4672bd16c50fb60ea16ce1ea6c804c890b78c3b"
+    },
+    {
+      "file": "visual.png",
+      "route": "/visual",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "fad73edab55f900625d4b56160a5730da05e88392c9f0cb09a98a566bae5ec46"
+    },
+    {
+      "file": "investigate.png",
+      "route": "/investigate",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "844f7ac33688df5e2b0af47d272864d739eddfd85eb5e9f261715cbd4008feba"
+    },
+    {
+      "file": "analyzer.png",
+      "route": "/channels/analyze",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "e895321fa8dde4cc04a75f06a8f7d507e26ed7df11a50be94882bdffe9ba71d5"
+    },
+    {
+      "file": "clips.png",
+      "route": "/clips?scope=all",
+      "requiredSelector": "a[href*=\"clip=50000000-0000-4000-8000-000000000001\"]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "fe31d187fc773f372e4b831c9018408803b5070854fdc647d4892bafa8424089"
+    },
+    {
+      "file": "stitch.png",
+      "route": "/stitch?user=all",
+      "requiredSelector": "a[href=\"/stitch/54000000-0000-4000-8000-000000000001\"]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "747e0ff18a0d33415938cfd678a88b07372034b3d4393078119d107d208595f7"
+    },
+    {
+      "file": "stitch-editor.png",
+      "route": "/stitch/54000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-stitch-workspace]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "58fab43b6b901319b34c14f0669f4bfb3872999684d5a110992a59ca916e9f8e"
+    },
+    {
+      "file": "show-notes.png",
+      "route": "/show-notes",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "18c3aabf2f396e5cb281fb8010581fd0aeaaf66aa24f8a247b697cb68420bbd5"
+    },
+    {
+      "file": "show-notes-editor.png",
+      "route": "/show-notes/52000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-show-workspace]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "649985de7624e1d93fa4edf5616cd6ec58b2ea6416141de18dbd435ac38e25ca"
+    },
+    {
+      "file": "jobs.png",
+      "route": "/jobs",
+      "requiredSelector": "#jobs-list",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "77370d43e714aecab46ddb911e6e14e59d2d0387ff6912647b7ebc3e68fc5a50"
+    },
+    {
+      "file": "exports.png",
+      "route": "/exports",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "8b0212d8c40d9c09dd06b5ec4ce9edd4d79c9e554c49ab3cee258cc81373284d"
+    },
+    {
+      "file": "settings.png",
+      "route": "/settings",
+      "requiredSelector": "form",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "675469127aa0a1b14288072819b34d73a416274b4a907c69e8358a05d0dae2fe"
+    },
+    {
+      "file": "keybindings.png",
+      "route": "/settings/keybindings",
+      "requiredSelector": "#keybinding-settings",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "4e7f343f62ee42101f26aaf2b71690d472f77d4f7c337d09942eefd3ec9efae0"
+    },
+    {
+      "file": "people.png",
+      "route": "/people",
+      "requiredSelector": ".people-person-card",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "087cf03bf87498a13823731b5924c2b2c3317185c0dd8055fc6a1b5c40db8f2f"
+    },
+    {
+      "file": "person.png",
+      "route": "/people/51000000-0000-4000-8000-000000000001",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "bb2f14284e2e2289928c24f827793de0b5928fc43781550cb4ecd16ec7fbc7ac"
+    },
+    {
+      "file": "agents.png",
+      "route": "/agents",
+      "requiredSelector": "#agents-activity",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "c1a98ea638087813dd2da4105690511786a2e2aa1190e0a4f375bc4467fbf317"
+    },
+    {
+      "file": "upload.png",
+      "route": "/upload",
+      "requiredSelector": "#upload-zone",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "e86a54141dc6bf717150ebe851ab048f2abaa62ae9ac015a821dbf6f707c730e"
+    },
+    {
+      "file": "assistant.png",
+      "route": "/people",
+      "requiredSelector": "#rewind-agent",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "b62ef564598742a0cfa5c8902f894901eb9937cb7389dac6bb0015b8b6322cb8"
+    },
+    {
+      "file": "video-detail.png",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169",
+      "requiredSelector": "[data-transcript-search]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "5cc19fd33290f1236e7b0a640876c5ee26e36afa30da4f65d96a821e39a1c972"
+    },
+    {
+      "file": "video-detail-search.png",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169",
+      "requiredSelector": "[data-transcript-search]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "9df38f4c1d9b4bae3ff738a1ecc1e12be44a14f43acdbef7c23f08fefaa689f9"
+    },
+    {
+      "file": "video-detail-context.png",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169",
+      "requiredSelector": "#page-content",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "d04732bfc6ee456800fe7547998a8ea17a941a93dab1ee2f2544329511d80dde"
+    },
+    {
+      "file": "cut-editor.png",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169/cut?clip=50000000-0000-4000-8000-000000000001",
+      "requiredSelector": "[data-cut-page]",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "3283e4691043a13f361f3c5457d80cf22bf059c6afb9d9adcbe96723829aafe5"
+    },
+    {
+      "file": "cut-editor-filters.png",
+      "route": "/videos/5cd1063e-c78a-5bf6-8a9b-af6352daa169/cut?clip=50000000-0000-4000-8000-000000000001",
+      "requiredSelector": "#filter-stack",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "55ad8881d310c6a3c374d9d9238c029ef2b317017f1b01781fe68fdc24967aa6"
+    },
+    {
+      "file": "theme-mono-dark.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "bc1ec9ff3f0672f65e1336176dfe80c2e27d043a48d48f4e70c9ad175dce65c3"
+    },
+    {
+      "file": "theme-mono-light.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "light",
+      "sha256": "a0b6eaf4f80dc3493a03cd4eb9025aaa353cc52351c998b6b30a2e2cd84c56be"
+    },
+    {
+      "file": "theme-federal-dark.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "federal",
+      "mode": "dark",
+      "sha256": "db650f7d1e19bbc51fa36e4b2354edc6b47ff87848ab3ee8e04f57354f35649b"
+    },
+    {
+      "file": "theme-federal-light.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "federal",
+      "mode": "light",
+      "sha256": "cb817c40ecf4a0bfd976ea976d83871c757e123bb6e8c70f000e6d399e91c3c6"
+    },
+    {
+      "file": "theme-amber-dark.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "amber",
+      "mode": "dark",
+      "sha256": "8504cc79d035555530598c44471d4ca2568d6e59d01d3035db09cfd354927a2d"
+    },
+    {
+      "file": "theme-amber-light.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "amber",
+      "mode": "light",
+      "sha256": "55d75971c74c14fdf1828cec2619c5128e0c51905306947e63c911037e1d0532"
+    },
+    {
+      "file": "theme-ultraviolet-dark.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "ultraviolet",
+      "mode": "dark",
+      "sha256": "b3beaa84a50468e607d318974d5cd6bd0a2938cb5b5ad24544a6effe5a3fef10"
+    },
+    {
+      "file": "theme-ultraviolet-light.png",
+      "route": "/creators",
+      "requiredSelector": ".creator-directory-entry",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "ultraviolet",
+      "mode": "light",
+      "sha256": "5ae5f604e14e142b024e6c96e96aa5490612b946960020fac19d5e2234c2a81f"
+    },
+    {
+      "file": "admin.png",
+      "route": "/admin",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "427059184c9ed57cb91602abe552b1e3e32bef102fdbf723cd95fa55cdb56085"
+    },
+    {
+      "file": "processing.png",
+      "route": "/admin/processing",
+      "requiredSelector": "h1",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "theme": "mono",
+      "mode": "dark",
+      "sha256": "6f1d6c6e851eb3b07e26db028e9b0aa49148e90fe6e496d0a9c768af4d40f665"
+    }
   ]
 }

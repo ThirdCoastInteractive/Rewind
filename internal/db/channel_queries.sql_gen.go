@@ -123,13 +123,73 @@ func (q *Queries) ClaimVideosForLinkHarvest(ctx context.Context, batchSize int32
 	return items, nil
 }
 
+const findLegacyOtherChannelByIdentity = `-- name: FindLegacyOtherChannelByIdentity :one
+SELECT id
+FROM channels
+WHERE platform = 'other'
+  AND identity_key = $1
+  AND canonical_url !~ '://[^/]*@'
+  AND CASE $2::text
+    WHEN 'youtube' THEN canonical_url ~* '^https?://(([a-z0-9-]+\.)?youtube\.com|youtu\.be)(/|$)'
+    WHEN 'rumble' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?rumble\.com(/|$)'
+    WHEN 'vimeo' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?vimeo\.com(/|$)'
+    WHEN 'kick' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?kick\.com(/|$)'
+    WHEN 'twitter' THEN canonical_url ~* '^https?://(([a-z0-9-]+\.)?(x\.com|twitter\.com)|t\.co)(/|$)'
+    WHEN 'twitch' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?twitch\.tv(/|$)'
+    WHEN 'bitchute' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?bitchute\.com(/|$)'
+    WHEN 'odysee' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?odysee\.com(/|$)'
+    WHEN 'instagram' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?instagram\.com(/|$)'
+    WHEN 'facebook' THEN canonical_url ~* '^https?://(([a-z0-9-]+\.)?facebook\.com|fb\.watch)(/|$)'
+    ELSE FALSE
+  END
+ORDER BY created_at, id
+LIMIT 1
+FOR UPDATE
+`
+
+type FindLegacyOtherChannelByIdentityParams struct {
+	IdentityKey string `db:"identity_key" json:"IdentityKey"`
+	Platform    string `db:"platform" json:"Platform"`
+}
+
+// FindLegacyOtherChannelByIdentity finds a legacy misclassified channel only when
+// its saved URL host agrees with the newly inferred account platform.
+//
+//	SELECT id
+//	FROM channels
+//	WHERE platform = 'other'
+//	  AND identity_key = $1
+//	  AND canonical_url !~ '://[^/]*@'
+//	  AND CASE $2::text
+//	    WHEN 'youtube' THEN canonical_url ~* '^https?://(([a-z0-9-]+\.)?youtube\.com|youtu\.be)(/|$)'
+//	    WHEN 'rumble' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?rumble\.com(/|$)'
+//	    WHEN 'vimeo' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?vimeo\.com(/|$)'
+//	    WHEN 'kick' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?kick\.com(/|$)'
+//	    WHEN 'twitter' THEN canonical_url ~* '^https?://(([a-z0-9-]+\.)?(x\.com|twitter\.com)|t\.co)(/|$)'
+//	    WHEN 'twitch' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?twitch\.tv(/|$)'
+//	    WHEN 'bitchute' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?bitchute\.com(/|$)'
+//	    WHEN 'odysee' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?odysee\.com(/|$)'
+//	    WHEN 'instagram' THEN canonical_url ~* '^https?://([a-z0-9-]+\.)?instagram\.com(/|$)'
+//	    WHEN 'facebook' THEN canonical_url ~* '^https?://(([a-z0-9-]+\.)?facebook\.com|fb\.watch)(/|$)'
+//	    ELSE FALSE
+//	  END
+//	ORDER BY created_at, id
+//	LIMIT 1
+//	FOR UPDATE
+func (q *Queries) FindLegacyOtherChannelByIdentity(ctx context.Context, arg *FindLegacyOtherChannelByIdentityParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, findLegacyOtherChannelByIdentity, arg.IdentityKey, arg.Platform)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getChannel = `-- name: GetChannel :one
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE id = $1
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE id = $1
 `
 
 // GetChannel fetches one first-class channel row.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE id = $1
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE id = $1
 func (q *Queries) GetChannel(ctx context.Context, id pgtype.UUID) (*Channel, error) {
 	row := q.db.QueryRow(ctx, getChannel, id)
 	var i Channel
@@ -144,28 +204,28 @@ func (q *Queries) GetChannel(ctx context.Context, id pgtype.UUID) (*Channel, err
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
 
 const getChannelByCanonicalURL = `-- name: GetChannelByCanonicalURL :one
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
-WHERE canonical_url <> '' AND (
-    canonical_url = $1
-    OR rtrim(replace(replace(lower(canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
+WHERE canonical_url <> ''
+    AND rtrim(replace(replace(lower(canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
      = rtrim(replace(replace(lower($1), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
-)
 LIMIT 1
 `
 
 // GetChannelByCanonicalURL matches a stored canonical URL, ignoring www / trailing slash.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
-//	WHERE canonical_url <> '' AND (
-//	    canonical_url = $1
-//	    OR rtrim(replace(replace(lower(canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
+//	WHERE canonical_url <> ''
+//	    AND rtrim(replace(replace(lower(canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
 //	     = rtrim(replace(replace(lower($1), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
-//	)
 //	LIMIT 1
 func (q *Queries) GetChannelByCanonicalURL(ctx context.Context, url string) (*Channel, error) {
 	row := q.db.QueryRow(ctx, getChannelByCanonicalURL, url)
@@ -181,12 +241,16 @@ func (q *Queries) GetChannelByCanonicalURL(ctx context.Context, url string) (*Ch
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
 
 const getChannelByChannelID = `-- name: GetChannelByChannelID :one
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
 WHERE platform = $1
   AND channel_id = $2
   AND channel_id <> ''
@@ -200,7 +264,7 @@ type GetChannelByChannelIDParams struct {
 
 // GetChannelByChannelID looks up a channel by platform + native channel_id (UC…).
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
 //	WHERE platform = $1
 //	  AND channel_id = $2
 //	  AND channel_id <> ''
@@ -219,12 +283,16 @@ func (q *Queries) GetChannelByChannelID(ctx context.Context, arg *GetChannelByCh
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
 
 const getChannelByHandleGuess = `-- name: GetChannelByHandleGuess :one
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
 WHERE platform = $1
   AND (
     identity_key ILIKE $2
@@ -247,7 +315,7 @@ type GetChannelByHandleGuessParams struct {
 
 // GetChannelByHandleGuess matches a @handle to an archived channel's identity or uploader.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
 //	WHERE platform = $1
 //	  AND (
 //	    identity_key ILIKE $2
@@ -275,12 +343,16 @@ func (q *Queries) GetChannelByHandleGuess(ctx context.Context, arg *GetChannelBy
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
 
 const getChannelByIdentity = `-- name: GetChannelByIdentity :one
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE platform = $1 AND identity_key = $2
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE platform = $1 AND identity_key = $2
 `
 
 type GetChannelByIdentityParams struct {
@@ -290,7 +362,7 @@ type GetChannelByIdentityParams struct {
 
 // GetChannelByIdentity looks up a channel by platform + identity_key.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels WHERE platform = $1 AND identity_key = $2
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels WHERE platform = $1 AND identity_key = $2
 func (q *Queries) GetChannelByIdentity(ctx context.Context, arg *GetChannelByIdentityParams) (*Channel, error) {
 	row := q.db.QueryRow(ctx, getChannelByIdentity, arg.Platform, arg.IdentityKey)
 	var i Channel
@@ -305,22 +377,34 @@ func (q *Queries) GetChannelByIdentity(ctx context.Context, arg *GetChannelByIde
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
 
 const getChannelByTwitterHandle = `-- name: GetChannelByTwitterHandle :one
-SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
-WHERE canonical_url ~* ('^https?://(www\.)?(twitter|x)\.com/' || $1 || '/?$')
+SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
+WHERE canonical_url <> '' AND rtrim(replace(replace(lower(canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+    IN ('https://twitter.com/' || lower($1::text),
+        'https://x.com/' || lower($1::text),
+        'http://twitter.com/' || lower($1::text),
+        'http://x.com/' || lower($1::text))
 LIMIT 1
 `
 
 // GetChannelByTwitterHandle matches twitter.com / x.com profile URLs.
 //
-//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search FROM channels
-//	WHERE canonical_url ~* ('^https?://(www\.)?(twitter|x)\.com/' || $1 || '/?$')
+//	SELECT id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at FROM channels
+//	WHERE canonical_url <> '' AND rtrim(replace(replace(lower(canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+//	    IN ('https://twitter.com/' || lower($1::text),
+//	        'https://x.com/' || lower($1::text),
+//	        'http://twitter.com/' || lower($1::text),
+//	        'http://x.com/' || lower($1::text))
 //	LIMIT 1
-func (q *Queries) GetChannelByTwitterHandle(ctx context.Context, handle *string) (*Channel, error) {
+func (q *Queries) GetChannelByTwitterHandle(ctx context.Context, handle string) (*Channel, error) {
 	row := q.db.QueryRow(ctx, getChannelByTwitterHandle, handle)
 	var i Channel
 	err := row.Scan(
@@ -334,6 +418,10 @@ func (q *Queries) GetChannelByTwitterHandle(ctx context.Context, handle *string)
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }
@@ -351,6 +439,9 @@ WITH agg AS (
         (COALESCE(MAX(NULLIF(v.uploader_url, '')), ''))::text AS uploader_url
     FROM videos v
     WHERE v.uploader = $1
+      AND v.media <> 'metadata'
+      AND v.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id=v.channel_row_id AND ch.deleted_at IS NOT NULL)
     GROUP BY v.uploader
 )
 SELECT agg.uploader, agg.video_count, agg.total_duration_seconds, agg.total_size_bytes, agg.total_views, agg.latest_upload, agg.channel_url, agg.uploader_url, w.id AS watch_id
@@ -391,6 +482,9 @@ type GetChannelOverviewRow struct {
 //	        (COALESCE(MAX(NULLIF(v.uploader_url, '')), ''))::text AS uploader_url
 //	    FROM videos v
 //	    WHERE v.uploader = $1
+//	      AND v.media <> 'metadata'
+//	      AND v.deleted_at IS NULL
+//	      AND NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id=v.channel_row_id AND ch.deleted_at IS NOT NULL)
 //	    GROUP BY v.uploader
 //	)
 //	SELECT agg.uploader, agg.video_count, agg.total_duration_seconds, agg.total_size_bytes, agg.total_views, agg.latest_upload, agg.channel_url, agg.uploader_url, w.id AS watch_id
@@ -416,6 +510,48 @@ func (q *Queries) GetChannelOverview(ctx context.Context, uploader string) (*Get
 		&i.UploaderURL,
 		&i.WatchID,
 	)
+	return &i, err
+}
+
+const getChannelVideoCounts = `-- name: GetChannelVideoCounts :one
+SELECT COUNT(*)::bigint AS total_videos,
+       COUNT(*) FILTER (WHERE media = 'file' AND btrim(video_path) <> '')::bigint AS playable_videos
+FROM videos
+WHERE (($1::uuid IS NOT NULL AND channel_row_id = $1)
+   OR ($1::uuid IS NULL
+       AND $2::text IS NOT NULL
+       AND uploader = $2))
+  AND deleted_at IS NULL
+  AND (channel_row_id IS NULL OR NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id=channel_row_id AND ch.deleted_at IS NOT NULL))
+`
+
+type GetChannelVideoCountsParams struct {
+	ChannelRowID pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+	Uploader     *string     `db:"uploader" json:"Uploader"`
+}
+
+type GetChannelVideoCountsRow struct {
+	TotalVideos    int64 `db:"total_videos" json:"TotalVideos"`
+	PlayableVideos int64 `db:"playable_videos" json:"PlayableVideos"`
+}
+
+// GetChannelVideoCounts keeps first-class channel identities distinct even when
+// different platforms use the same uploader name. Total includes metadata rows;
+// playable counts only archived file rows with a stored path.
+//
+//	SELECT COUNT(*)::bigint AS total_videos,
+//	       COUNT(*) FILTER (WHERE media = 'file' AND btrim(video_path) <> '')::bigint AS playable_videos
+//	FROM videos
+//	WHERE (($1::uuid IS NOT NULL AND channel_row_id = $1)
+//	   OR ($1::uuid IS NULL
+//	       AND $2::text IS NOT NULL
+//	       AND uploader = $2))
+//	  AND deleted_at IS NULL
+//	  AND (channel_row_id IS NULL OR NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id=channel_row_id AND ch.deleted_at IS NOT NULL))
+func (q *Queries) GetChannelVideoCounts(ctx context.Context, arg *GetChannelVideoCountsParams) (*GetChannelVideoCountsRow, error) {
+	row := q.db.QueryRow(ctx, getChannelVideoCounts, arg.ChannelRowID, arg.Uploader)
+	var i GetChannelVideoCountsRow
+	err := row.Scan(&i.TotalVideos, &i.PlayableVideos)
 	return &i, err
 }
 
@@ -890,24 +1026,43 @@ SELECT v.id, v.title, v.uploader, v.format, v.upload_date, v.duration_seconds,
        v.view_count, v.media, v.src
 FROM videos v
 WHERE (
-        $1::uuid IS NOT NULL
-        AND v.channel_row_id = $1
+        (
+            $1::uuid IS NOT NULL
+            AND v.channel_row_id = $1
+        )
+        OR (
+            $1::uuid IS NULL
+            AND $2::text IS NOT NULL
+            AND (
+                (NOT $3::boolean AND v.uploader = $2)
+                OR ($3::boolean AND lower(v.uploader) = lower($2))
+            )
+        )
       )
-   OR (
-        $1::uuid IS NULL
-        AND $2::text IS NOT NULL
-        AND v.uploader = $2
-      )
-ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC
-LIMIT $4
-OFFSET $3
+  AND v.deleted_at IS NULL
+  AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM channels ch WHERE ch.id=$1 AND ch.deleted_at IS NULL))
+  AND ($4::date IS NULL OR v.upload_date >= $4::date)
+  AND ($5::date IS NULL OR v.upload_date <= $5::date)
+  AND (NOT $6::bool OR (
+    v.media <> 'metadata' AND NULLIF(v.video_path,'') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id=v.id)
+    AND EXISTS (SELECT 1 FROM context_windows w WHERE w.video_id=v.id AND NOT w.stale)
+    AND EXISTS (SELECT 1 FROM face_index_sets s WHERE s.video_id=v.id AND s.active AND s.status='succeeded')
+  ))
+ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC, v.id
+LIMIT $8
+OFFSET $7
 `
 
 type ListChannelVideosParams struct {
-	ChannelRowID pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
-	Uploader     *string     `db:"uploader" json:"Uploader"`
-	PageOffset   int32       `db:"page_offset" json:"PageOffset"`
-	PageLimit    int32       `db:"page_limit" json:"PageLimit"`
+	ChannelRowID    pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+	Uploader        *string     `db:"uploader" json:"Uploader"`
+	UploaderCi      bool        `db:"uploader_ci" json:"UploaderCi"`
+	DateFrom        pgtype.Date `db:"date_from" json:"DateFrom"`
+	DateTo          pgtype.Date `db:"date_to" json:"DateTo"`
+	RequireClipData bool        `db:"require_clip_data" json:"RequireClipData"`
+	PageOffset      int32       `db:"page_offset" json:"PageOffset"`
+	PageLimit       int32       `db:"page_limit" json:"PageLimit"`
 }
 
 type ListChannelVideosRow struct {
@@ -923,26 +1078,46 @@ type ListChannelVideosRow struct {
 }
 
 // ListChannelVideos is the slim MCP listing for one uploader or channel row.
+// date_from/date_to are inclusive bounds on videos.upload_date. Empty bounds are omitted.
 //
 //	SELECT v.id, v.title, v.uploader, v.format, v.upload_date, v.duration_seconds,
 //	       v.view_count, v.media, v.src
 //	FROM videos v
 //	WHERE (
-//	        $1::uuid IS NOT NULL
-//	        AND v.channel_row_id = $1
+//	        (
+//	            $1::uuid IS NOT NULL
+//	            AND v.channel_row_id = $1
+//	        )
+//	        OR (
+//	            $1::uuid IS NULL
+//	            AND $2::text IS NOT NULL
+//	            AND (
+//	                (NOT $3::boolean AND v.uploader = $2)
+//	                OR ($3::boolean AND lower(v.uploader) = lower($2))
+//	            )
+//	        )
 //	      )
-//	   OR (
-//	        $1::uuid IS NULL
-//	        AND $2::text IS NOT NULL
-//	        AND v.uploader = $2
-//	      )
-//	ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC
-//	LIMIT $4
-//	OFFSET $3
+//	  AND v.deleted_at IS NULL
+//	  AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM channels ch WHERE ch.id=$1 AND ch.deleted_at IS NULL))
+//	  AND ($4::date IS NULL OR v.upload_date >= $4::date)
+//	  AND ($5::date IS NULL OR v.upload_date <= $5::date)
+//	  AND (NOT $6::bool OR (
+//	    v.media <> 'metadata' AND NULLIF(v.video_path,'') IS NOT NULL
+//	    AND EXISTS (SELECT 1 FROM video_transcripts t WHERE t.video_id=v.id)
+//	    AND EXISTS (SELECT 1 FROM context_windows w WHERE w.video_id=v.id AND NOT w.stale)
+//	    AND EXISTS (SELECT 1 FROM face_index_sets s WHERE s.video_id=v.id AND s.active AND s.status='succeeded')
+//	  ))
+//	ORDER BY v.upload_date DESC NULLS LAST, v.created_at DESC, v.id
+//	LIMIT $8
+//	OFFSET $7
 func (q *Queries) ListChannelVideos(ctx context.Context, arg *ListChannelVideosParams) ([]*ListChannelVideosRow, error) {
 	rows, err := q.db.Query(ctx, listChannelVideos,
 		arg.ChannelRowID,
 		arg.Uploader,
+		arg.UploaderCi,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.RequireClipData,
 		arg.PageOffset,
 		arg.PageLimit,
 	)
@@ -986,13 +1161,17 @@ WITH agg AS (
         (COALESCE(MAX(NULLIF(v.uploader_url, '')), ''))::text AS uploader_url
     FROM videos v
     WHERE btrim(v.uploader) <> ''
-      AND ($1::text IS NULL OR v.uploader ILIKE '%' || $1 || '%')
+      AND v.media <> 'metadata'
+      AND v.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id=v.channel_row_id AND ch.deleted_at IS NOT NULL)
+      AND ($2::text IS NULL OR v.uploader ILIKE '%' || $2 || '%')
     GROUP BY v.uploader
 )
 SELECT
     agg.uploader, agg.video_count, agg.total_duration_seconds, agg.total_size_bytes, agg.latest_upload, agg.channel_url, agg.uploader_url,
     (SELECT v2.id FROM videos v2
      WHERE v2.uploader = agg.uploader
+       AND v2.deleted_at IS NULL
        AND v2.media = 'file'
        AND COALESCE(v2.thumbnail_path, '') <> ''
      ORDER BY v2.upload_date DESC NULLS LAST, v2.created_at DESC
@@ -1006,8 +1185,17 @@ LEFT JOIN LATERAL (
        OR wc.label = agg.uploader
     LIMIT 1
 ) w ON TRUE
-ORDER BY agg.video_count DESC, agg.uploader
+ORDER BY
+    CASE WHEN $1::text = 'storage' THEN agg.total_size_bytes END DESC NULLS LAST,
+    CASE WHEN $1::text = 'name' THEN lower(agg.uploader) END ASC NULLS LAST,
+    CASE WHEN $1::text = 'videos' OR $1::text = '' THEN agg.video_count END DESC NULLS LAST,
+    agg.uploader
 `
+
+type ListChannelsParams struct {
+	Sort   string  `db:"sort" json:"Sort"`
+	Filter *string `db:"filter" json:"Filter"`
+}
 
 type ListChannelsRow struct {
 	Uploader             string      `db:"uploader" json:"Uploader"`
@@ -1038,13 +1226,17 @@ type ListChannelsRow struct {
 //	        (COALESCE(MAX(NULLIF(v.uploader_url, '')), ''))::text AS uploader_url
 //	    FROM videos v
 //	    WHERE btrim(v.uploader) <> ''
-//	      AND ($1::text IS NULL OR v.uploader ILIKE '%' || $1 || '%')
+//	      AND v.media <> 'metadata'
+//	      AND v.deleted_at IS NULL
+//	      AND NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id=v.channel_row_id AND ch.deleted_at IS NOT NULL)
+//	      AND ($2::text IS NULL OR v.uploader ILIKE '%' || $2 || '%')
 //	    GROUP BY v.uploader
 //	)
 //	SELECT
 //	    agg.uploader, agg.video_count, agg.total_duration_seconds, agg.total_size_bytes, agg.latest_upload, agg.channel_url, agg.uploader_url,
 //	    (SELECT v2.id FROM videos v2
 //	     WHERE v2.uploader = agg.uploader
+//	       AND v2.deleted_at IS NULL
 //	       AND v2.media = 'file'
 //	       AND COALESCE(v2.thumbnail_path, '') <> ''
 //	     ORDER BY v2.upload_date DESC NULLS LAST, v2.created_at DESC
@@ -1058,9 +1250,13 @@ type ListChannelsRow struct {
 //	       OR wc.label = agg.uploader
 //	    LIMIT 1
 //	) w ON TRUE
-//	ORDER BY agg.video_count DESC, agg.uploader
-func (q *Queries) ListChannels(ctx context.Context, filter *string) ([]*ListChannelsRow, error) {
-	rows, err := q.db.Query(ctx, listChannels, filter)
+//	ORDER BY
+//	    CASE WHEN $1::text = 'storage' THEN agg.total_size_bytes END DESC NULLS LAST,
+//	    CASE WHEN $1::text = 'name' THEN lower(agg.uploader) END ASC NULLS LAST,
+//	    CASE WHEN $1::text = 'videos' OR $1::text = '' THEN agg.video_count END DESC NULLS LAST,
+//	    agg.uploader
+func (q *Queries) ListChannels(ctx context.Context, arg *ListChannelsParams) ([]*ListChannelsRow, error) {
+	rows, err := q.db.Query(ctx, listChannels, arg.Sort, arg.Filter)
 	if err != nil {
 		return nil, err
 	}
@@ -1078,6 +1274,72 @@ func (q *Queries) ListChannels(ctx context.Context, filter *string) ([]*ListChan
 			&i.UploaderURL,
 			&i.LatestVideoID,
 			&i.Watched,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVideoUploaderChannelsCI = `-- name: ListVideoUploaderChannelsCI :many
+SELECT
+    v.channel_row_id,
+    v.uploader AS video_uploader,
+    COALESCE(c.platform, '')::text AS platform,
+    COALESCE(c.uploader, '')::text AS uploader,
+    COALESCE(c.identity_key, '')::text AS identity_key,
+    COALESCE(c.canonical_url, '')::text AS canonical_url
+FROM videos v
+LEFT JOIN channels c ON c.id = v.channel_row_id
+WHERE lower(v.uploader) = lower($1)
+  AND btrim(v.uploader) <> ''
+GROUP BY v.channel_row_id, v.uploader, c.platform, c.uploader, c.identity_key, c.canonical_url
+`
+
+type ListVideoUploaderChannelsCIRow struct {
+	ChannelRowID  pgtype.UUID `db:"channel_row_id" json:"ChannelRowID"`
+	VideoUploader string      `db:"video_uploader" json:"VideoUploader"`
+	Platform      string      `db:"platform" json:"Platform"`
+	Uploader      string      `db:"uploader" json:"Uploader"`
+	IdentityKey   string      `db:"identity_key" json:"IdentityKey"`
+	CanonicalURL  string      `db:"canonical_url" json:"CanonicalUrl"`
+}
+
+// ListVideoUploaderChannelsCI matches videos.uploader case-insensitively.
+// A null channel_row_id is a bare uploader with no channel row.
+//
+//	SELECT
+//	    v.channel_row_id,
+//	    v.uploader AS video_uploader,
+//	    COALESCE(c.platform, '')::text AS platform,
+//	    COALESCE(c.uploader, '')::text AS uploader,
+//	    COALESCE(c.identity_key, '')::text AS identity_key,
+//	    COALESCE(c.canonical_url, '')::text AS canonical_url
+//	FROM videos v
+//	LEFT JOIN channels c ON c.id = v.channel_row_id
+//	WHERE lower(v.uploader) = lower($1)
+//	  AND btrim(v.uploader) <> ''
+//	GROUP BY v.channel_row_id, v.uploader, c.platform, c.uploader, c.identity_key, c.canonical_url
+func (q *Queries) ListVideoUploaderChannelsCI(ctx context.Context, uploader string) ([]*ListVideoUploaderChannelsCIRow, error) {
+	rows, err := q.db.Query(ctx, listVideoUploaderChannelsCI, uploader)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListVideoUploaderChannelsCIRow
+	for rows.Next() {
+		var i ListVideoUploaderChannelsCIRow
+		if err := rows.Scan(
+			&i.ChannelRowID,
+			&i.VideoUploader,
+			&i.Platform,
+			&i.Uploader,
+			&i.IdentityKey,
+			&i.CanonicalURL,
 		); err != nil {
 			return nil, err
 		}
@@ -1216,87 +1478,304 @@ func (q *Queries) RelabelTwitterMentionsMisfiledAsYouTube(ctx context.Context) e
 }
 
 const resolveChannelEdges = `-- name: ResolveChannelEdges :exec
-UPDATE channel_edges e SET to_channel_id = c.id, updated_at = NOW()
-FROM channels c
-WHERE e.to_channel_id IS NULL AND e.to_url <> ''
-AND NOT EXISTS (
-    SELECT 1 FROM channel_edges e2
-    WHERE e2.from_channel_id = e.from_channel_id
-      AND e2.kind = e.kind
-      AND e2.id <> e.id
-      AND COALESCE(e2.to_channel_id::text, e2.to_url) = c.id::text
-)
-AND (
-    c.canonical_url = e.to_url
-    OR c.identity_key = e.to_url
-    OR rtrim(replace(replace(lower(c.canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
-     = rtrim(replace(replace(lower(e.to_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
-    OR (c.channel_id <> '' AND e.to_url ILIKE '%/channel/' || c.channel_id || '%')
-    OR (c.identity_key LIKE 'UC%' AND e.to_url ILIKE '%/channel/' || c.identity_key || '%')
-    OR (c.identity_key LIKE '@%' AND (
-         e.to_url ILIKE '%/' || c.identity_key
-         OR e.to_url ILIKE '%/' || c.identity_key || '/%'
-    ))
-    OR (
-      c.platform = 'youtube'
-      AND substring(e.to_url from '(?i)youtube\.com/@([^/?#]+)') IS NOT NULL
-      AND (
-        c.identity_key ILIKE '@' || substring(e.to_url from '(?i)youtube\.com/@([^/?#]+)')
-        OR c.uploader ILIKE substring(e.to_url from '(?i)youtube\.com/@([^/?#]+)')
-      )
+WITH pending AS (
+    SELECT id, from_channel_id, kind, to_url
+    FROM channel_edges
+    WHERE to_channel_id IS NULL AND to_url <> ''
+    ORDER BY updated_at, id
+    LIMIT 200
+),
+exact AS (
+    SELECT pe.id AS edge_id, pe.from_channel_id, pe.kind, c.id AS channel_id
+    FROM pending pe
+    JOIN channels c ON c.canonical_url = pe.to_url AND c.canonical_url <> ''
+    UNION
+    SELECT pe.id, pe.from_channel_id, pe.kind, c.id
+    FROM pending pe
+    JOIN channels c ON c.identity_key = pe.to_url AND c.identity_key <> ''
+    UNION
+    SELECT pe.id, pe.from_channel_id, pe.kind, c.id
+    FROM pending pe
+    JOIN channels c ON
+        c.canonical_url <> ''
+        AND rtrim(replace(replace(lower(c.canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+          = rtrim(replace(replace(lower(pe.to_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+),
+picked_exact AS (
+    SELECT DISTINCT ON (e.edge_id) e.edge_id, e.channel_id
+    FROM exact e
+    WHERE NOT EXISTS (
+        SELECT 1 FROM channel_edges e2
+        WHERE e2.from_channel_id = e.from_channel_id
+          AND e2.kind = e.kind
+          AND e2.id <> e.edge_id
+          AND COALESCE(e2.to_channel_id::text, e2.to_url) = e.channel_id::text
     )
-    OR (
-      substring(e.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)') IS NOT NULL
-      AND c.canonical_url ~* ('https?://(www\.)?(twitter|x)\.com/'
-        || substring(e.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)')
-        || '/?$')
-    )
+    ORDER BY e.edge_id, e.channel_id
+),
+fuzzy_src AS (
+    SELECT pe.id, pe.from_channel_id, pe.kind, pe.to_url
+    FROM pending pe
+    WHERE NOT EXISTS (SELECT 1 FROM picked_exact x WHERE x.edge_id = pe.id)
+    ORDER BY pe.id
+    LIMIT 10
+),
+fuzzy AS (
+    SELECT pe.id AS edge_id, ch.id AS channel_id
+    FROM fuzzy_src pe
+    JOIN LATERAL (
+        SELECT c.id
+        FROM channels c
+        WHERE (
+            (c.channel_id <> '' AND pe.to_url ILIKE '%/channel/' || c.channel_id || '%')
+            OR (c.identity_key LIKE 'UC%' AND pe.to_url ILIKE '%/channel/' || c.identity_key || '%')
+            OR (c.identity_key LIKE '@%' AND (
+                 pe.to_url ILIKE '%/' || c.identity_key
+                 OR pe.to_url ILIKE '%/' || c.identity_key || '/%'
+            ))
+            OR (
+              c.platform = 'youtube'
+              AND substring(pe.to_url from '(?i)youtube\.com/@([^/?#]+)') IS NOT NULL
+              AND (
+                c.identity_key ILIKE '@' || substring(pe.to_url from '(?i)youtube\.com/@([^/?#]+)')
+                OR c.uploader ILIKE substring(pe.to_url from '(?i)youtube\.com/@([^/?#]+)')
+              )
+            )
+            OR (
+              substring(pe.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)') IS NOT NULL
+              AND c.canonical_url ~* ('https?://(www\.)?(twitter|x)\.com/'
+                || substring(pe.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)')
+                || '/?$')
+            )
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM channel_edges e2
+            WHERE e2.from_channel_id = pe.from_channel_id
+              AND e2.kind = pe.kind
+              AND e2.id <> pe.id
+              AND COALESCE(e2.to_channel_id::text, e2.to_url) = c.id::text
+        )
+        ORDER BY c.id
+        LIMIT 1
+    ) ch ON true
 )
+UPDATE channel_edges e
+SET to_channel_id = pick.channel_id,
+    updated_at = NOW()
+FROM (
+    SELECT pe.id AS edge_id, m.channel_id
+    FROM pending pe
+    LEFT JOIN (
+        SELECT edge_id, channel_id FROM picked_exact
+        UNION ALL
+        SELECT edge_id, channel_id FROM fuzzy
+    ) m ON m.edge_id = pe.id
+) pick
+WHERE e.id = pick.edge_id
 `
 
 // ResolveChannelEdges fills to_channel_id when an unresolved to_url now matches
 // an archived channel (canonical URL, UC id, @handle, or identity key).
-// Skip rows that would collide with an existing (from, kind, to_channel) identity.
+// One pass touches the 200 oldest unresolved rows. Exact URL and identity
+// matches are a hash join. The ILIKE and regex matches run on at most 10
+// leftovers, because scanning every channel per edge held the web process.
+// A miss only bumps updated_at. A channel that would collide with an existing
+// (from, kind, to_channel) identity is skipped.
 //
-//	UPDATE channel_edges e SET to_channel_id = c.id, updated_at = NOW()
-//	FROM channels c
-//	WHERE e.to_channel_id IS NULL AND e.to_url <> ''
-//	AND NOT EXISTS (
-//	    SELECT 1 FROM channel_edges e2
-//	    WHERE e2.from_channel_id = e.from_channel_id
-//	      AND e2.kind = e.kind
-//	      AND e2.id <> e.id
-//	      AND COALESCE(e2.to_channel_id::text, e2.to_url) = c.id::text
-//	)
-//	AND (
-//	    c.canonical_url = e.to_url
-//	    OR c.identity_key = e.to_url
-//	    OR rtrim(replace(replace(lower(c.canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
-//	     = rtrim(replace(replace(lower(e.to_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
-//	    OR (c.channel_id <> '' AND e.to_url ILIKE '%/channel/' || c.channel_id || '%')
-//	    OR (c.identity_key LIKE 'UC%' AND e.to_url ILIKE '%/channel/' || c.identity_key || '%')
-//	    OR (c.identity_key LIKE '@%' AND (
-//	         e.to_url ILIKE '%/' || c.identity_key
-//	         OR e.to_url ILIKE '%/' || c.identity_key || '/%'
-//	    ))
-//	    OR (
-//	      c.platform = 'youtube'
-//	      AND substring(e.to_url from '(?i)youtube\.com/@([^/?#]+)') IS NOT NULL
-//	      AND (
-//	        c.identity_key ILIKE '@' || substring(e.to_url from '(?i)youtube\.com/@([^/?#]+)')
-//	        OR c.uploader ILIKE substring(e.to_url from '(?i)youtube\.com/@([^/?#]+)')
-//	      )
+//	WITH pending AS (
+//	    SELECT id, from_channel_id, kind, to_url
+//	    FROM channel_edges
+//	    WHERE to_channel_id IS NULL AND to_url <> ''
+//	    ORDER BY updated_at, id
+//	    LIMIT 200
+//	),
+//	exact AS (
+//	    SELECT pe.id AS edge_id, pe.from_channel_id, pe.kind, c.id AS channel_id
+//	    FROM pending pe
+//	    JOIN channels c ON c.canonical_url = pe.to_url AND c.canonical_url <> ''
+//	    UNION
+//	    SELECT pe.id, pe.from_channel_id, pe.kind, c.id
+//	    FROM pending pe
+//	    JOIN channels c ON c.identity_key = pe.to_url AND c.identity_key <> ''
+//	    UNION
+//	    SELECT pe.id, pe.from_channel_id, pe.kind, c.id
+//	    FROM pending pe
+//	    JOIN channels c ON
+//	        c.canonical_url <> ''
+//	        AND rtrim(replace(replace(lower(c.canonical_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+//	          = rtrim(replace(replace(lower(pe.to_url), 'https://www.', 'https://'), 'http://www.', 'http://'), '/')
+//	),
+//	picked_exact AS (
+//	    SELECT DISTINCT ON (e.edge_id) e.edge_id, e.channel_id
+//	    FROM exact e
+//	    WHERE NOT EXISTS (
+//	        SELECT 1 FROM channel_edges e2
+//	        WHERE e2.from_channel_id = e.from_channel_id
+//	          AND e2.kind = e.kind
+//	          AND e2.id <> e.edge_id
+//	          AND COALESCE(e2.to_channel_id::text, e2.to_url) = e.channel_id::text
 //	    )
-//	    OR (
-//	      substring(e.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)') IS NOT NULL
-//	      AND c.canonical_url ~* ('https?://(www\.)?(twitter|x)\.com/'
-//	        || substring(e.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)')
-//	        || '/?$')
-//	    )
+//	    ORDER BY e.edge_id, e.channel_id
+//	),
+//	fuzzy_src AS (
+//	    SELECT pe.id, pe.from_channel_id, pe.kind, pe.to_url
+//	    FROM pending pe
+//	    WHERE NOT EXISTS (SELECT 1 FROM picked_exact x WHERE x.edge_id = pe.id)
+//	    ORDER BY pe.id
+//	    LIMIT 10
+//	),
+//	fuzzy AS (
+//	    SELECT pe.id AS edge_id, ch.id AS channel_id
+//	    FROM fuzzy_src pe
+//	    JOIN LATERAL (
+//	        SELECT c.id
+//	        FROM channels c
+//	        WHERE (
+//	            (c.channel_id <> '' AND pe.to_url ILIKE '%/channel/' || c.channel_id || '%')
+//	            OR (c.identity_key LIKE 'UC%' AND pe.to_url ILIKE '%/channel/' || c.identity_key || '%')
+//	            OR (c.identity_key LIKE '@%' AND (
+//	                 pe.to_url ILIKE '%/' || c.identity_key
+//	                 OR pe.to_url ILIKE '%/' || c.identity_key || '/%'
+//	            ))
+//	            OR (
+//	              c.platform = 'youtube'
+//	              AND substring(pe.to_url from '(?i)youtube\.com/@([^/?#]+)') IS NOT NULL
+//	              AND (
+//	                c.identity_key ILIKE '@' || substring(pe.to_url from '(?i)youtube\.com/@([^/?#]+)')
+//	                OR c.uploader ILIKE substring(pe.to_url from '(?i)youtube\.com/@([^/?#]+)')
+//	              )
+//	            )
+//	            OR (
+//	              substring(pe.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)') IS NOT NULL
+//	              AND c.canonical_url ~* ('https?://(www\.)?(twitter|x)\.com/'
+//	                || substring(pe.to_url from '(?i)(?:twitter|x)\.com/@?([^/?#]+)')
+//	                || '/?$')
+//	            )
+//	        )
+//	        AND NOT EXISTS (
+//	            SELECT 1 FROM channel_edges e2
+//	            WHERE e2.from_channel_id = pe.from_channel_id
+//	              AND e2.kind = pe.kind
+//	              AND e2.id <> pe.id
+//	              AND COALESCE(e2.to_channel_id::text, e2.to_url) = c.id::text
+//	        )
+//	        ORDER BY c.id
+//	        LIMIT 1
+//	    ) ch ON true
 //	)
+//	UPDATE channel_edges e
+//	SET to_channel_id = pick.channel_id,
+//	    updated_at = NOW()
+//	FROM (
+//	    SELECT pe.id AS edge_id, m.channel_id
+//	    FROM pending pe
+//	    LEFT JOIN (
+//	        SELECT edge_id, channel_id FROM picked_exact
+//	        UNION ALL
+//	        SELECT edge_id, channel_id FROM fuzzy
+//	    ) m ON m.edge_id = pe.id
+//	) pick
+//	WHERE e.id = pick.edge_id
 func (q *Queries) ResolveChannelEdges(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, resolveChannelEdges)
 	return err
+}
+
+const searchChannelsForResolve = `-- name: SearchChannelsForResolve :many
+SELECT
+    c.id,
+    c.platform,
+    c.uploader,
+    c.identity_key,
+    c.canonical_url,
+    GREATEST(
+        similarity(c.uploader, $1),
+        similarity(c.identity_key, $1)
+    )::float8 AS similarity
+FROM channels c
+WHERE btrim($1) <> ''
+  AND (
+    c.uploader = $1
+    OR lower(c.uploader) = lower($1)
+    OR c.uploader ILIKE '%' || $1 || '%'
+    OR c.identity_key ILIKE $1
+    OR c.identity_key ILIKE '@' || $1
+    OR lower(c.identity_key) = lower($1)
+    OR c.identity_key ILIKE '%' || $1 || '%'
+    OR c.canonical_url ILIKE '%/' || $1
+    OR c.canonical_url ILIKE '%/' || $1 || '/%'
+    OR c.canonical_url ILIKE '%/@' || $1 || '%'
+    OR similarity(c.uploader, $1) > 0.3
+    OR similarity(c.identity_key, $1) > 0.3
+  )
+ORDER BY similarity DESC, c.uploader
+LIMIT 25
+`
+
+type SearchChannelsForResolveRow struct {
+	ID           pgtype.UUID `db:"id" json:"ID"`
+	Platform     string      `db:"platform" json:"Platform"`
+	Uploader     string      `db:"uploader" json:"Uploader"`
+	IdentityKey  string      `db:"identity_key" json:"IdentityKey"`
+	CanonicalURL string      `db:"canonical_url" json:"CanonicalUrl"`
+	Similarity   float64     `db:"similarity" json:"Similarity"`
+}
+
+// SearchChannelsForResolve lists channels that might match a name, handle, or close spelling.
+//
+//	SELECT
+//	    c.id,
+//	    c.platform,
+//	    c.uploader,
+//	    c.identity_key,
+//	    c.canonical_url,
+//	    GREATEST(
+//	        similarity(c.uploader, $1),
+//	        similarity(c.identity_key, $1)
+//	    )::float8 AS similarity
+//	FROM channels c
+//	WHERE btrim($1) <> ''
+//	  AND (
+//	    c.uploader = $1
+//	    OR lower(c.uploader) = lower($1)
+//	    OR c.uploader ILIKE '%' || $1 || '%'
+//	    OR c.identity_key ILIKE $1
+//	    OR c.identity_key ILIKE '@' || $1
+//	    OR lower(c.identity_key) = lower($1)
+//	    OR c.identity_key ILIKE '%' || $1 || '%'
+//	    OR c.canonical_url ILIKE '%/' || $1
+//	    OR c.canonical_url ILIKE '%/' || $1 || '/%'
+//	    OR c.canonical_url ILIKE '%/@' || $1 || '%'
+//	    OR similarity(c.uploader, $1) > 0.3
+//	    OR similarity(c.identity_key, $1) > 0.3
+//	  )
+//	ORDER BY similarity DESC, c.uploader
+//	LIMIT 25
+func (q *Queries) SearchChannelsForResolve(ctx context.Context, query string) ([]*SearchChannelsForResolveRow, error) {
+	rows, err := q.db.Query(ctx, searchChannelsForResolve, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*SearchChannelsForResolveRow
+	for rows.Next() {
+		var i SearchChannelsForResolveRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Platform,
+			&i.Uploader,
+			&i.IdentityKey,
+			&i.CanonicalURL,
+			&i.Similarity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setVideoChannelAndFormat = `-- name: SetVideoChannelAndFormat :exec
@@ -1325,6 +1804,89 @@ func (q *Queries) SetVideoChannelAndFormat(ctx context.Context, arg *SetVideoCha
 	return err
 }
 
+const setVideoFormatOnly = `-- name: SetVideoFormatOnly :exec
+UPDATE videos SET format = $1, updated_at = NOW() WHERE id = $2
+`
+
+type SetVideoFormatOnlyParams struct {
+	Format string      `db:"format" json:"Format"`
+	ID     pgtype.UUID `db:"id" json:"ID"`
+}
+
+// SetVideoFormatOnly updates classification without changing channel membership.
+//
+//	UPDATE videos SET format = $1, updated_at = NOW() WHERE id = $2
+func (q *Queries) SetVideoFormatOnly(ctx context.Context, arg *SetVideoFormatOnlyParams) error {
+	_, err := q.db.Exec(ctx, setVideoFormatOnly, arg.Format, arg.ID)
+	return err
+}
+
+const updateLegacyOtherChannel = `-- name: UpdateLegacyOtherChannel :one
+UPDATE channels
+SET channel_id = CASE WHEN $1::text <> '' THEN $1 ELSE channel_id END,
+    uploader = CASE WHEN $2::text <> '' THEN $2 ELSE uploader END,
+    canonical_url = CASE WHEN $3::text <> '' THEN $3 ELSE canonical_url END,
+    search = CASE WHEN $2::text <> '' THEN setweight(to_tsvector('simple', $2::text), 'A') ELSE search END,
+    updated_at = NOW()
+WHERE id = $4 AND platform = 'other'
+RETURNING id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search::text AS search, protected
+`
+
+type UpdateLegacyOtherChannelParams struct {
+	ChannelID    string      `db:"channel_id" json:"ChannelID"`
+	Uploader     string      `db:"uploader" json:"Uploader"`
+	CanonicalURL string      `db:"canonical_url" json:"CanonicalUrl"`
+	ID           pgtype.UUID `db:"id" json:"ID"`
+}
+
+type UpdateLegacyOtherChannelRow struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Platform     string             `db:"platform" json:"Platform"`
+	IdentityKey  string             `db:"identity_key" json:"IdentityKey"`
+	ChannelID    string             `db:"channel_id" json:"ChannelID"`
+	Uploader     string             `db:"uploader" json:"Uploader"`
+	CanonicalURL string             `db:"canonical_url" json:"CanonicalUrl"`
+	CreatorID    pgtype.UUID        `db:"creator_id" json:"CreatorID"`
+	Search       string             `db:"search" json:"Search"`
+	Protected    bool               `db:"protected" json:"Protected"`
+}
+
+// UpdateLegacyOtherChannel refreshes metadata while preserving the legacy UUID and platform.
+//
+//	UPDATE channels
+//	SET channel_id = CASE WHEN $1::text <> '' THEN $1 ELSE channel_id END,
+//	    uploader = CASE WHEN $2::text <> '' THEN $2 ELSE uploader END,
+//	    canonical_url = CASE WHEN $3::text <> '' THEN $3 ELSE canonical_url END,
+//	    search = CASE WHEN $2::text <> '' THEN setweight(to_tsvector('simple', $2::text), 'A') ELSE search END,
+//	    updated_at = NOW()
+//	WHERE id = $4 AND platform = 'other'
+//	RETURNING id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search::text AS search, protected
+func (q *Queries) UpdateLegacyOtherChannel(ctx context.Context, arg *UpdateLegacyOtherChannelParams) (*UpdateLegacyOtherChannelRow, error) {
+	row := q.db.QueryRow(ctx, updateLegacyOtherChannel,
+		arg.ChannelID,
+		arg.Uploader,
+		arg.CanonicalURL,
+		arg.ID,
+	)
+	var i UpdateLegacyOtherChannelRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Platform,
+		&i.IdentityKey,
+		&i.ChannelID,
+		&i.Uploader,
+		&i.CanonicalURL,
+		&i.CreatorID,
+		&i.Search,
+		&i.Protected,
+	)
+	return &i, err
+}
+
 const upsertChannel = `-- name: UpsertChannel :one
 INSERT INTO channels (
     platform,
@@ -1348,7 +1910,7 @@ DO UPDATE SET
     canonical_url = CASE WHEN EXCLUDED.canonical_url <> '' THEN EXCLUDED.canonical_url ELSE channels.canonical_url END,
     search = EXCLUDED.search,
     updated_at = NOW()
-RETURNING id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search
+RETURNING id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at
 `
 
 type UpsertChannelParams struct {
@@ -1384,7 +1946,7 @@ type UpsertChannelParams struct {
 //	    canonical_url = CASE WHEN EXCLUDED.canonical_url <> '' THEN EXCLUDED.canonical_url ELSE channels.canonical_url END,
 //	    search = EXCLUDED.search,
 //	    updated_at = NOW()
-//	RETURNING id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search
+//	RETURNING id, created_at, updated_at, platform, identity_key, channel_id, uploader, canonical_url, creator_id, search, protected, deleted_at, purge_after, storage_purge_claimed_at
 func (q *Queries) UpsertChannel(ctx context.Context, arg *UpsertChannelParams) (*Channel, error) {
 	row := q.db.QueryRow(ctx, upsertChannel,
 		arg.Platform,
@@ -1405,6 +1967,10 @@ func (q *Queries) UpsertChannel(ctx context.Context, arg *UpsertChannelParams) (
 		&i.CanonicalURL,
 		&i.CreatorID,
 		&i.Search,
+		&i.Protected,
+		&i.DeletedAt,
+		&i.PurgeAfter,
+		&i.StoragePurgeClaimedAt,
 	)
 	return &i, err
 }

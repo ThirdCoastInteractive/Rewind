@@ -242,6 +242,62 @@ func AttachShorts(parents, shorts []Window) []Window {
 	return out
 }
 
+// PreserveShortOverrides carries short edits across evidence-only regeneration
+// when the transcript is unchanged. Bounds are retained only inside a parent.
+func PreserveShortOverrides(generated, previous, parents []Window, duration float64, sameTranscript bool) []Window {
+	out := append([]Window(nil), generated...)
+	if !sameTranscript {
+		return out
+	}
+	for _, old := range previous {
+		if old.Stale || (!old.OverrideTitle && !old.OverrideSummary && !old.OverrideBounds) {
+			continue
+		}
+		best, bestOverlap := -1, 0.0
+		for i, next := range out {
+			overlap := overlapSeconds(old, next)
+			if overlap > bestOverlap {
+				best, bestOverlap = i, overlap
+			}
+		}
+		if best >= 0 && bestOverlap > 0 {
+			if old.OverrideTitle {
+				out[best].Title = old.Title
+				out[best].OverrideTitle = true
+			}
+			if old.OverrideSummary {
+				out[best].Summary = old.Summary
+				out[best].Topics = append([]string(nil), old.Topics...)
+				out[best].Entities = append([]string(nil), old.Entities...)
+				out[best].OverrideSummary = true
+			}
+			if old.OverrideBounds {
+				out[best].Start = old.Start
+				out[best].End = old.End
+				out[best].OverrideBounds = true
+			}
+			continue
+		}
+		candidate := old
+		if candidate.End <= candidate.Start || candidate.Start < 0 || duration > 0 && candidate.End > duration || candidate.Duration() < MinShortSeconds || candidate.Duration() > MaxShortSeconds {
+			continue
+		}
+		contained := false
+		for _, p := range parents {
+			if candidate.Start >= p.Start && candidate.End <= p.End {
+				contained = true
+				break
+			}
+		}
+		if contained {
+			candidate.Kind = "short"
+			candidate.Shorts = nil
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
 func firstNonEmpty(a, b string) string {
 	if strings.TrimSpace(a) != "" {
 		return a
@@ -251,13 +307,22 @@ func firstNonEmpty(a, b string) string {
 
 // WindowsCovered reports whether windows are gap-free, overlap-free, and cover [0, duration].
 func WindowsCovered(windows []Window, duration float64) error {
+	return WindowsCoveredExcept(windows, duration, nil)
+}
+
+// WindowsCoveredExcept treats a gap that sits entirely inside skip as covered.
+// Empty windows are covered when skip spans the whole duration.
+func WindowsCoveredExcept(windows []Window, duration float64, skip [][2]float64) error {
 	if duration <= 0 {
 		return nil
 	}
 	if len(windows) == 0 {
+		if spanSkipped(0, duration, skip) {
+			return nil
+		}
 		return errf("no windows")
 	}
-	if windows[0].Start > 1e-6 {
+	if windows[0].Start > 1e-6 && !spanSkipped(0, windows[0].Start, skip) {
 		return errf("gap at start: first begins at %v", windows[0].Start)
 	}
 	for i, w := range windows {
@@ -269,16 +334,40 @@ func WindowsCovered(windows []Window, duration float64) error {
 			if w.Start < prev.End-1e-6 {
 				return errf("overlap at %d: prev.end=%v start=%v", i, prev.End, w.Start)
 			}
-			if w.Start > prev.End+1e-6 {
+			if w.Start > prev.End+1e-6 && !spanSkipped(prev.End, w.Start, skip) {
 				return errf("gap at %d: prev.end=%v start=%v", i, prev.End, w.Start)
 			}
 		}
 	}
 	last := windows[len(windows)-1]
-	if last.End < duration-1e-6 {
+	if last.End < duration-1e-6 && !spanSkipped(last.End, duration, skip) {
 		return errf("gap at end: last.end=%v duration=%v", last.End, duration)
 	}
 	return nil
+}
+
+func spanSkipped(start, end float64, skip [][2]float64) bool {
+	if !(end > start) || len(skip) == 0 {
+		return !(end > start)
+	}
+	spans := append([][2]float64(nil), skip...)
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	cursor := start
+	for _, span := range spans {
+		if span[1] < cursor-1e-6 {
+			continue
+		}
+		if span[0] > cursor+1e-6 {
+			return false
+		}
+		if span[1] > cursor {
+			cursor = span[1]
+		}
+		if cursor >= end-1e-6 {
+			return true
+		}
+	}
+	return cursor >= end-1e-6
 }
 
 type coverError string

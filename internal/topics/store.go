@@ -17,7 +17,8 @@ import (
 
 // Store resolves and persists topic binds against Postgres.
 type Store struct {
-	db *db.DatabaseConnection
+	db        *db.DatabaseConnection
+	threshold Threshold
 }
 
 func scopedTenant(ctx context.Context) (pgtype.UUID, bool) {
@@ -44,19 +45,20 @@ func zeroTenant(u pgtype.UUID) bool {
 	return true
 }
 
-// New returns a Store bound to dbc.
+// New returns a Store bound to dbc. Auto tags promote at the default threshold.
 func New(dbc *db.DatabaseConnection) *Store {
-	return &Store{db: dbc}
+	return &Store{db: dbc, threshold: DefaultThreshold()}
 }
 
 type dbCatalog struct {
-	ctx context.Context
-	q   *db.Queries
-	mem *memCat
+	ctx   context.Context
+	q     *db.Queries
+	mem   *memCat
+	store *Store
 }
 
-func newDBCatalog(ctx context.Context, q *db.Queries) *dbCatalog {
-	return &dbCatalog{ctx: ctx, q: q, mem: newMem("", "")}
+func (s *Store) catalog(ctx context.Context) *dbCatalog {
+	return &dbCatalog{ctx: ctx, q: s.db.Queries(ctx), mem: newMem("", ""), store: s}
 }
 
 func (c *dbCatalog) Lookup(norm string) (string, string, bool) {
@@ -65,24 +67,47 @@ func (c *dbCatalog) Lookup(norm string) (string, string, bool) {
 	}
 	tenant := wiki.TenantFromContext(c.ctx)
 	row, err := c.q.GetTopicByAlias(c.ctx, &db.GetTopicByAliasParams{TenantID: tenant, AliasNorm: norm})
-	if err != nil {
-		return "", "", false
+	if err == nil {
+		c.mem.EnsureTopic(row.Slug, row.Title, row.Origin)
+		c.mem.EnsureAlias(norm, row.Slug, norm, "seed")
+		return row.Slug, row.Title, true
 	}
-	c.mem.EnsureTopic(row.Slug, row.Title, row.Origin)
-	c.mem.EnsureAlias(norm, row.Slug, norm, "seed")
-	return row.Slug, row.Title, true
+	if c.store != nil {
+		if slug, title, ok := c.store.lookupTombstone(c.ctx, norm); ok {
+			c.mem.EnsureTopic(slug, title, OriginSystem)
+			c.mem.EnsureAlias(norm, slug, norm, "seed")
+			return slug, title, true
+		}
+	}
+	return "", "", false
 }
 
 func (c *dbCatalog) EnsureTopic(slug, title, origin string) (string, bool) {
 	if t, ok := c.mem.title[slug]; ok {
+		if c.store != nil && writtenOrigin(origin) {
+			if _, err := c.store.EnsureWrittenTopic(c.ctx, slug, t); err != nil {
+				slog.Warn("ensure written topic", "slug", slug, "error", err)
+			}
+		}
 		return t, false
 	}
-	row, err := c.q.UpsertTopic(c.ctx, &db.UpsertTopicParams{TenantID: wiki.TenantFromContext(c.ctx), Slug: slug, Title: title, Origin: origin})
+	tenant := wiki.TenantFromContext(c.ctx)
+	row, err := c.q.UpsertTopic(c.ctx, &db.UpsertTopicParams{TenantID: tenant, Slug: slug, Title: title, Origin: origin})
 	if err != nil {
 		slog.Warn("upsert topic", "slug", slug, "error", err)
 		return title, false
 	}
 	_, created := c.mem.EnsureTopic(row.Slug, row.Title, row.Origin)
+	if c.store != nil {
+		if err := c.store.touchTag(c.ctx, tenant, row.Slug, row.Title); err != nil && !db.IsUndefinedColumnErr(err) {
+			slog.Warn("touch topic tag", "slug", slug, "error", err)
+		}
+		if writtenOrigin(origin) {
+			if _, err := c.store.EnsureWrittenTopic(c.ctx, row.Slug, row.Title); err != nil {
+				slog.Warn("ensure written topic", "slug", slug, "error", err)
+			}
+		}
+	}
 	return row.Title, created
 }
 
@@ -109,7 +134,7 @@ func (s *Store) SeedWiki(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cat := newDBCatalog(ctx, q)
+	cat := s.catalog(ctx)
 	for _, p := range pages {
 		if p == nil {
 			continue
@@ -141,11 +166,16 @@ func (s *Store) BindWindow(ctx context.Context, id pgtype.UUID, title string, to
 	if err != nil || video.TenantID != tenant {
 		return fmt.Errorf("topic window tenant mismatch")
 	}
-	cat := newDBCatalog(ctx, q)
+	cat := s.catalog(ctx)
 	binds := Resolve(Window{Title: title, Topics: topicLabels, Entities: entities}, cat)
+	prev, err := s.boundSlugs(ctx, tenant, id)
+	if err != nil {
+		return err
+	}
 	if err := q.DeleteWindowTopics(ctx, &db.DeleteWindowTopicsParams{TenantID: tenant, WindowID: id}); err != nil {
 		return err
 	}
+	slugs := append([]string{}, prev...)
 	for _, b := range binds {
 		if err := q.BindWindowTopic(ctx, &db.BindWindowTopicParams{
 			TenantID: tenant,
@@ -153,6 +183,10 @@ func (s *Store) BindWindow(ctx context.Context, id pgtype.UUID, title string, to
 		}); err != nil {
 			return err
 		}
+		slugs = append(slugs, b.Slug)
+	}
+	if err := s.syncSlugs(ctx, tenant, slugs); err != nil {
+		return err
 	}
 	return q.MarkWindowTopicsResolved(ctx, id)
 }
@@ -200,7 +234,8 @@ func (s *Store) Backfill(ctx context.Context, limit int32) (int, error) {
 	return n, nil
 }
 
-// EnsureStubs creates empty wiki topic pages for identities seen on 2+ channels.
+// EnsureStubs refreshes the tag index, tombstones archived topic pages, and
+// opens a wiki page only for tags at or above the promotion threshold.
 func (s *Store) EnsureStubs(ctx context.Context) error {
 	if _, ok := scopedTenant(ctx); !ok {
 		return fmt.Errorf("topic tenant is required")
@@ -208,43 +243,19 @@ func (s *Store) EnsureStubs(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	q := s.db.Queries(ctx)
 	tenant := wiki.TenantFromContext(ctx)
-	need, err := q.ListTopicsNeedingStub(ctx, tenant)
+	if err := s.tombstoneArchived(ctx, tenant); err != nil {
+		return err
+	}
+	refreshed, err := s.refreshAllTags(ctx, tenant)
 	if err != nil {
 		return err
 	}
-	store := wiki.NewForTenant(s.db, wiki.TenantFromContext(ctx))
-	for _, t := range need {
-		if t == nil {
-			continue
-		}
-		_, err := store.Get(ctx, wiki.TreeTopic, t.Slug)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, wiki.ErrNotFound) {
-			return err
-		}
-		if _, err := store.Put(ctx, wiki.PutInput{
-			Tree:             wiki.TreeTopic,
-			Slug:             t.Slug,
-			Title:            t.Title,
-			Body:             "",
-			ExpectedRevision: 0,
-			Summary:          "auto-stub from context windows",
-			Actor:            wiki.Actor{Kind: "system"},
-		}); err != nil {
-			if errors.Is(err, wiki.ErrConflict) {
-				continue
-			}
-			return fmt.Errorf("stub %s: %w", t.Slug, err)
-		}
-		if _, err := q.UpsertTopic(ctx, &db.UpsertTopicParams{TenantID: tenant, Slug: t.Slug, Title: t.Title, Origin: "stub"}); err != nil {
-			return err
-		}
+	// Counts only change on a reconcile or on the slugs BindWindow already promoted.
+	if !refreshed {
+		return nil
 	}
-	return nil
+	return s.promoteReady(ctx, tenant)
 }
 
 // CatalogPrompt is a compact list of known topic titles for the context-window model.
@@ -255,19 +266,27 @@ func CatalogPrompt(ctx context.Context, q *db.Queries) string {
 	if q == nil {
 		return ""
 	}
-	rows, err := q.ListTopics(ctx, &db.ListTopicsParams{TenantID: wiki.TenantFromContext(ctx), PageLimit: 80})
+	rows, err := q.ListTopics(ctx, &db.ListTopicsParams{TenantID: wiki.TenantFromContext(ctx), PageLimit: 200})
 	if err != nil || len(rows) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("Known durable topics (prefer these names when they apply; do not invent close paraphrases):\n")
+	n := 0
 	for _, t := range rows {
-		if t == nil {
+		if t == nil || IsYearBucket(t.Slug) || IsYearBucket(t.Title) {
 			continue
 		}
 		b.WriteString("- ")
 		b.WriteString(t.Title)
 		b.WriteString("\n")
+		n++
+		if n == 80 {
+			break
+		}
+	}
+	if n == 0 {
+		return ""
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -284,16 +303,22 @@ type ArchiveSummary struct {
 
 // ArchiveWindow is one bound chapter window.
 type ArchiveWindow struct {
-	ID         string  `json:"id"`
-	VideoID    string  `json:"video_id"`
-	Title      string  `json:"title"`
-	VideoTitle string  `json:"video_title"`
-	Uploader   string  `json:"uploader"`
-	Start      float64 `json:"start"`
-	End        float64 `json:"end"`
-	MatchKind  string  `json:"match_kind"`
-	URI        string  `json:"uri"`
-	WebPath    string  `json:"web_path"`
+	ID             string  `json:"id"`
+	VideoID        string  `json:"video_id"`
+	Title          string  `json:"title"`
+	VideoTitle     string  `json:"video_title"`
+	Uploader       string  `json:"uploader"`
+	Start          float64 `json:"start"`
+	End            float64 `json:"end"`
+	MatchKind      string  `json:"match_kind"`
+	MatchScore     float64 `json:"match_score"`
+	MatchReason    string  `json:"match_reason"`
+	SuggestedTopic string  `json:"suggested_topic"`
+	SuggestedLabel string  `json:"suggested_label"`
+	Kept           bool    `json:"kept"`
+	UploadDate     string  `json:"upload_date,omitempty"`
+	URI            string  `json:"uri"`
+	WebPath        string  `json:"web_path"`
 }
 
 // RelatedTopic is a co-occurring catalog identity.
@@ -335,10 +360,17 @@ func (s *Store) LoadArchive(ctx context.Context, slug string, limit int32) (Arch
 			continue
 		}
 		vid := uuidString(r.VideoID)
+		uploaded := ""
+		if r.UploadDate.Valid {
+			uploaded = r.UploadDate.Time.Format("2006-01-02")
+		}
 		out.Windows = append(out.Windows, ArchiveWindow{
 			ID: uuidString(r.ID), VideoID: vid, Title: r.Title, VideoTitle: r.VideoTitle,
 			Uploader: r.Uploader, Start: r.StartTs, End: r.EndTs, MatchKind: r.MatchKind,
-			URI: "rewind://video/" + vid, WebPath: fmt.Sprintf("/videos/%s?t=%.3f", vid, r.StartTs),
+			MatchScore: r.MatchScore, MatchReason: r.MatchReason,
+			SuggestedTopic: r.SuggestedTopic, SuggestedLabel: r.SuggestedLabel, Kept: r.Kept,
+			UploadDate: uploaded,
+			URI:        "rewind://video/" + vid, WebPath: fmt.Sprintf("/videos/%s?t=%.3f", vid, r.StartTs),
 		})
 	}
 	rel, err := q.ListRelatedTopics(ctx, &db.ListRelatedTopicsParams{TenantID: tenant, Slug: slug})
@@ -352,6 +384,39 @@ func (s *Store) LoadArchive(ctx context.Context, slug string, limit int32) (Arch
 		out.Related = append(out.Related, RelatedTopic{Slug: r.Slug, Title: r.Title, Count: r.N})
 	}
 	return out, nil
+}
+
+// LoadCrossClips returns one tight moment per video so a topic page can follow
+// the subject across sources. The chapter list stays on LoadArchive.
+func (s *Store) LoadCrossClips(ctx context.Context, slug string) ([]CrossClip, error) {
+	if _, ok := scopedTenant(ctx); !ok {
+		return nil, fmt.Errorf("topic tenant is required")
+	}
+	if s == nil || s.db == nil || slug == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Queries(ctx).ListTopicShorts(ctx, &db.ListTopicShortsParams{
+		TenantID: wiki.TenantFromContext(ctx),
+		Slug:     slug,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	in := make([]CrossClip, 0, len(rows))
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		in = append(in, CrossClip{
+			ID: uuidString(r.ID), VideoID: uuidString(r.VideoID),
+			Title: r.Title, Hook: r.Hook, VideoTitle: r.VideoTitle, Uploader: r.Uploader,
+			ChannelKey: uuidString(r.ChannelRowID), Start: r.StartTs, End: r.EndTs,
+		})
+	}
+	return PickCrossClips(in, 6), nil
 }
 
 func uuidString(id pgtype.UUID) string {

@@ -10,7 +10,8 @@ env:
 jobs:
   preflight:
     if: github.repository == 'ThirdCoastInteractive/Rewind'
-    runs-on: ubuntu-latest
+    # The locked Playwright release supports this Ubuntu version.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,18 +26,57 @@ jobs:
           node-version: 22
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Build the browser and install Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm exec playwright install --with-deps chromium
       - name: Start disposable integration database
         run: docker compose -f docker-compose.integration.yml up -d --wait postgres
       - name: Run release guardrails and regression tests
         run: make release-gates
+      - name: Exercise editorial migrations, media and transport parity
+        env:
+          REWIND_EDITORIAL_TEST_URL: postgres://rewind_test:disposable-test-only@127.0.0.1:15439/rewind_test?sslmode=disable
+        run: |
+          REWIND_PREPARE_EDITORIAL_TEST_DB=1 go test -count=1 ./internal/db -run '^TestPrepareEditorialDatabase$'
+          go test -count=1 ./internal/db -run '^TestEditorialUpgrade$'
+          go test -count=1 ./internal/editorial ./internal/modelruntime ./internal/modeldownloads
+          REWIND_MODEL_BROWSER=1 REWIND_EDITORIAL_BROWSER=1 go test -count=1 ./internal/mcp ./cmd/web/internal/web ./cmd/web/templates -run 'TestEditorial|TestProductSkillToolIndex|TestClippingWorkspaceBoundary|TestModelWorkspace'
+          node --test static/js/lib/models.test.js static/js/lib/clipping.test.js static/js/lib/agent-connection.test.js static/js/lib/navigation.test.js
       - name: Check public release commit
         run: bash scripts/check-release.sh --commit HEAD
+      - name: Check installation scripts
+        run: |
+          python3 scripts/test-install-artifacts.py --commit HEAD
+          python3 scripts/test-ml-compose.py
+          for file in scripts/start-rewind.sh scripts/test-linux-install.sh; do bash -n "$file"; done
+          bash scripts/test-start-rewind.sh
       - name: Stop disposable integration database
         if: always()
         run: docker compose -f docker-compose.integration.yml down
 
+  launcher:
+    if: github.repository == 'ThirdCoastInteractive/Rewind'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract the public source archive
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'Rewind.zip'
+          git archive --format=zip --output="$zip" HEAD
+          if ($LASTEXITCODE) { throw 'Could not create the release archive.' }
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $env:RUNNER_TEMP 'Rewind Setup'))
+      - name: Check Windows PowerShell launcher
+        shell: powershell
+        run: '& "$env:RUNNER_TEMP/Rewind Setup/scripts/test-start-rewind.ps1"'
+
   build:
-    needs: preflight
+    needs: [preflight, launcher]
     if: github.repository == 'ThirdCoastInteractive/Rewind'
     runs-on: ubuntu-latest
     permissions:
@@ -58,6 +98,7 @@ jobs:
           - service: ml
             dockerfile: ml.Dockerfile
             target: runtime-cuda
+            platforms: linux/amd64
             suffix: -cuda
             image: rewind-ml
           - service: postgres-vector
@@ -68,6 +109,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.suffix != '-cuda'
+        with:
+          platforms: arm64
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -83,10 +128,27 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/thirdcoastinteractive/${{ matrix.image }}
+          # Semver auto-tagging would give the CUDA job the CPU's plain latest.
+          flavor: latest=false
           tags: |
             type=raw,value=latest${{ matrix.suffix }}
             type=semver,pattern={{version}}${{ matrix.suffix }}
             type=sha,prefix=,suffix=${{ matrix.suffix }}
+
+      - name: Check ML tags before publishing
+        if: matrix.service == 'ml'
+        env:
+          TARGET: ${{ matrix.target }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          case "$TARGET" in
+            runtime-cpu) suffix='' ;;
+            runtime-cuda) suffix=-cuda ;;
+            *) exit 1 ;;
+          esac
+          image=ghcr.io/thirdcoastinteractive/rewind-ml
+          diff -u <(printf '%s\n' "$image:latest$suffix" "$image:${GITHUB_REF_NAME#v}$suffix" "$image:${GITHUB_SHA:0:7}$suffix" | sort) \
+                  <(printf '%s\n' "$TAGS" | sort)
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -94,9 +156,65 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           target: ${{ matrix.target }}
+          platforms: ${{ matrix.platforms || 'linux/amd64,linux/arm64' }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service }}${{ matrix.suffix }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}${{ matrix.suffix }}
           provenance: false
+      - name: Verify published image architectures
+        if: matrix.suffix != '-cuda'
+        env:
+          IMAGE: ghcr.io/thirdcoastinteractive/${{ matrix.image }}
+        run: |
+          ref="$IMAGE:${GITHUB_REF_NAME#v}"
+          docker buildx imagetools inspect --raw "$ref" |
+            jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | contains(["amd64","arm64"])'
+          for arch in amd64 arm64; do
+            docker run --rm --platform "linux/$arch" --entrypoint sh "$ref" -ec '
+              if command -v postgres >/dev/null; then postgres --version
+              elif command -v whisper-cli >/dev/null; then whisper-cli --help
+              else ffmpeg -version; fi'
+          done
+
+  verify-installation:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.architecture == 'arm64'
+        with:
+          platforms: arm64
+      - name: Verify CPU and CUDA aliases after both builds
+        if: matrix.architecture == 'amd64'
+        run: |
+          set -euo pipefail
+          digest() {
+            docker buildx imagetools inspect "ghcr.io/thirdcoastinteractive/rewind-ml:$1" |
+              awk '/^Digest:/ {print $2}'
+          }
+          tag=${GITHUB_REF_NAME#v}
+          cpu=$(digest "$tag")
+          cuda=$(digest "$tag-cuda")
+          [[ "$cpu" == sha256:* && "$cuda" == sha256:* && "$cpu" != "$cuda" ]]
+          [[ "$(digest latest)" == "$cpu" && "$(digest latest-cuda)" == "$cuda" ]]
+      - name: Exercise ZIP installation, restart and update
+        env:
+          ARCH: ${{ matrix.architecture }}
+        run: |
+          repo=ghcr.io/thirdcoastinteractive
+          tag=${GITHUB_REF_NAME#v}
+          export DOCKER_DEFAULT_PLATFORM=linux/$ARCH
+          for image in rewind rewind-ml rewind-postgres-vector; do
+            docker pull --platform "linux/$ARCH" "$repo/$image:$tag"
+          done
+          bash scripts/test-linux-install.sh "$ARCH" "$repo/rewind:$tag" "$repo/rewind-ml:$tag" "$repo/rewind-postgres-vector:$tag"

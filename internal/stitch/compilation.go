@@ -21,7 +21,25 @@ func QueueCompilationRender(ctx context.Context, tx pgx.Tx, owner, project pgtyp
 	var persisted []byte
 	var currentRevision int64
 	var title string
-	if err := tx.QueryRow(ctx, `SELECT document,revision,title FROM stitch_projects WHERE id=$1 AND created_by=$2 FOR UPDATE`, project, owner).Scan(&persisted, &currentRevision, &title); err != nil {
+	if err := func() error {
+		v, err := sqlcQueries(tx).CompilationQueueCompilationRenderArgs(ctx, project, owner)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&persisted, v.Document); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&currentRevision, v.Revision); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&title, v.Title); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return pgtype.UUID{}, ErrNotFound
 		}
@@ -43,7 +61,22 @@ func QueueCompilationRender(ctx context.Context, tx pgx.Tx, owner, project pgtyp
 	requestHash := fmt.Sprintf("%x", hash[:])
 	var job pgtype.UUID
 	var originalHash string
-	if err := tx.QueryRow(ctx, `SELECT id,render_request_hash FROM stitch_jobs WHERE project_id=$1 AND export_operation_key=$2`, project, key).Scan(&job, &originalHash); err == nil {
+	if err := func() error {
+		v, err := sqlcQueries(tx).CompilationQueueCompilationRender2Args(ctx, project, key)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&job, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&originalHash, v.RenderRequestHash); err != nil {
+			return err
+		}
+		return nil
+	}(); err == nil {
 		if originalHash != requestHash {
 			return pgtype.UUID{}, ErrIdempotency
 		}
@@ -52,7 +85,16 @@ func QueueCompilationRender(ctx context.Context, tx pgx.Tx, owner, project pgtyp
 		return pgtype.UUID{}, err
 	}
 	// Reuse an in-flight export for the same project title even if the key differs.
-	if err := tx.QueryRow(ctx, `SELECT id FROM stitch_jobs WHERE project_id=$1 AND title=$2 AND COALESCE(render_kind,'export')='export' AND status IN ('queued','processing') ORDER BY created_at ASC LIMIT 1 FOR UPDATE`, project, title).Scan(&job); err == nil {
+	if err := func() error {
+		v, err := sqlcQueries(tx).CompilationQueueCompilationRender3Args(ctx, project, title)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&job, v); err != nil {
+			return err
+		}
+		return nil
+	}(); err == nil {
 		return job, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return pgtype.UUID{}, err
@@ -84,11 +126,20 @@ func QueueCompilationRender(ctx context.Context, tx pgx.Tx, owner, project pgtyp
 		return pgtype.UUID{}, err
 	}
 	optionsJSON, _ := json.Marshal(options)
-	err = tx.QueryRow(ctx, `INSERT INTO stitch_jobs(created_by,title,format,quality,segments,global_filters,project_id,export_operation_key,render_kind,project_revision,document_snapshot,render_options,render_request_hash) VALUES($1,$2,'mp4','high','[]','[]',$3,$4,'export',$5,$6,$7,$8) RETURNING id`, owner, title, project, key, revision, snapshot, optionsJSON, requestHash).Scan(&job)
+	err = func() error {
+		v, err := sqlcQueries(tx).CompilationQueueCompilationRender4Args(ctx, owner, title, project, key, revision, snapshot, optionsJSON, requestHash)
+		if err != nil {
+			return err
+		}
+		if err = sqlcAssign(&job, v); err != nil {
+			return err
+		}
+		return nil
+	}()
 	if err != nil {
 		return pgtype.UUID{}, err
 	}
-	_, err = tx.Exec(ctx, `SELECT pg_notify('stitch_jobs_changed',$1)`, job.String())
+	_, err = sqlcQueries(tx).CompilationQueueCompilationRender5Args(ctx, job.String())
 	return job, err
 }
 
@@ -98,7 +149,22 @@ func QueueCompilationRender(ctx context.Context, tx pgx.Tx, owner, project pgtyp
 func InitializeFromLegacy(ctx context.Context, tx pgx.Tx, owner, project pgtype.UUID, title, format, quality string, segments, filters json.RawMessage) (Document, error) {
 	var existing []byte
 	var enabled bool
-	if err := tx.QueryRow(ctx, `SELECT document, editor_enabled FROM stitch_projects WHERE id=$1 AND created_by=$2 FOR UPDATE`, project, owner).Scan(&existing, &enabled); err != nil {
+	if err := func() error {
+		v, err := sqlcQueries(tx).CompilationInitializeFromLegacyArgs(ctx, project, owner)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&existing, v.Document); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&enabled, v.EditorEnabled); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Document{}, ErrNotFound
 		}
@@ -125,6 +191,9 @@ func InitializeFromLegacy(ctx context.Context, tx pgx.Tx, owner, project pgtype.
 	if err != nil {
 		return Document{}, err
 	}
+	if err = initializeShowCensor(ctx, sqlcQueries(tx), &doc); err != nil {
+		return Document{}, err
+	}
 	document, err := json.Marshal(doc)
 	if err != nil {
 		return Document{}, err
@@ -139,7 +208,7 @@ func InitializeFromLegacy(ctx context.Context, tx pgx.Tx, owner, project pgtype.
 	if err != nil {
 		return Document{}, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE stitch_projects SET title=$3, format=$4, quality=$5, segments=$6, global_filters=$7, document=$8, legacy_snapshot=COALESCE(legacy_snapshot,$9), document_version=1, editor_enabled=true, updated_at=now() WHERE id=$1 AND created_by=$2`, project, owner, title, format, quality, segments, filters, document, legacySnapshot)
+	err = sqlcQueries(tx).CompilationInitializeFromLegacy2Args(ctx, project, owner, title, format, quality, segments, filters, document, legacySnapshot)
 	if err != nil {
 		return Document{}, err
 	}

@@ -20,6 +20,20 @@ func TestReconcileNoGapsNoOverlaps(t *testing.T) {
 	}
 }
 
+func TestPreserveShortOverridesAcrossEvidenceOnlyRefresh(t *testing.T) {
+	generated := []Window{{Start: 12, End: 25, Title: "new", Summary: "new summary", Kind: "short", GeneratedStart: 12, GeneratedEnd: 25, HasGeneratedSpan: true}}
+	previous := []Window{{Start: 11, End: 24, Title: "human title", Summary: "human summary", Kind: "short", OverrideTitle: true, OverrideSummary: true}}
+	parents := []Window{{Start: 0, End: 40}}
+	got := PreserveShortOverrides(generated, previous, parents, 40, true)
+	if len(got) != 1 || got[0].Title != "human title" || got[0].Summary != "human summary" || !got[0].OverrideTitle || !got[0].OverrideSummary {
+		t.Fatalf("short override lost: %#v", got)
+	}
+	unchanged := PreserveShortOverrides(generated, previous, parents, 40, false)
+	if unchanged[0].Title != "new" {
+		t.Fatalf("override crossed transcript change: %#v", unchanged[0])
+	}
+}
+
 func TestReconcileHourLongSingleWindowAllowed(t *testing.T) {
 	in := []Window{{Start: 0, End: 3720, Title: "the whole show"}}
 	out := Reconcile(in, 3720)

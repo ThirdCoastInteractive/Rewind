@@ -34,6 +34,8 @@ func filterCSSFilter(filterType string) string {
 		return "grayscale(1)"
 	case "sepia":
 		return "sepia(1)"
+	case "negative":
+		return "invert(1)"
 	default:
 		return "none"
 	}

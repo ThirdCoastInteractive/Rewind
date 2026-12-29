@@ -14,7 +14,7 @@ import (
 
 const getLibraryEvidence = `-- name: GetLibraryEvidence :many
 SELECT v.id,
-COALESCE((SELECT t.cues FROM video_transcripts t WHERE t.video_id=v.id AND t.search @@ to_tsquery('simple',$1) ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1),'[]'::jsonb)::jsonb AS cues,
+COALESCE((SELECT t.cues FROM video_transcripts t WHERE t.video_id=v.id AND t.lang::text NOT LIKE '%-x-ytauto' AND t.search @@ to_tsquery('simple',$1) ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1),'[]'::jsonb)::jsonb AS cues,
 COALESCE((SELECT c.text FROM video_comments c WHERE c.video_id=v.id AND c.search @@ to_tsquery('simple',$1) ORDER BY c.id LIMIT 1),'')::text AS comment_text
 FROM videos v WHERE v.id=ANY($2::uuid[])
 `
@@ -33,7 +33,7 @@ type GetLibraryEvidenceRow struct {
 // GetLibraryEvidence
 //
 //	SELECT v.id,
-//	COALESCE((SELECT t.cues FROM video_transcripts t WHERE t.video_id=v.id AND t.search @@ to_tsquery('simple',$1) ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1),'[]'::jsonb)::jsonb AS cues,
+//	COALESCE((SELECT t.cues FROM video_transcripts t WHERE t.video_id=v.id AND t.lang::text NOT LIKE '%-x-ytauto' AND t.search @@ to_tsquery('simple',$1) ORDER BY CASE WHEN t.lang::text='en' THEN 0 ELSE 1 END,t.lang LIMIT 1),'[]'::jsonb)::jsonb AS cues,
 //	COALESCE((SELECT c.text FROM video_comments c WHERE c.video_id=v.id AND c.search @@ to_tsquery('simple',$1) ORDER BY c.id LIMIT 1),'')::text AS comment_text
 //	FROM videos v WHERE v.id=ANY($2::uuid[])
 func (q *Queries) GetLibraryEvidence(ctx context.Context, arg *GetLibraryEvidenceParams) ([]*GetLibraryEvidenceRow, error) {
@@ -56,17 +56,42 @@ func (q *Queries) GetLibraryEvidence(ctx context.Context, arg *GetLibraryEvidenc
 	return items, nil
 }
 
-const getVideoTranscript = `-- name: GetVideoTranscript :one
-SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage FROM video_transcripts
+const getTranscriptCoverage = `-- name: GetTranscriptCoverage :one
+SELECT coverage FROM video_transcripts
 WHERE video_id = $1
+  AND lang::text NOT LIKE '%-x-ytauto'
+ORDER BY CASE WHEN lang::text = 'en' THEN 0 ELSE 1 END, lang
+LIMIT 1
+`
+
+// GetTranscriptCoverage returns the preferred transcript's coverage JSON.
+// SQL NULL means a complete transcript. No row means captions have not started.
+//
+//	SELECT coverage FROM video_transcripts
+//	WHERE video_id = $1
+//	  AND lang::text NOT LIKE '%-x-ytauto'
+//	ORDER BY CASE WHEN lang::text = 'en' THEN 0 ELSE 1 END, lang
+//	LIMIT 1
+func (q *Queries) GetTranscriptCoverage(ctx context.Context, videoID pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getTranscriptCoverage, videoID)
+	var coverage []byte
+	err := row.Scan(&coverage)
+	return coverage, err
+}
+
+const getVideoTranscript = `-- name: GetVideoTranscript :one
+SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage, analysis_ready, source FROM video_transcripts
+WHERE video_id = $1
+  AND lang::text NOT LIKE '%-x-ytauto'
 ORDER BY CASE WHEN lang::text = 'en' THEN 0 ELSE 1 END, lang
 LIMIT 1
 `
 
 // GetVideoTranscript returns one transcript for a video (any language).
 //
-//	SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage FROM video_transcripts
+//	SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage, analysis_ready, source FROM video_transcripts
 //	WHERE video_id = $1
+//	  AND lang::text NOT LIKE '%-x-ytauto'
 //	ORDER BY CASE WHEN lang::text = 'en' THEN 0 ELSE 1 END, lang
 //	LIMIT 1
 func (q *Queries) GetVideoTranscript(ctx context.Context, videoID pgtype.UUID) (*VideoTranscript, error) {
@@ -84,12 +109,14 @@ func (q *Queries) GetVideoTranscript(ctx context.Context, videoID pgtype.UUID) (
 		&i.Search,
 		&i.Cues,
 		&i.Coverage,
+		&i.AnalysisReady,
+		&i.Source,
 	)
 	return &i, err
 }
 
 const getVideoTranscriptByLanguage = `-- name: GetVideoTranscriptByLanguage :one
-SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage FROM video_transcripts WHERE video_id = $1 AND lang = $2
+SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage, analysis_ready, source FROM video_transcripts WHERE video_id = $1 AND lang = $2
 `
 
 type GetVideoTranscriptByLanguageParams struct {
@@ -99,7 +126,7 @@ type GetVideoTranscriptByLanguageParams struct {
 
 // GetVideoTranscriptByLanguage
 //
-//	SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage FROM video_transcripts WHERE video_id = $1 AND lang = $2
+//	SELECT id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage, analysis_ready, source FROM video_transcripts WHERE video_id = $1 AND lang = $2
 func (q *Queries) GetVideoTranscriptByLanguage(ctx context.Context, arg *GetVideoTranscriptByLanguageParams) (*VideoTranscript, error) {
 	row := q.db.QueryRow(ctx, getVideoTranscriptByLanguage, arg.VideoID, arg.Lang)
 	var i VideoTranscript
@@ -115,18 +142,44 @@ func (q *Queries) GetVideoTranscriptByLanguage(ctx context.Context, arg *GetVide
 		&i.Search,
 		&i.Cues,
 		&i.Coverage,
+		&i.AnalysisReady,
+		&i.Source,
 	)
 	return &i, err
 }
 
+const getVideoTranscriptCues = `-- name: GetVideoTranscriptCues :one
+SELECT cues FROM video_transcripts
+WHERE video_id = $1
+  AND lang::text NOT LIKE '%-x-ytauto'
+ORDER BY CASE WHEN lang::text = 'en' THEN 0 ELSE 1 END, lang
+LIMIT 1
+`
+
+// GetVideoTranscriptCues returns cue JSON only. Preview clips the array in Go.
+//
+//	SELECT cues FROM video_transcripts
+//	WHERE video_id = $1
+//	  AND lang::text NOT LIKE '%-x-ytauto'
+//	ORDER BY CASE WHEN lang::text = 'en' THEN 0 ELSE 1 END, lang
+//	LIMIT 1
+func (q *Queries) GetVideoTranscriptCues(ctx context.Context, videoID pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getVideoTranscriptCues, videoID)
+	var cues []byte
+	err := row.Scan(&cues)
+	return cues, err
+}
+
 const getVideoTranscriptsBatch = `-- name: GetVideoTranscriptsBatch :many
-SELECT DISTINCT ON(video_id) id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage FROM video_transcripts WHERE video_id=ANY($1::uuid[])
+SELECT DISTINCT ON(video_id) id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage, analysis_ready, source FROM video_transcripts WHERE video_id=ANY($1::uuid[])
+  AND lang::text NOT LIKE '%-x-ytauto'
 ORDER BY video_id,CASE WHEN lang::text='en' THEN 0 ELSE 1 END,lang
 `
 
 // GetVideoTranscriptsBatch
 //
-//	SELECT DISTINCT ON(video_id) id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage FROM video_transcripts WHERE video_id=ANY($1::uuid[])
+//	SELECT DISTINCT ON(video_id) id, created_at, updated_at, video_id, lang, format, text, raw, search, cues, coverage, analysis_ready, source FROM video_transcripts WHERE video_id=ANY($1::uuid[])
+//	  AND lang::text NOT LIKE '%-x-ytauto'
 //	ORDER BY video_id,CASE WHEN lang::text='en' THEN 0 ELSE 1 END,lang
 func (q *Queries) GetVideoTranscriptsBatch(ctx context.Context, videoIds []pgtype.UUID) ([]*VideoTranscript, error) {
 	rows, err := q.db.Query(ctx, getVideoTranscriptsBatch, videoIds)
@@ -149,6 +202,8 @@ func (q *Queries) GetVideoTranscriptsBatch(ctx context.Context, videoIds []pgtyp
 			&i.Search,
 			&i.Cues,
 			&i.Coverage,
+			&i.AnalysisReady,
+			&i.Source,
 		); err != nil {
 			return nil, err
 		}
@@ -161,32 +216,86 @@ func (q *Queries) GetVideoTranscriptsBatch(ctx context.Context, videoIds []pgtyp
 }
 
 const searchTranscripts = `-- name: SearchTranscripts :many
-SELECT vt.video_id, v.title, v.uploader, v.media, v.duration_seconds, vt.lang,
-       ts_rank_cd(vt.search, to_tsquery('simple', $1)) AS rank,
-       COUNT(*) OVER() AS total_video_count
-FROM video_transcripts vt
-JOIN videos v ON v.id = vt.video_id
-LEFT JOIN channels ch ON ch.id = v.channel_row_id
-WHERE $1::text <> ''
-  AND vt.search @@ to_tsquery('simple', $1)
-  AND ($2::uuid IS NULL OR v.id = $2)
-  AND ($3::text IS NULL OR v.uploader = $3)
-  AND ($4::uuid IS NULL OR ch.creator_id = $4)
-  AND ($5::uuid IS NULL OR ch.id = $5)
-  AND ($6::uuid IS NULL OR v.tenant_id = $6)
-ORDER BY rank DESC,vt.video_id,vt.lang
-LIMIT $8 OFFSET $7
+WITH ts_hits AS MATERIALIZED (
+    SELECT page.video_id, page.title, page.uploader, page.media, page.duration_seconds, page.upload_date, page.lang
+    FROM (SELECT 1 WHERE NOT $1::boolean AND btrim($2::text) <> '') gate
+    CROSS JOIN LATERAL (
+        SELECT vt.video_id, v.title, v.uploader, v.media, v.duration_seconds, v.upload_date, vt.lang
+        FROM video_transcripts vt
+        JOIN videos v ON v.id = vt.video_id
+        LEFT JOIN channels ch ON ch.id = v.channel_row_id
+        WHERE vt.search @@ to_tsquery('simple', $2)
+          AND ($3::uuid IS NULL OR v.id = $3)
+          AND ($4::text IS NULL OR v.uploader = $4)
+          AND ($5::uuid IS NULL OR ch.creator_id = $5)
+          AND ($6::uuid IS NULL OR ch.id = $6)
+          AND ($7::uuid IS NULL OR v.tenant_id = $7)
+          AND ($8::date IS NULL OR v.upload_date >= $8::date)
+          AND ($9::date IS NULL OR v.upload_date <= $9::date)
+          AND vt.lang::text NOT LIKE '%-x-ytauto'
+        ORDER BY vt.video_id, vt.lang
+        LIMIT $11 OFFSET $10
+    ) page
+),
+phrase_hits AS MATERIALIZED (
+    SELECT page.video_id, page.title, page.uploader, page.media, page.duration_seconds, page.upload_date, page.lang
+    FROM (SELECT 1 WHERE $1::boolean) gate
+    CROSS JOIN LATERAL (
+        SELECT vt.video_id, v.title, v.uploader, v.media, v.duration_seconds, v.upload_date, vt.lang
+        FROM video_transcripts vt
+        JOIN videos v ON v.id = vt.video_id
+        LEFT JOIN channels ch ON ch.id = v.channel_row_id
+        WHERE jsonb_typeof(vt.cues) = 'array'
+          AND EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(vt.cues) AS elem
+            WHERE EXISTS (
+              SELECT 1
+              FROM unnest(COALESCE($12::text[], ARRAY[]::text[])) AS phrase_text
+              WHERE btrim(phrase_text) <> ''
+                AND strpos(lower(COALESCE(elem->>'text', '')), lower(phrase_text)) > 0
+            )
+          )
+          AND ($3::uuid IS NULL OR v.id = $3)
+          AND ($4::text IS NULL OR v.uploader = $4)
+          AND ($5::uuid IS NULL OR ch.creator_id = $5)
+          AND ($6::uuid IS NULL OR ch.id = $6)
+          AND ($7::uuid IS NULL OR v.tenant_id = $7)
+          AND ($8::date IS NULL OR v.upload_date >= $8::date)
+          AND ($9::date IS NULL OR v.upload_date <= $9::date)
+          AND vt.lang::text NOT LIKE '%-x-ytauto'
+        ORDER BY vt.video_id, vt.lang
+        LIMIT $11 OFFSET $10
+    ) page
+)
+SELECT page.video_id, page.title, page.uploader, page.media, page.duration_seconds, page.upload_date, page.lang,
+       CASE
+         WHEN $1::boolean OR btrim($2::text) = '' THEN 0::real
+         ELSE ts_rank_cd(vt.search, to_tsquery('simple', $2))
+       END AS rank,
+       0::bigint AS total_video_count
+FROM (
+    SELECT video_id, title, uploader, media, duration_seconds, upload_date, lang FROM ts_hits
+    UNION ALL
+    SELECT video_id, title, uploader, media, duration_seconds, upload_date, lang FROM phrase_hits
+) page
+JOIN video_transcripts vt ON vt.video_id = page.video_id AND vt.lang = page.lang
+ORDER BY page.video_id, page.lang
 `
 
 type SearchTranscriptsParams struct {
-	Tsquery    string      `db:"tsquery" json:"Tsquery"`
-	VideoID    pgtype.UUID `db:"video_id" json:"VideoID"`
-	Uploader   *string     `db:"uploader" json:"Uploader"`
-	CreatorID  pgtype.UUID `db:"creator_id" json:"CreatorID"`
-	ChannelID  pgtype.UUID `db:"channel_id" json:"ChannelID"`
-	TenantID   pgtype.UUID `db:"tenant_id" json:"TenantID"`
-	PageOffset int32       `db:"page_offset" json:"PageOffset"`
-	PageLimit  int32       `db:"page_limit" json:"PageLimit"`
+	Phrase      bool        `db:"phrase" json:"Phrase"`
+	Tsquery     string      `db:"tsquery" json:"Tsquery"`
+	VideoID     pgtype.UUID `db:"video_id" json:"VideoID"`
+	Uploader    *string     `db:"uploader" json:"Uploader"`
+	CreatorID   pgtype.UUID `db:"creator_id" json:"CreatorID"`
+	ChannelID   pgtype.UUID `db:"channel_id" json:"ChannelID"`
+	TenantID    pgtype.UUID `db:"tenant_id" json:"TenantID"`
+	DateFrom    pgtype.Date `db:"date_from" json:"DateFrom"`
+	DateTo      pgtype.Date `db:"date_to" json:"DateTo"`
+	PageOffset  int32       `db:"page_offset" json:"PageOffset"`
+	PageLimit   int32       `db:"page_limit" json:"PageLimit"`
+	PhraseTexts []string    `db:"phrase_texts" json:"PhraseTexts"`
 }
 
 type SearchTranscriptsRow struct {
@@ -195,39 +304,100 @@ type SearchTranscriptsRow struct {
 	Uploader        string       `db:"uploader" json:"Uploader"`
 	Media           string       `db:"media" json:"Media"`
 	DurationSeconds *int32       `db:"duration_seconds" json:"DurationSeconds"`
+	UploadDate      pgtype.Date  `db:"upload_date" json:"UploadDate"`
 	Lang            language.Tag `db:"lang" json:"Lang"`
-	Rank            float32      `db:"rank" json:"Rank"`
+	Rank            interface{}  `db:"rank" json:"Rank"`
 	TotalVideoCount int64        `db:"total_video_count" json:"TotalVideoCount"`
 }
 
 // SearchTranscripts finds videos whose cleaned transcript matches tsquery.
-// Optional uploader restricts to one channel.
+// phrase skips tsquery and keeps videos with an exact case-insensitive cue substring.
+// Optional uploader restricts to one channel. date_from/date_to compare videos.upload_date.
+// The tsquery arm is a top-level @@ so video_transcripts_search_gin can drive it.
+// Each arm is gated and LIMITed before ts_rank_cd. A common phrase does not rank
+// every hit, and the phrase scan does not run unless phrase is true.
+// Continuation offsets refer to candidate rows, so keep the same ordering
+// before and after LIMIT. Ranking this page again skips/repeats candidates.
 //
-//	SELECT vt.video_id, v.title, v.uploader, v.media, v.duration_seconds, vt.lang,
-//	       ts_rank_cd(vt.search, to_tsquery('simple', $1)) AS rank,
-//	       COUNT(*) OVER() AS total_video_count
-//	FROM video_transcripts vt
-//	JOIN videos v ON v.id = vt.video_id
-//	LEFT JOIN channels ch ON ch.id = v.channel_row_id
-//	WHERE $1::text <> ''
-//	  AND vt.search @@ to_tsquery('simple', $1)
-//	  AND ($2::uuid IS NULL OR v.id = $2)
-//	  AND ($3::text IS NULL OR v.uploader = $3)
-//	  AND ($4::uuid IS NULL OR ch.creator_id = $4)
-//	  AND ($5::uuid IS NULL OR ch.id = $5)
-//	  AND ($6::uuid IS NULL OR v.tenant_id = $6)
-//	ORDER BY rank DESC,vt.video_id,vt.lang
-//	LIMIT $8 OFFSET $7
+//	WITH ts_hits AS MATERIALIZED (
+//	    SELECT page.video_id, page.title, page.uploader, page.media, page.duration_seconds, page.upload_date, page.lang
+//	    FROM (SELECT 1 WHERE NOT $1::boolean AND btrim($2::text) <> '') gate
+//	    CROSS JOIN LATERAL (
+//	        SELECT vt.video_id, v.title, v.uploader, v.media, v.duration_seconds, v.upload_date, vt.lang
+//	        FROM video_transcripts vt
+//	        JOIN videos v ON v.id = vt.video_id
+//	        LEFT JOIN channels ch ON ch.id = v.channel_row_id
+//	        WHERE vt.search @@ to_tsquery('simple', $2)
+//	          AND ($3::uuid IS NULL OR v.id = $3)
+//	          AND ($4::text IS NULL OR v.uploader = $4)
+//	          AND ($5::uuid IS NULL OR ch.creator_id = $5)
+//	          AND ($6::uuid IS NULL OR ch.id = $6)
+//	          AND ($7::uuid IS NULL OR v.tenant_id = $7)
+//	          AND ($8::date IS NULL OR v.upload_date >= $8::date)
+//	          AND ($9::date IS NULL OR v.upload_date <= $9::date)
+//	          AND vt.lang::text NOT LIKE '%-x-ytauto'
+//	        ORDER BY vt.video_id, vt.lang
+//	        LIMIT $11 OFFSET $10
+//	    ) page
+//	),
+//	phrase_hits AS MATERIALIZED (
+//	    SELECT page.video_id, page.title, page.uploader, page.media, page.duration_seconds, page.upload_date, page.lang
+//	    FROM (SELECT 1 WHERE $1::boolean) gate
+//	    CROSS JOIN LATERAL (
+//	        SELECT vt.video_id, v.title, v.uploader, v.media, v.duration_seconds, v.upload_date, vt.lang
+//	        FROM video_transcripts vt
+//	        JOIN videos v ON v.id = vt.video_id
+//	        LEFT JOIN channels ch ON ch.id = v.channel_row_id
+//	        WHERE jsonb_typeof(vt.cues) = 'array'
+//	          AND EXISTS (
+//	            SELECT 1
+//	            FROM jsonb_array_elements(vt.cues) AS elem
+//	            WHERE EXISTS (
+//	              SELECT 1
+//	              FROM unnest(COALESCE($12::text[], ARRAY[]::text[])) AS phrase_text
+//	              WHERE btrim(phrase_text) <> ''
+//	                AND strpos(lower(COALESCE(elem->>'text', '')), lower(phrase_text)) > 0
+//	            )
+//	          )
+//	          AND ($3::uuid IS NULL OR v.id = $3)
+//	          AND ($4::text IS NULL OR v.uploader = $4)
+//	          AND ($5::uuid IS NULL OR ch.creator_id = $5)
+//	          AND ($6::uuid IS NULL OR ch.id = $6)
+//	          AND ($7::uuid IS NULL OR v.tenant_id = $7)
+//	          AND ($8::date IS NULL OR v.upload_date >= $8::date)
+//	          AND ($9::date IS NULL OR v.upload_date <= $9::date)
+//	          AND vt.lang::text NOT LIKE '%-x-ytauto'
+//	        ORDER BY vt.video_id, vt.lang
+//	        LIMIT $11 OFFSET $10
+//	    ) page
+//	)
+//	SELECT page.video_id, page.title, page.uploader, page.media, page.duration_seconds, page.upload_date, page.lang,
+//	       CASE
+//	         WHEN $1::boolean OR btrim($2::text) = '' THEN 0::real
+//	         ELSE ts_rank_cd(vt.search, to_tsquery('simple', $2))
+//	       END AS rank,
+//	       0::bigint AS total_video_count
+//	FROM (
+//	    SELECT video_id, title, uploader, media, duration_seconds, upload_date, lang FROM ts_hits
+//	    UNION ALL
+//	    SELECT video_id, title, uploader, media, duration_seconds, upload_date, lang FROM phrase_hits
+//	) page
+//	JOIN video_transcripts vt ON vt.video_id = page.video_id AND vt.lang = page.lang
+//	ORDER BY page.video_id, page.lang
 func (q *Queries) SearchTranscripts(ctx context.Context, arg *SearchTranscriptsParams) ([]*SearchTranscriptsRow, error) {
 	rows, err := q.db.Query(ctx, searchTranscripts,
+		arg.Phrase,
 		arg.Tsquery,
 		arg.VideoID,
 		arg.Uploader,
 		arg.CreatorID,
 		arg.ChannelID,
 		arg.TenantID,
+		arg.DateFrom,
+		arg.DateTo,
 		arg.PageOffset,
 		arg.PageLimit,
+		arg.PhraseTexts,
 	)
 	if err != nil {
 		return nil, err
@@ -242,6 +412,7 @@ func (q *Queries) SearchTranscripts(ctx context.Context, arg *SearchTranscriptsP
 			&i.Uploader,
 			&i.Media,
 			&i.DurationSeconds,
+			&i.UploadDate,
 			&i.Lang,
 			&i.Rank,
 			&i.TotalVideoCount,
@@ -265,9 +436,10 @@ INSERT INTO video_transcripts (
     search,
     raw,
     cues,
+    source,
     updated_at
 )
-VALUES (
+SELECT
     $1,
     $2::language_tag,
     $3,
@@ -275,7 +447,14 @@ VALUES (
     to_tsvector('simple'::regconfig, coalesce($4, '')),
     $5,
     COALESCE($6::jsonb, '[]'::jsonb),
+    COALESCE(NULLIF($7, ''), 'unknown'),
     NOW()
+
+WHERE NOT EXISTS (
+ SELECT 1 FROM video_transcripts current
+ WHERE current.video_id=$1 AND current.lang=$2::language_tag
+ AND (current.format,current.text,current.raw,current.cues) IS NOT DISTINCT FROM
+ ($3,$4,$5,COALESCE($6::jsonb,'[]'::jsonb))
 )
 ON CONFLICT (video_id, lang)
 DO UPDATE SET
@@ -284,8 +463,11 @@ DO UPDATE SET
     search = EXCLUDED.search,
     raw = EXCLUDED.raw,
     cues = EXCLUDED.cues,
+    source = EXCLUDED.source,
     coverage = NULL,
     updated_at = NOW()
+WHERE (video_transcripts.format,video_transcripts.text,video_transcripts.raw,video_transcripts.cues)
+ IS DISTINCT FROM (EXCLUDED.format,EXCLUDED.text,EXCLUDED.raw,EXCLUDED.cues)
 `
 
 type UpsertVideoTranscriptParams struct {
@@ -295,6 +477,7 @@ type UpsertVideoTranscriptParams struct {
 	Text    string       `db:"text" json:"Text"`
 	Raw     string       `db:"raw" json:"Raw"`
 	Cues    []byte       `db:"cues" json:"Cues"`
+	Source  interface{}  `db:"source" json:"Source"`
 }
 
 // UpsertVideoTranscript stores (or updates) a transcript for a video+lang.
@@ -307,9 +490,10 @@ type UpsertVideoTranscriptParams struct {
 //	    search,
 //	    raw,
 //	    cues,
+//	    source,
 //	    updated_at
 //	)
-//	VALUES (
+//	SELECT
 //	    $1,
 //	    $2::language_tag,
 //	    $3,
@@ -317,7 +501,14 @@ type UpsertVideoTranscriptParams struct {
 //	    to_tsvector('simple'::regconfig, coalesce($4, '')),
 //	    $5,
 //	    COALESCE($6::jsonb, '[]'::jsonb),
+//	    COALESCE(NULLIF($7, ''), 'unknown'),
 //	    NOW()
+//
+//	WHERE NOT EXISTS (
+//	 SELECT 1 FROM video_transcripts current
+//	 WHERE current.video_id=$1 AND current.lang=$2::language_tag
+//	 AND (current.format,current.text,current.raw,current.cues) IS NOT DISTINCT FROM
+//	 ($3,$4,$5,COALESCE($6::jsonb,'[]'::jsonb))
 //	)
 //	ON CONFLICT (video_id, lang)
 //	DO UPDATE SET
@@ -326,8 +517,11 @@ type UpsertVideoTranscriptParams struct {
 //	    search = EXCLUDED.search,
 //	    raw = EXCLUDED.raw,
 //	    cues = EXCLUDED.cues,
+//	    source = EXCLUDED.source,
 //	    coverage = NULL,
 //	    updated_at = NOW()
+//	WHERE (video_transcripts.format,video_transcripts.text,video_transcripts.raw,video_transcripts.cues)
+//	 IS DISTINCT FROM (EXCLUDED.format,EXCLUDED.text,EXCLUDED.raw,EXCLUDED.cues)
 func (q *Queries) UpsertVideoTranscript(ctx context.Context, arg *UpsertVideoTranscriptParams) error {
 	_, err := q.db.Exec(ctx, upsertVideoTranscript,
 		arg.VideoID,
@@ -336,6 +530,7 @@ func (q *Queries) UpsertVideoTranscript(ctx context.Context, arg *UpsertVideoTra
 		arg.Text,
 		arg.Raw,
 		arg.Cues,
+		arg.Source,
 	)
 	return err
 }

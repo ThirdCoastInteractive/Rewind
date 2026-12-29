@@ -5,7 +5,7 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image, ImageOps
 from tokenizers import Tokenizer
-from models import ROOT, installed, ModelUnavailable
+from models import ROOT, SUBJECT_INSTALL_ACTION, SUBJECT_MODEL, installed, ModelUnavailable, require_readable
 
 Image.MAX_IMAGE_PIXELS = 24_000_000
 
@@ -23,6 +23,7 @@ class Engine:
         self.providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if device == "cuda" else ["CPUExecutionProvider"]
         self.sessions = {}
         self.tokenizers = {}
+        self.faces = {}
 
     def session(self, name, component):
         key = (name, component)
@@ -31,7 +32,9 @@ class Engine:
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = 2
             opts.inter_op_num_threads = 1
-            session = ort.InferenceSession(str(ROOT / name / component / "model.onnx"), sess_options=opts, providers=self.providers)
+            path = ROOT / name / component / "model.onnx"
+            require_readable(path)
+            session = ort.InferenceSession(str(path), sess_options=opts, providers=self.providers)
             if self.device == "cuda" and session.get_providers()[0] != "CUDAExecutionProvider":
                 raise RuntimeError("CUDA session unexpectedly fell back to CPU")
             self.sessions[key] = session
@@ -67,6 +70,70 @@ class Engine:
             raise ValueError("unsupported CLIP component")
         return array_string(session.run(None, {session.get_inputs()[0].name: tensor})[0][0])
 
+    def recognize(self, name, image, min_score):
+        if name not in ("buffalo_l", "antelopev2"):
+            raise ModelUnavailable("unsupported face model")
+        if name not in self.faces:
+            from insightface.model_zoo.scrfd import SCRFD
+            from insightface.model_zoo.arcface_onnx import ArcFaceONNX
+            detector = SCRFD(str(ROOT / name / "detection/model.onnx"), session=self.session(name, "detection"))
+            recognizer = ArcFaceONNX(str(ROOT / name / "recognition/model.onnx"), session=self.session(name, "recognition"))
+            detector.prepare(0 if self.device == "cuda" else -1, input_size=(640, 640))
+            self.faces[name] = detector, recognizer
+        from insightface.app.common import Face
+        detector, recognizer = self.faces[name]
+        detector.det_thresh = min_score
+        pixels = np.asarray(image)[:, :, ::-1].copy()
+        boxes, landmarks = detector.detect(pixels, input_size=(640, 640))
+        result = []
+        for box, points in zip(boxes, landmarks if landmarks is not None else []):
+            face = Face(kps=points)
+            embedding = recognizer.get(pixels, face)
+            x1, y1, x2, y2 = np.rint(box[:4]).astype(int)
+            result.append({
+                "boundingBox": {"x1": int(max(0, x1)), "y1": int(max(0, y1)), "x2": int(min(image.width, x2)), "y2": int(min(image.height, y2))},
+                "embedding": array_string(embedding),
+                "score": float(box[4]),
+            })
+        return result
+
+    def subject_mask(self, image):
+        # A missing segmenter is an error. Do not substitute a face ellipse.
+        try:
+            installed(SUBJECT_MODEL, verify=True)
+        except ModelUnavailable as exc:
+            if exc.cause == "model_unreadable" or "cause=model_unreadable" in str(exc):
+                raise
+            raise ModelUnavailable(
+                f"subject segmenter not installed: model={SUBJECT_MODEL} action={SUBJECT_INSTALL_ACTION} ({exc})",
+                cause=exc.cause or "model_missing",
+            ) from exc
+        with Image.open(BytesIO(image)) as im:
+            if im.width * im.height > 24_000_000:
+                raise ValueError("image exceeds pixel limit")
+            frame = ImageOps.exif_transpose(im).convert("RGB")
+        session = self.session(SUBJECT_MODEL, "segmentation")
+        inputs, outputs = session.get_inputs(), session.get_outputs()
+        if len(inputs) != 1 or inputs[0].name != "pixel_values" or len(outputs) != 1 or outputs[0].name != "alphas":
+            raise ModelUnavailable(f"unsupported subject segmenter: model={SUBJECT_MODEL}")
+        resized = frame.resize((256, 256), Image.Resampling.BILINEAR)
+        pixels = np.asarray(resized, dtype=np.float32) / 255.0
+        if pixels.shape != (256, 256, 3):
+            raise ValueError("subject frame must be RGB")
+        tensor = np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
+        plane = np.asarray(session.run(["alphas"], {"pixel_values": tensor})[0], dtype=np.float32)
+        if plane.shape != (1, 1, 256, 256) or not np.isfinite(plane).all():
+            raise ValueError("subject segmenter returned an unexpected mask")
+        plane = plane[0, 0]
+        if float(plane.min()) < -1e-3 or float(plane.max()) > 1 + 1e-3:
+            raise ValueError("subject segmenter returned a non-probability mask")
+        mask = Image.fromarray(np.rint(np.clip(plane, 0.0, 1.0) * 255).astype(np.uint8), mode="L")
+        if mask.size != frame.size:
+            mask = mask.resize(frame.size, Image.Resampling.BILINEAR)
+        out = BytesIO()
+        mask.save(out, format="PNG")
+        return out.getvalue(), frame.width, frame.height
+
     def predict(self, entries, image=None, text=None):
         if (image is None) == (text is None):
             raise ValueError("provide exactly one image or text")
@@ -77,7 +144,7 @@ class Engine:
                     raise ValueError("image exceeds pixel limit")
                 payload = ImageOps.exif_transpose(im).convert("RGB")
         out = {}
-        if not entries or set(entries) - {"clip"}:
+        if not entries or set(entries) - {"clip", "facial-recognition"}:
             raise ValueError("unsupported inference tasks")
         for task, components in entries.items():
             if task == "clip":
@@ -85,6 +152,16 @@ class Engine:
                 if set(components) != {component}:
                     raise ValueError("CLIP component does not match payload")
                 out[task] = self.clip(components[component]["modelName"], component, payload)
+            else:
+                if image is None or set(components) != {"detection", "recognition"}:
+                    raise ValueError("face inference requires image, detection, and recognition")
+                detector, recognizer = components["detection"], components["recognition"]
+                if detector["modelName"] != recognizer["modelName"]:
+                    raise ValueError("face models must match")
+                score = float(detector.get("options", {}).get("minScore", 0.7))
+                if not 0 <= score <= 1:
+                    raise ValueError("invalid detection threshold")
+                out[task] = self.recognize(detector["modelName"], payload, score)
         if image is not None:
             out.update(imageWidth=payload.width, imageHeight=payload.height)
         return out

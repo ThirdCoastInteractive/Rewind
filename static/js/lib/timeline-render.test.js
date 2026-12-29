@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { snapCandidateOffsets } from './silence-snap.js';
 
 /**
  * Helper to load and parse the Timeline class from timeline-render.js.
@@ -9,7 +10,7 @@ import vm from 'node:vm';
  */
 async function loadTimeline() {
   const source = (await readFile(new URL('./timeline-render.js', import.meta.url), 'utf8'))
-    .replace(/^import [\s\S]*?;\r?\n/m, '')
+    .replace(/^import [\s\S]*?;\r?\n/gm, '')
     .replace('export class Timeline', 'class Timeline');
 
   // Create a fake element factory that tracks listeners
@@ -80,6 +81,7 @@ async function loadTimeline() {
       return start + (end - start) * x;
     },
     computeContrastBorder: (color) => color,
+    snapCandidateOffsets,
   });
 
   const Timeline = vm.runInContext(source + '\nTimeline', context);
@@ -220,4 +222,120 @@ test('range markers have pointer-events-none and no click handlers; point marker
   const pointWork = workPointElements[0];
   assert.ok((pointWork.listeners['click'] || []).length > 0, 'work point marker should have click listener');
   assert.equal(pointWork.dataset.markerEl, '', 'work point marker should have markerEl dataset');
+});
+
+test('censor spans sit on the timeline without counting as chapter markers', async () => {
+  const { Timeline, context } = await loadTimeline();
+  const overviewLayer = context.document.createElement('div');
+  overviewLayer.clientWidth = 1000;
+  overviewLayer.clientHeight = 80;
+  const editor = {
+    overviewLayer,
+    overviewEl: overviewLayer,
+    duration: 100,
+    overviewStart: 0,
+    overviewEnd: 100,
+    selectedContextWindowID: null,
+    selectedClipId: null,
+    inPoint: NaN,
+    outPoint: NaN,
+    contextWindows: [],
+    clips: [],
+    markers: [{ timestamp: 20, duration: 10, color: '#a67c52', title: 'Chapter' }],
+    censorSpans: [{ start: 4, end: 5, word: 'beep' }],
+    waveform: null,
+    seek: null,
+    showFilmstrip: false,
+    video: { currentTime: 0 },
+    ensureOverviewWindow() {},
+    drawWaveformToCanvas() {},
+    seekThumbs: { renderRow() {} },
+    getLiveClipColor: () => null,
+    selectContextWindow() {},
+    selectClip() {},
+    isOverviewZoomed() { return false; },
+  };
+  new Timeline(editor).renderOverview();
+  assert.equal(findRangeMarkers(editor.overviewLayer).length, 1);
+  const marks = findElements(editor.overviewLayer, (el) => el.className && el.className.includes('censor-span'));
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].style.background, '#e23b4a');
+  assert.equal(marks[0].title, 'beep');
+});
+
+test('snap ghost draws the pointer range and disappears when the drag ends', async () => {
+  const { Timeline, context } = await loadTimeline();
+  const workLayer = context.document.createElement('div');
+  workLayer.clientWidth = 1000;
+  workLayer.clientHeight = 80;
+  const editor = {
+    workLayer,
+    duration: 100,
+    workStart: 0,
+    workEnd: 100,
+    inPoint: 10,
+    outPoint: 40,
+    dragGhost: { start: 12, end: 48, edge: 48 },
+    selectedClipId: null,
+    selectedContextWindowID: null,
+    contextWindows: [],
+    clips: [],
+    markers: [],
+    waveform: null,
+    seek: null,
+    showFilmstrip: false,
+    video: null,
+    drawWaveformToCanvas() {},
+    seekThumbs: { renderRow() {} },
+    getLiveClipColor: () => null,
+  };
+  const timeline = new Timeline(editor);
+  timeline.renderWork();
+  const ghosts = findElements(workLayer, (el) => el.dataset && el.dataset.snapGhost === '1');
+  assert.equal(ghosts.length, 2);
+  assert.equal(ghosts[0].className, 'cut-snap-ghost');
+  assert.equal(ghosts[0].style.left, '12%');
+  assert.equal(ghosts[0].style.width, '36%');
+  assert.equal(ghosts[1].className, 'cut-snap-ghost-edge');
+  assert.equal(ghosts[1].style.left, '48%');
+  editor.dragGhost = null;
+  timeline.renderWork();
+  assert.equal(findElements(workLayer, (el) => el.dataset && el.dataset.snapGhost === '1').length, 0);
+});
+
+test('snap candidate grid draws while snap is on and hides when it is off', async () => {
+  const { Timeline, context } = await loadTimeline();
+  const workLayer = context.document.createElement('div');
+  workLayer.clientWidth = 1000;
+  workLayer.clientHeight = 80;
+  const editor = {
+    workLayer,
+    duration: 100,
+    workStart: 0,
+    workEnd: 100,
+    inPoint: NaN,
+    outPoint: NaN,
+    dragGhost: null,
+    selectedClipId: null,
+    selectedContextWindowID: null,
+    contextWindows: [],
+    clips: [],
+    markers: [],
+    waveform: null,
+    seek: null,
+    showFilmstrip: false,
+    video: null,
+    snapCandidateTimes: () => [25, 75, 150],
+    drawWaveformToCanvas() {},
+    seekThumbs: { renderRow() {} },
+    getLiveClipColor: () => null,
+  };
+  const timeline = new Timeline(editor);
+  timeline.renderWork();
+  const grids = findElements(workLayer, (el) => el.dataset && el.dataset.snapCandidate === '1');
+  assert.equal(grids.length, 1);
+  assert.equal(grids[0].className, 'cut-snap-grid');
+  editor.snapCandidateTimes = () => [];
+  timeline.renderWork();
+  assert.equal(findElements(workLayer, (el) => el.dataset && el.dataset.snapCandidate === '1').length, 0);
 });

@@ -2,104 +2,85 @@ package templates
 
 import (
 	"fmt"
+	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
 	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/utils/format"
 )
 
-templ JobDetail(job *db.DownloadJob, username string) {
-	@Layout("Job Details", username) {
-		@JobDetailContent(job)
-		if job.Status == "processing" || job.Status == "queued" {
-			<div data-init={ fmt.Sprintf("@get('/api/jobs/%s/status')", job.ID.String()) }></div>
-		}
+templ JobDetail(job *db.DownloadJob, username string, stages []*db.ListDownloadJobStagesRow, videoAvailable bool) {
+	@Layout("Job details", username) {
+		@JobDetailContent(job, stages, videoAvailable)
 	}
 }
 
-templ JobDetailContent(job *db.DownloadJob) {
+templ JobDetailContent(job *db.DownloadJob, stages []*db.ListDownloadJobStagesRow, videoAvailable bool) {
 	@Container("") {
 		<div class="mb-6">
 			@components.LinkButton("/jobs", "secondary", "sm", "arrow-left", false) {
-				Back to Jobs
+				Back to Downloads
 			}
-			<h1 class="page-heading text-xl tracking-tight mt-4 mb-0.5">Job Details</h1>
-			<p class="text-xs font-mono text-white/60">View detailed information about this download job</p>
+			<h1 class="page-heading text-xl tracking-tight mt-4 mb-0.5">Job details</h1>
+			if job.Kind == "assets" {
+				<p class="text-xs font-mono text-white/60">Asset regeneration — this job rebuilds previews and does not download the video.</p>
+			} else if job.Kind == "metadata" || job.Refresh {
+				<p class="text-sm text-muted">Metadata only. This job fetches source information and any available sidecar files. The media download has its own job.</p>
+			} else {
+				<p class="text-xs font-mono text-white/60">View detailed information about this download job</p>
+			}
 		</div>
-		@JobDetailCard(job)
+		<div
+			id="job-detail-status"
+			data-signals="{jobsNotice: ''}"
+			data-init={ fmt.Sprintf("@get('/api/jobs/%s/status')", job.ID.String()) }
+			data-effect={ fmt.Sprintf("if ($jobsNotice === 'Download queued for retry.') @get('/api/jobs/%s/status')", job.ID.String()) }
+			data-on:datastar-fetch="if (evt.detail.type === 'error' && evt.detail.el.closest('[data-job-retry]')) $jobsNotice = 'Could not requeue the download. Check its current status and try again.'"
+		>
+			<p role="status" class="mb-3 border border-white/20 p-3 text-sm" data-show="$jobsNotice !== ''" style="display:none" data-text="$jobsNotice"></p>
+			@JobDetailCard(job, stages, videoAvailable)
+		</div>
 		@components.Card(false) {
-			@components.CardHeader("YT-DLP OUTPUT", "Live command output")
-			@components.CardBody(true) {
-				<div id="logs-container" class="info-box font-mono text-xs max-h-96 overflow-y-auto">
-					<div class="text-white/40">Loading logs...</div>
-				</div>
+			if job.Kind == "assets" {
+				@components.CardHeader("ASSET REGENERATION", "The status above belongs to the asset worker. Use the archived video’s processing controls to retry asset generation.")
+			} else {
+				@components.CardHeader("YT-DLP OUTPUT", "Live command output")
+				@components.CardBody(true) {
+					<div class="proc-logs-bar">
+						<span id="logs-count">Loading logs…</span>
+						<button type="button" id="logs-jump-bottom" class="ghost-btn-sm" onclick="const c = document.getElementById('logs-container'); if (c) c.scrollTop = c.scrollHeight;">Jump to latest</button>
+					</div>
+					<div id="logs-container" class="proc-logs-view">
+						<div class="text-muted">Loading logs...</div>
+					</div>
+				}
 			}
 		}
 	}
 	<script>
 		var jobId = document.getElementById('job-detail-card').dataset.jobId;
 		var isProcessing = document.getElementById('job-detail-card').dataset.jobProcessing === 'true';
-		
-		async function postJobAction(jobId, action) {
-			const response = await fetch(`/api/jobs/${jobId}/${action}`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-			});
-			if (!response.ok) {
-				const text = await response.text();
-				throw new Error(text || `Failed to ${action} job`);
-			}
-		}
 
-		async function retryJob(jobId) {
-			if (!confirm('Retry this job?')) return;
-			try {
-				await postJobAction(jobId, 'retry');
-			} catch (error) {
-				alert('Failed to retry job: ' + error.message);
-			}
-		}
-
-		async function cancelJob(jobId) {
-			if (!confirm('Cancel this job?')) return;
-			try {
-				await postJobAction(jobId, 'cancel');
-			} catch (error) {
-				alert('Failed to cancel job: ' + error.message);
-			}
-		}
-
-		async function archiveJob(jobId) {
-			if (!confirm('Archive this job? This will hide it from the jobs list.')) return;
-			try {
-				await postJobAction(jobId, 'archive');
-				window.RewindNavigation.navigate('/jobs');
-			} catch (error) {
-				alert('Failed to archive job: ' + error.message);
-			}
-		}
-
-		async function unarchiveJob(jobId) {
-			try {
-				await postJobAction(jobId, 'unarchive');
-				window.RewindNavigation.navigate('/jobs');
-			} catch (error) {
-				alert('Failed to unarchive job: ' + error.message);
-			}
-		}
-		
 		// Paginated log viewer
 		var currentOffset = 0;
 		var totalLogs = 0;
 		var isLoading = false;
+		var lastLogId = 0;
+		var firstLogId = 0;
 		var LOGS_PER_PAGE = 50;
+
+		function rememberLog(log) {
+			var id = Number(log && log.id);
+			if (id > lastLogId) lastLogId = id;
+			if (id > 0 && (!firstLogId || id < firstLogId)) firstLogId = id;
+		}
 		
 		window.RewindPage.ready(function() {
-			loadInitialLogs();
-			
-			// Stream new logs if job is processing
-			if (isProcessing) {
-				streamLogs();
-			}
+			if (!document.getElementById('logs-container')) return;
+			// Wait for the newest lines before subscribing. The stream continues
+			// after lastLogId, so a job already at 100% does not replay from 0%.
+			loadInitialLogs().then(function() {
+				if (isProcessing) streamLogs();
+			});
 			
 			// Infinite scroll for loading older logs
 			const container = document.getElementById('logs-container');
@@ -121,6 +102,7 @@ templ JobDetailContent(job *db.DownloadJob) {
 				const data = await response.json();
 				totalLogs = data.total || 0;
 				currentOffset = data.logs.length;
+				updateLogCount();
 				
 				displayLogs(data.logs, false);
 				
@@ -139,13 +121,15 @@ templ JobDetailContent(job *db.DownloadJob) {
 			isLoading = true;
 			
 			try {
-				const response = await fetch(`/api/jobs/${jobId}/logs?limit=${LOGS_PER_PAGE}&offset=${currentOffset}`);
+				const response = await fetch(`/api/jobs/${jobId}/logs?limit=${LOGS_PER_PAGE}&before=${firstLogId}`);
 				if (!response.ok) {
 					console.error('Failed to load more logs');
 					return;
 				}
 				const data = await response.json();
 				currentOffset += data.logs.length;
+				if (data.logs.length < LOGS_PER_PAGE) totalLogs = currentOffset;
+				updateLogCount();
 				
 				// Save scroll position
 				const container = document.getElementById('logs-container');
@@ -168,22 +152,34 @@ templ JobDetailContent(job *db.DownloadJob) {
 			}
 		}
 		
+		function updateLogCount() {
+			const el = document.getElementById('logs-count');
+			if (!el) return;
+			if (totalLogs === 0) {
+				el.textContent = isProcessing ? 'Waiting for live output…' : 'No log lines recorded';
+				return;
+			}
+			el.textContent = `Showing ${currentOffset} of ${totalLogs} lines${isProcessing ? ' · streaming' : ''}`;
+		}
+
 		function displayLogs(logs, prepend = false) {
 			const container = document.getElementById('logs-container');
 			
 			if (logs.length === 0 && !prepend) {
-				container.innerHTML = '<div class="text-white/40">No output yet</div>';
+				container.innerHTML = '<div class="text-muted">No output yet</div>';
+				updateLogCount();
 				return;
 			}
 			
 			// Clear placeholder if exists
-			const placeholder = container.querySelector('.text-white\\/40');
+			const placeholder = container.querySelector('.text-muted');
 			if (placeholder) {
 				placeholder.remove();
 			}
 			
 			const fragment = document.createDocumentFragment();
 			logs.forEach(log => {
+				rememberLog(log);
 				const line = document.createElement('div');
 				line.className = log.stream === 'stderr' ? 'text-red-400' : 'text-green-400';
 				line.textContent = log.message;
@@ -205,8 +201,9 @@ templ JobDetailContent(job *db.DownloadJob) {
 		
 		function prependLoadMoreIndicator() {
 			const container = document.getElementById('logs-container');
-			const indicator = document.createElement('div');
-			indicator.className = 'text-white/60 text-center py-2 cursor-pointer hover:text-white load-more-indicator';
+			const indicator = document.createElement('button');
+			indicator.type = 'button';
+			indicator.className = 'w-full text-white/60 text-center py-2 cursor-pointer hover:text-white load-more-indicator';
 			indicator.textContent = `↑ Load more (${totalLogs - currentOffset} older lines) ↑`;
 			indicator.onclick = loadMoreLogs;
 			container.insertBefore(indicator, container.firstChild);
@@ -219,15 +216,17 @@ templ JobDetailContent(job *db.DownloadJob) {
 		
 		function streamLogs() {
 			try {
-				const logStream = window.RewindPage.eventSource(`/api/jobs/${jobId}/logs/stream`);
+				const logStream = window.RewindPage.eventSource(`/api/jobs/${jobId}/logs/stream?after=${lastLogId}`);
 				
 				logStream.addEventListener('log', (evt) => {
 					try {
 						const log = JSON.parse(evt.data);
+						if (Number(log.id) <= lastLogId) return;
+						rememberLog(log);
 						const container = document.getElementById('logs-container');
 						
 						// Remove "No output" message if present
-						if (container.querySelector('.text-white\\/40')) {
+						if (container.querySelector('.text-muted')) {
 							container.innerHTML = '';
 						}
 						
@@ -243,6 +242,8 @@ templ JobDetailContent(job *db.DownloadJob) {
 						}
 						
 						totalLogs++;
+						currentOffset++;
+						updateLogCount();
 					} catch (e) {
 						console.warn('bad log event', e);
 					}
@@ -250,14 +251,16 @@ templ JobDetailContent(job *db.DownloadJob) {
 				
 				logStream.addEventListener('complete', (evt) => {
 					logStream.close();
-					console.log('Log stream complete');
+					isProcessing = false;
+					updateLogCount();
 				});
 				
-				logStream.onerror = (err) => {
-					console.error('Log stream error:', err);
-					logStream.close();
+				// EventSource reconnects with Last-Event-ID on transient errors.
+				logStream.onerror = () => {
+					isProcessing = logStream.readyState !== EventSource.CLOSED;
+					updateLogCount();
 				};
-				
+
 				window.RewindPage.listen(window, 'beforeunload', () => {
 					logStream.close();
 				});
@@ -269,13 +272,25 @@ templ JobDetailContent(job *db.DownloadJob) {
 }
 
 // JobDetailCard renders the status and actions independently of the live log viewer.
-templ JobDetailCard(job *db.DownloadJob) {
+templ JobDetailCard(job *db.DownloadJob, stages []*db.ListDownloadJobStagesRow, videoAvailable bool) {
 	<div id="job-detail-card" data-job-id={ job.ID.String() } data-job-processing={ fmt.Sprint(job.Status == "processing") }>
 		@components.Card(false) {
 			@components.CardHeader("Status", "") {
 				<div class="flex items-center justify-between">
 					<div>
-						@StatusBadge(job.Status)
+						if downloadStopping(job) {
+							<span class="badge">
+								<i class="fa-sharp fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+								stopping
+							</span>
+						} else {
+							if job.Kind == "metadata" || (job.Kind == "video" && job.Refresh) {
+								<p class="section-label mb-1">Metadata</p>
+							} else if job.Kind == "video" {
+								<p class="section-label mb-1">Download</p>
+							}
+							@StatusBadge(job.Status)
+						}
 					</div>
 					<div class="text-right">
 						<p class="text-xs font-mono text-white/40 mb-1">JOB ID</p>
@@ -293,14 +308,46 @@ templ JobDetailCard(job *db.DownloadJob) {
 						</a>
 					</div>
 				</div>
-				if job.VideoID.Valid {
+				if len(stages) > 0 {
+					<div class="mb-6">
+						<h3 class="section-label mb-2">After download</h3>
+						<ul class="divide-y divide-white/10 border border-white/20 px-3">
+							for _, stage := range stages {
+								<li class="py-2 text-sm">
+									<div class="flex items-center justify-between gap-3">
+										if stage.AssetScope == nil || *stage.AssetScope == "" {
+											<span>Add to archive</span>
+										} else {
+											<span>Playback assets</span>
+										}
+										@StatusBadge(stage.Status)
+									</div>
+									if stage.LastError != nil && *stage.LastError != "" {
+										<p class="mt-1 break-words text-xs text-white/70">{ *stage.LastError }</p>
+									}
+								</li>
+							}
+						</ul>
+					</div>
+				}
+				if job.VideoID.Valid && !videoAvailable {
+					<p class="mb-6 text-sm text-white/70">This video is unavailable in the archive.</p>
+				}
+				if videoAvailable {
 					<div class="mb-6">
 						<h3 class={ "section-label mb-2" }>Related Video</h3>
 						<div class={ "info-box" }>
 							<a href={ templ.SafeURL("/videos/" + job.VideoID.String()) } class="inline-flex items-center gap-2 text-xs font-mono text-white hover:text-white/70">
 								<i class="fa-sharp fa-solid fa-video" aria-hidden="true"></i>
-								View Archived Video
+								if job.Kind == "metadata" {
+									Open video record
+								} else {
+									View Archived Video
+								}
 							</a>
+							if job.Kind == "metadata" {
+								<a href={ templ.SafeURL("/videos/" + job.VideoID.String() + "?section=processing") } class="ml-4 text-xs underline">Media and processing status</a>
+							}
 						</div>
 					</div>
 				}
@@ -357,11 +404,14 @@ templ JobDetailCard(job *db.DownloadJob) {
 						<div class="info-box">
 							<p class="section-label mb-1">OPTIONS</p>
 							<div class="flex flex-wrap gap-2 mt-2">
+								<span class="proc-kind-tag capitalize">{ job.Kind }</span>
 								if job.Refresh {
-									<span class="inline-flex items-center px-2 py-1 text-xs font-mono bg-white/10 text-white border-2 border-white/20">
+									<span class="proc-pill" data-tone="waiting">
 										<i class="fa-sharp fa-solid fa-rotate mr-1" aria-hidden="true"></i>
-										REFRESH
+										Refresh
 									</span>
+								} else {
+									<span class="proc-pill" data-tone="done">Standard</span>
 								}
 							</div>
 						</div>
@@ -377,29 +427,66 @@ templ JobDetailCard(job *db.DownloadJob) {
 				}
 			}
 			@components.CardFooter() {
-				<div class="flex items-center gap-3">
-					if job.Status == "failed" || job.Status == "succeeded" {
-						<div onclick={ templ.JSFuncCall("retryJob", job.ID.String()) }>
-							@components.Button("primary", "md", "rotate", false) {
-								Retry Job
+				<div class="flex flex-wrap items-start gap-3">
+					if downloadStopping(job) {
+						<p class="text-sm text-white/70">Stopping. What has already downloaded will be archived.</p>
+					}
+					if showStopAndKeep(job) {
+						<div data-on:click={ fmt.Sprintf("if (confirm('Stop this download and archive what has already been saved? The rest of the stream will not be recorded.')) @post('/api/jobs/%s/finish?render=1')", job.ID.String()) }>
+							@components.Button("primary", "md", "stop", false) {
+								Stop and keep
 							}
 						</div>
 					}
-					if job.Status == "processing" {
-						<div onclick={ templ.JSFuncCall("cancelJob", job.ID.String()) }>
+					if showArchivePartial(job) {
+						<div data-on:click={ fmt.Sprintf("if (confirm('Archive the media already downloaded for this job? Nothing more will be recorded.')) @post('/api/jobs/%s/finish?render=1')", job.ID.String()) }>
+							@components.Button("primary", "md", "box-archive", false) {
+								Archive what downloaded
+							}
+						</div>
+					}
+					{{ liveProduct, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
+					{{ metadataOnly := job.Kind == "metadata" || (job.Kind == "video" && job.Refresh) }}
+					{{ recoverMedia := kickMediaRecovery(job) }}
+					if videoAvailable && job.VideoID.Valid && !liveProduct && (recoverMedia || ((job.Kind=="assets" || metadataOnly) && showsKickRecovery(job.URL))) {
+						@kickRecordingRecovery(job)
+					}
+					if !recoverMedia && job.Kind != "assets" && job.Status == "failed" {
+						<button type="button" class="btn-primary btn-sm" data-job-retry data-on:click={ jobDetailRetryAction(job.ID.String(), false) }>
+							if metadataOnly {
+								Retry metadata
+							} else {
+								Retry download
+							}
+						</button>
+					}
+					if !recoverMedia && job.Kind != "assets" && job.Status == "succeeded" && (!job.VideoID.Valid || videoAvailable) {
+						<details>
+							<summary class="cursor-pointer text-sm text-white/70">Download tools</summary>
+							<button type="button" class="ghost-btn-sm mt-2" data-job-retry data-on:click={ jobDetailRetryAction(job.ID.String(), true) }>
+								if metadataOnly {
+									Refresh metadata
+								} else {
+									Re-run download
+								}
+							</button>
+						</details>
+					}
+					if job.Kind != "assets" && job.Status == "processing" && !job.FinishPartial {
+						<div data-on:click={ fmt.Sprintf("if (confirm('Cancel this download? Media already saved will not be archived.')) @post('/api/jobs/%s/cancel?render=1')", job.ID.String()) }>
 							@components.Button("danger", "md", "xmark", false) {
 								Cancel Job
 							}
 						</div>
 					}
 					if job.Archived {
-						<div onclick={ templ.JSFuncCall("unarchiveJob", job.ID.String()) }>
+						<div data-on:click={ fmt.Sprintf("(async () => { await @post('/api/jobs/%s/unarchive?render=1'); window.RewindNavigation.navigate('/jobs') })()", job.ID.String()) }>
 							@components.Button("secondary", "md", "box-archive", false) {
 								Unarchive Job
 							}
 						</div>
 					} else {
-						<div onclick={ templ.JSFuncCall("archiveJob", job.ID.String()) }>
+						<div data-on:click={ fmt.Sprintf("if (confirm('Archive this job? This will hide it from the jobs list.')) (async () => { await @post('/api/jobs/%s/archive?render=1'); window.RewindNavigation.navigate('/jobs') })()", job.ID.String()) }>
 							@components.Button("secondary", "md", "box-archive", false) {
 								Archive Job
 							}
@@ -409,4 +496,18 @@ templ JobDetailCard(job *db.DownloadJob) {
 			}
 		}
 	</div>
+}
+
+func jobDetailRetryAction(id string, force bool) string {
+	url := "/api/jobs/" + id + "/retry?render=1"
+	if force {
+		return fmt.Sprintf("if (confirm('Re-run this completed job?')) { $jobsNotice = ''; @post('%s&force=true') }", url)
+	}
+	return fmt.Sprintf("$jobsNotice = ''; @post('%s')", url)
+}
+
+templ kickRecordingRecovery(job *db.DownloadJob) {
+	@components.ButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm", PendingSignal: "videoRedownload", PendingLabel: "Queueing…"}, templ.Attributes{"data-job-retry": "true", "data-on:click": fmt.Sprintf("if (confirm('Recover this recording from saved media? If unavailable, Rewind will download the original Kick VOD.')) @post('/api/videos/%s/redownload?kick_vod=true', {retry:'never',filterSignals:{exclude:/.*/}})", job.VideoID.String())}) {
+		Recover Kick recording
+	}
 }

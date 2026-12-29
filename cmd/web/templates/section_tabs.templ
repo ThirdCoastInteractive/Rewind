@@ -1,0 +1,25 @@
+package templates
+
+import "context"
+import "thirdcoast.systems/rewind/cmd/web/ctxkeys"
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+func workspaceSection(ctx context.Context, whenEmpty string, allowed ...string) string {
+	selected, _ := ctx.Value(ctxkeys.UISection).(string)
+	for _, value := range allowed {
+		if selected == value {
+			return selected
+		}
+	}
+	return whenEmpty
+}
+
+templ SectionTab(workspace, section, label, selected string, controls ...string) {
+	{{ panel := "settings-" + section }}
+	if len(controls) > 0 {
+		{{ panel = controls[0] }}
+	}
+	@components.TabButton(components.TabOptions{ID: workspace + "-tab-" + section, Controls: panel, Selected: section == selected}, templ.Attributes{"data-section-tab": section}) {
+		{ label }
+	}
+}

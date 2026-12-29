@@ -9,6 +9,7 @@ import (
 	"thirdcoast.systems/rewind/internal/db"
 	"thirdcoast.systems/rewind/pkg/plugin"
 )
+
 // HandlePreview serves GET /videos/:id/preview.mp4, returning the short hover-preview clip.
 func HandlePreview(sm *auth.SessionManager, dbc *db.DatabaseConnection, fs *fileserver.FileServer) echo.HandlerFunc {
 	return func(c echo.Context) error {

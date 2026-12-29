@@ -1,6 +1,6 @@
 # Configuration Reference
 
-All settings are configured via environment variables in your `.env` file. Copy `.env.example` to get started:
+Startup settings use environment variables in your `.env` file. Admin manages live settings such as worker counts and model configuration. Copy `.env.example` to get started:
 
 ```bash
 cp .env.example .env
@@ -12,11 +12,33 @@ Rewind is three Compose services: `postgres`, `rewind` (web + workers + SFU + mi
 
 These must be set before starting Rewind.
 
-| Variable            | Description                                                                            |
-| ------------------- | -------------------------------------------------------------------------------------- |
-| `POSTGRES_PASSWORD` | Password for the PostgreSQL database                                                   |
-| `SESSION_SECRET`    | Random string used to sign session cookies                                             |
-| `ENCRYPTION_KEY`    | 32-byte hex string for encrypting sensitive data. Generate with `openssl rand -hex 32` |
+| Variable             | Description                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| `POSTGRES_PASSWORD`  | Password for the PostgreSQL database. The published placeholder `change-me-please` is refused        |
+| `SESSION_SECRET`     | Random string used to sign session cookies. `change-me-please` is refused                            |
+| `ENCRYPTION_KEY`     | 32-byte hex string for encrypting sensitive data. Generate with `openssl rand -hex 32`. All zeroes are refused |
+| `VISION_TOKEN`       | Bearer for the vision API. Required, and it must not be `ENCRYPTION_KEY`                             |
+| `DIARIZE_TOKEN`      | Bearer for speaker diarization. Required, and it must not be `ENCRYPTION_KEY`                         |
+| `AUDIO_EVENTS_TOKEN` | Bearer for sound-event analysis. Required, and it must not be `ENCRYPTION_KEY`                       |
+
+`REWIND_VERSION` is optional. It selects the GHCR image tag. Git tag `v0.1.0` publishes image tag `0.1.0`. A leading `v` is not an image and returns 404. Leave it unset to follow `latest`.
+
+### Upgrading from 0.2.x
+
+Older `.env.example` files shipped placeholder secrets. Rewind now refuses to start on them, so check `.env` before you pull.
+
+1. Add `VISION_TOKEN`, `DIARIZE_TOKEN`, and `AUDIO_EVENTS_TOKEN`, each a new `openssl rand -hex 32` value. None of them may equal `ENCRYPTION_KEY`.
+2. If `SESSION_SECRET` is `change-me-please`, replace it. Everyone is signed out once.
+3. If `POSTGRES_PASSWORD` is `change-me-please`, change it inside Postgres first. Postgres reads that variable only when it creates the database, so editing `.env` alone locks Rewind out:
+
+   ```bash
+   docker compose exec postgres psql -U rewind -d rewind -c "ALTER USER rewind PASSWORD 'your-new-password';"
+   ```
+
+   Then put the same password in `.env`.
+4. If `ENCRYPTION_KEY` is all zeroes, replace it. Saved site cookies were encrypted with the old key and can no longer be read. Import them again under **Settings → Connections → Cookies** or from the browser extension.
+
+An instance that already has an admin prints no setup token and keeps its registration setting.
 
 ## Server
 
@@ -39,7 +61,7 @@ The `DATABASE_DSN` is constructed automatically from these values in Docker Comp
 
 ## Transcription (whisper.cpp)
 
-Rewind transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) inside **`rewind-ml`**, not the ingest role. GGML weights are **not** in the image: install `WHISPER_MODEL` into `/models/whisper` (compose maps `./bin/models/whisper`) from Admin runtime settings. The ML worker will not download weights on its own. Ollama and the vision Python environment download into `./bin/runtime` on first container start.
+Rewind transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) inside **`rewind-ml`**, not the ingest role. GGML weights are **not** in the image: install `WHISPER_MODEL` into `/models/whisper` (compose maps `./bin/models/whisper`) from [Models & processing](models.md). The ML worker will not download weights on its own. Ollama and the vision Python environment download into `./bin/runtime` on first container start.
 
 | Variable            | Default            | Description |
 | ------------------- | ------------------ | ----------- |
@@ -60,18 +82,33 @@ Rewind transcribes with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) i
 | `large-v3`       | Slow         | Best quality / translation |
 | `large-v3-turbo` | Fast large   | Default — strong quality, much quicker |
 
-Tune model, language, task, and device from **Admin → runtime settings**. Transcription is always on; `WHISPER_*` env vars are bootstrap defaults only.
+Choose and test the model in **Models & processing**. Tune language, task, and device from **Admin → runtime settings**. Transcription is always on; `WHISPER_*` env vars are bootstrap defaults only.
 
 ## GPU Acceleration
 
-NVIDIA:
+Rewind uses CPU by default on x64 and ARM64. The optional CUDA image supports NVIDIA GPUs on x64. It uses CUDA 12.8. Install a compatible NVIDIA driver. On Linux, [configure the NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) for Docker. On Windows, use Docker Desktop with the [WSL 2 backend](https://docs.docker.com/desktop/features/gpu/).
 
-1. Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
-2. `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build`
+### Enable NVIDIA for machine learning
 
-That overlay sets `rewind-ml` to the CUDA runtime (`WHISPER_DEVICE=cuda`). Weights stay in `./bin/models` and Ollama/vision binaries stay in `./bin/runtime` across rebuilds. From a development checkout, set `ML_RUNTIME=runtime-cuda` and `WHISPER_DEVICE=cuda` in `.env` and run `make up` — it includes the overlay automatically. The default compose file is CPU-only.
+Finish active jobs first. If you use Start Rewind, choose **7 Acceleration** and enter `gpu`. The launcher checks GPU access before downloading the image. Keep using the launcher to start and update this installation.
 
-## ML runtime (Ollama / vision)
+For a manual Docker Compose installation, follow these steps.
+
+1. Keep [hwaccel.ml.yml](../hwaccel.ml.yml) beside [docker-compose.yml](../docker-compose.yml). Both files ship in the ZIP.
+2. Add `ML_IMAGE_SUFFIX=-cuda` to `.env`. Compose uses that suffix to select both the image and the `ml-cuda` service in `hwaccel.ml.yml` through `extends`. Leave `REWIND_VERSION` unchanged. For example, `latest` selects `latest-cuda` and `0.3.0` selects `0.3.0-cuda`.
+3. Run `docker compose up -d rewind-ml` from the installation directory. Compose starts the storage helper as needed. Only the ML worker requests the GPU. The web server and export settings stay unchanged.
+
+### Verify the device
+
+For manual installations, run `docker compose exec rewind-ml nvidia-smi` to check that the worker sees the card. In **Models & processing**, scan hardware, select an installed model and run its inference test. Confirm that the result reports GPU use. A saved CPU preference can keep an individual model on CPU even when the worker has GPU access.
+
+To return to CPU, choose `cpu` in the launcher or remove `ML_IMAGE_SUFFIX` from your manual installation's `.env` and rerun `docker compose up -d rewind-ml`. Change any model explicitly pinned to CUDA back to CPU. Model files stay in `./bin/models`.
+
+Development builds use `ML_RUNTIME=runtime-cuda` and `make up`. The separate `docker-compose.gpu.yml` overlay also grants the web service GPU access for video encoding. You can leave that overlay out for published ML images.
+
+## ML runtime
+
+The ML image includes a pinned llama.cpp server for GGUF inference. See [Models & processing](models.md) for model choice, Qwen4, CPU and GPU support, catalogs and optional provider configuration.
 
 The `rewind-ml` image does not bake Ollama or the vision Python environment. On first start the worker downloads them into `RUNTIME_DIR` (compose maps `./bin/runtime`). Later starts reuse the stamp files in that directory. Whisper.cpp itself stays in the image because there is no official CUDA `whisper-cli` tarball.
 
@@ -87,7 +124,9 @@ The vision service runs inside `rewind-ml`. Compose sets `VISION_URL=http://rewi
 | Variable       | Default | Description |
 | -------------- | ------- | ----------- |
 | `VISION_URL`   | (compose) | Optional. HTTP endpoint for CLIP embeddings |
-| `VISION_TOKEN` | `ENCRYPTION_KEY` | Shared token for the vision HTTP API |
+| `VISION_TOKEN` | (required) | Bearer for the vision HTTP API. Not `ENCRYPTION_KEY` |
+| `DIARIZE_TOKEN` | (required) | Bearer for the diarization HTTP API. Not `ENCRYPTION_KEY` |
+| `AUDIO_EVENTS_TOKEN` | (required) | Bearer for the sound-event HTTP API. Not `ENCRYPTION_KEY` |
 | `VISION_DEVICE`| `cpu`   | `cpu` or `cuda` |
 
 ## Downloads and workers
@@ -115,6 +154,9 @@ Default paths (relative to project directory):
 | `./bin/exports`           | Exported clips                                |
 | `./bin/fonts`             | Downloaded Google Fonts (TTF) for titles/captions |
 | `./bin/models/whisper`    | Whisper GGML weights                          |
+| `./bin/models/gguf`       | GGUF files, projector, history and downloads |
+| `./bin/model-secrets`     | Private provider credentials, mounted read-only |
+| `./bin/model-catalog`     | Optional local catalog, mounted read-only |
 | `./bin/models/ollama`     | Ollama model blobs                            |
 | `./bin/models/vision`     | Vision/CLIP weights                           |
 | `./bin/runtime`           | Ollama binaries + vision Python venv (first start) |
@@ -128,10 +170,25 @@ These are configured through the web UI at `/admin` after logging in as an admin
 
 | Setting              | Description                                                                                                                                                    |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Registration enabled | Allow new users to create accounts                                                                                                                             |
+| Registration enabled | Allow new users to create accounts. Turns off when the first admin is created with the setup token. An admin can turn it back on. |
 | Export storage limit | Maximum total size for exported clips (e.g., `10G`, `500M`). Oldest exports are cleaned up automatically when the limit is reached. Leave blank for unlimited. |
 | Admin emails         | Comma-separated list of email addresses that are automatically granted admin access on registration                                                            |
 | Runtime settings     | Worker counts, Whisper, vision, and model options applied live without restarting Compose                                      |
+| Curse word filter    | Admin → Processing & exports. Choose the speech filter level and edit individual words. See [YouTube speech filtering](#youtube-speech-filtering).     |
+
+### YouTube speech filtering
+
+When enabled, Rewind covers strong profanity and slurs in timed speech and masks matching subtitles. The English word groups are editorial defaults. Choose the level in **Admin → Processing & exports** or override it in **Stitch → Word censor**.
+
+| Coverage | Settings |
+| --- | --- |
+| Strong profanity and slurs | Leave both optional groups off. |
+| Also cover moderate language and abbreviations such as “shit” and “WTF” | Turn on **Include moderate words and abbreviations** (`censor.moderate`). |
+| Also cover mild words such as “hell” and “damn” | Turn on **Include mild and moderate words** (`censor.mild`). This includes the moderate group even if its switch is off. |
+
+Adding a word enables it individually. Removing it takes precedence over all groups. Cut's match filters only change timeline markers. Existing files stay unchanged. Re-render to apply changes, and check any missing word times before publishing. Use silence or a bleep when the original word needs to be unintelligible.
+
+[YouTube’s ad guidelines](https://support.google.com/youtube/answer/6162278?hl=en) treat spoken language, titles and thumbnails differently. Moderate speech can earn ads, but profanity in most sentences can limit them. Review titles, thumbnail text, other on-screen text and hateful context separately. [YouTube’s July 2025 update](https://support.google.com/youtube/answer/9725604?hl=en) allows ad eligibility even with strong language in the first seven seconds. Rewind uses the same filter throughout. Filtering does not guarantee monetization.
 
 ## Extensions
 
@@ -155,6 +212,8 @@ Run `docker compose up -d` and access via `http://<your-ip>:8080` from any devic
 
 ### Internet access
 
+Create the admin account with the setup token from `docker compose logs rewind` before the service is reachable from the internet. Registration turns off once that admin exists.
+
 Put Rewind behind a reverse proxy with HTTPS. Recommended options:
 
 - [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (easiest, no port forwarding needed)
@@ -162,14 +221,18 @@ Put Rewind behind a reverse proxy with HTTPS. Recommended options:
 - [Nginx](https://nginx.org/)
 - [Traefik](https://traefik.io/)
 
-WebRTC media uses UDP `50000-50100` on the `rewind` service. Forward that range if remote hosts need to publish camera/mic.
+WebRTC media uses UDP `40000-40100` on the `rewind` service. Forward that range if remote hosts need to publish camera/mic.
 
-### Backups
+### Installation data
 
-Regularly back up:
-
-1. **Database** - use `pg_dump` or a scheduled backup container
-2. **Video files** - the `./bin/download` directory
-3. **Environment file** - your `.env` (contains encryption keys)
+Keep your existing `.env` and data directories when you update Rewind. The default Compose setup stores recordings in `./bin/download` and [Creative uploads](creative.md#storage-and-dependencies) in `./bin/exports/.creative`. If you selected a different recording folder, keep that drive connected.
 
 The `ENCRYPTION_KEY` is critical. If you lose it, encrypted data (cookies, tokens) cannot be recovered.
+
+## Verified upload cleanup
+
+Set `REWIND_CLEAN_VERIFIED_UPLOADS=true` to enable the Linux encoder's daily sweep at 03:00 UTC. It is off by default. Restart the encoder after changing it.
+
+The sweep removes only local Stitch MP4s uploaded more than 14 days ago. It checks YouTube using the channel owner's credentials and requires a public, processed, successful upload with matching file size. It skips changed files, additional hard links, scheduled releases, holds, calendar links and project or job references. Missing videos and verification failures keep the file. Source media, posters, projects, upload history and YouTube videos are preserved. YouTube transcodes uploads, so keep independent backups if you need the original export.
+
+The worker stages files in the same directory with a `.rewind-retiring` suffix until the database commits. If interrupted, the next sweep checks the durable records before restoring or removing staged files. Leave these files in place for recovery.

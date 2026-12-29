@@ -134,6 +134,9 @@ func (s *Store) Put(ctx context.Context, in PutInput) (Page, error) {
 	if err != nil && !missing {
 		return Page{}, err
 	}
+	if !missing && existing.Status == StatusArchived {
+		return Page{}, ErrDeleted
+	}
 
 	var (
 		page     *db.WikiPage
@@ -218,6 +221,24 @@ func (s *Store) Put(ctx context.Context, in PutInput) (Page, error) {
 			return Page{}, err
 		}
 	}
+
+	current := ""
+	if existing != nil {
+		current = existing.Status
+	}
+	status := NextStatus(current, page.Body, page.UpdatedBy)
+	if in.ForceStatus != "" {
+		status = in.ForceStatus
+	}
+	nights, stitches, stamps, links := BodyStats(page.Body)
+	if err := sqlcQueries(tx).StorePutArgs(ctx, status, nights, stitches, stamps, links, tenant, page.Tree, page.Slug); err != nil {
+		return Page{}, err
+	}
+	page.Status = status
+	page.Nights = int32(nights)
+	page.StitchLinks = int32(stitches)
+	page.TimestampCount = int32(stamps)
+	page.WikiLinkCount = int32(links)
 
 	if err := tx.Commit(ctx); err != nil {
 		return Page{}, err
@@ -434,11 +455,29 @@ func (s *Store) decorate(ctx context.Context, p Page) (Page, error) {
 }
 
 func pageFromRow(r *db.WikiPage) Page {
-	return Page{
+	if r == nil {
+		return Page{}
+	}
+	p := Page{
 		Tree: r.Tree, Slug: r.Slug, Title: r.Title, Body: r.Body,
 		Revision: r.Revision, CreatorID: r.CreatorID, ChannelID: r.ChannelID,
 		UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt.Time,
+		Status: r.Status, Hidden: r.Hidden,
+		WindowCount: int(r.WindowCount), ChannelCount: int(r.ChannelCount),
+		EpisodeCount: int(r.EpisodeCount), TopChannel: r.TopChannel,
+		TopChannelCount: int(r.TopChannelCount),
+		Nights:          int(r.Nights), StitchLinks: int(r.StitchLinks),
+		TimestampCount: int(r.TimestampCount), WikiLinkCount: int(r.WikiLinkCount),
+		WeakCount: int(r.WeakCount), ConfidentCount: int(r.ConfidentCount),
+		RuntimeSeconds: int(r.RuntimeSeconds),
 	}
+	if r.LastMomentAt.Valid {
+		p.LastMomentAt = r.LastMomentAt.Time
+	}
+	if r.SampleTitles != "" {
+		p.SampleTitles = strings.Split(r.SampleTitles, "\n")
+	}
+	return p
 }
 
 func pagesFromRows(rows []*db.WikiPage) []Page {

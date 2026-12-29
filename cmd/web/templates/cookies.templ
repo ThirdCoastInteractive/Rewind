@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/db"
 	"time"
 )
@@ -37,7 +38,10 @@ templ CookiesContent(cookies []*db.GetUserCookiesRow) {
 				<i class="fa-sharp fa-solid fa-file-lines mx-auto text-neutral-600 mb-4 text-6xl" aria-hidden="true"></i>
 				<h2 class="text-xl font-semibold text-neutral-300 mb-2">No cookies found</h2>
 				<p class="text-neutral-400 mb-4">You haven't uploaded any cookies yet.</p>
-				<a href="/settings" class="text-primary hover:opacity-80">Go to Settings to upload cookies →</a>
+				<a href="/settings" class="text-primary hover:opacity-80">
+					Go to Settings to upload cookies
+					@components.Icon("arrow-right", "ml-1")
+				</a>
 			</div>
 		} else {
 			<div class="bg-neutral-800 border border-neutral-700 rounded-lg p-6 mb-4">
@@ -65,9 +69,9 @@ templ CookiesContent(cookies []*db.GetUserCookiesRow) {
 						<tbody class="divide-y divide-neutral-700">
 							for i, cookie := range cookies {
 								<tr class={ templ.KV("bg-neutral-850", i%2 == 0), "hover:bg-neutral-750 transition-colors" }>
-									<td class="px-4 py-3 font-mono text-xs text-neutral-300">{ cookie.Domain }</td>
-									<td class="px-4 py-3 font-mono text-xs text-primary">{ cookie.Name }</td>
-									<td class="px-4 py-3 font-mono text-xs text-neutral-400">{ cookie.Path }</td>
+									<td class="px-4 py-3 font-sans text-xs text-neutral-300">{ cookie.Domain }</td>
+									<td class="px-4 py-3 font-sans text-xs text-primary">{ cookie.Name }</td>
+									<td class="px-4 py-3 font-sans text-xs text-neutral-400">{ cookie.Path }</td>
 									<td class="px-4 py-3">
 										if cookie.Secure == "TRUE" {
 											<span class="inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-green-900/30 text-green-400 border border-green-700">
@@ -87,7 +91,7 @@ templ CookiesContent(cookies []*db.GetUserCookiesRow) {
 											<span class="text-neutral-500">Session</span>
 										}
 									</td>
-									<td class="px-4 py-3 font-mono text-xs text-neutral-500">
+									<td class="px-4 py-3 font-sans text-xs text-neutral-500">
 										<span class="inline-block max-w-xs truncate">•••••••••</span>
 										<span class="text-neutral-600 ml-1">(encrypted)</span>
 									</td>

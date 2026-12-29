@@ -15,7 +15,7 @@ import (
 )
 
 func TestDefaultContextModel(t *testing.T) {
-	if DefaultContextModel != "qwen3.8:27b" {
+	if DefaultContextModel != "huihui_ai/qwen3.5-abliterated:4b" {
 		t.Fatalf("default=%s", DefaultContextModel)
 	}
 	if DefaultContextModel == "gpt-oss-20b" {
@@ -303,6 +303,42 @@ func TestForJobSharesUnusable(t *testing.T) {
 	}
 }
 
+func TestPickInstalledExpiredUnusableRetriesPrimary(t *testing.T) {
+	prev := unusableTTL
+	unusableTTL = -time.Millisecond
+	t.Cleanup(func() { unusableTTL = prev })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"models": []map[string]string{{"name": "qwen3.8:27b", "digest": "d27"}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	o := &Ollama{BaseURL: srv.URL, HTTP: srv.Client()}
+	o.MarkUnusable("qwen3.8:27b", "llama-server process has terminated: signal: killed")
+	name, digest, err := PickInstalledModel(context.Background(), o, "qwen3.8:27b", nil)
+	if err != nil || name != "qwen3.8:27b" || digest != "d27" {
+		t.Fatalf("expired mark must retry primary, name=%s digest=%s err=%v", name, digest, err)
+	}
+}
+
+func TestForJobSharesExpiredUnusable(t *testing.T) {
+	prev := unusableTTL
+	unusableTTL = -time.Millisecond
+	t.Cleanup(func() { unusableTTL = prev })
+
+	o := &Ollama{Model: "qwen3.8:27b"}
+	job := o.ForJob("qwen3.8:27b")
+	job.MarkUnusable("qwen3.8:27b", "signal: killed")
+	if reason, ok := job.Unusable("qwen3.8:27b"); ok {
+		t.Fatalf("expired mark still dead on marker: %s", reason)
+	}
+	next := o.ForJob("qwen3.8:27b")
+	if reason, ok := next.Unusable("qwen3.8:27b"); ok {
+		t.Fatalf("expired mark still dead on ForJob copy: %s", reason)
+	}
+}
+
 func TestForJobSharesCanaryDigest(t *testing.T) {
 	var chats atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -368,5 +404,80 @@ func TestShareLoadedOneCanaryManyJobs(t *testing.T) {
 	}
 	if chats.Load() != 1 {
 		t.Fatalf("chats=%d want 1 canary for 8 jobs", chats.Load())
+	}
+}
+
+func TestUnloadDropsRunningModel(t *testing.T) {
+	var generate atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message": map[string]string{"role": "assistant", "content": `{"ok":true}`},
+			})
+		case "/api/ps":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]string{{"name": "huihui_ai/Qwen3.8-abliterated:27b"}},
+			})
+		case "/api/generate":
+			generate.Add(1)
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["model"] != "huihui_ai/Qwen3.8-abliterated:27b" || body["keep_alive"] != float64(0) {
+				t.Fatalf("unload body=%v", body)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			t.Fatalf("path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	o := &Ollama{BaseURL: srv.URL, HTTP: srv.Client()}
+	if err := o.Canary(context.Background(), "qwen3.8:27b", "sha256:hot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Unload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if generate.Load() != 1 {
+		t.Fatalf("generate=%d want 1", generate.Load())
+	}
+	if o.Resident() {
+		t.Fatal("unload must clear the resident model")
+	}
+}
+
+func TestUnloadSkipsIdleServer(t *testing.T) {
+	var generate atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message": map[string]string{"role": "assistant", "content": `{"ok":true}`},
+			})
+		case "/api/ps":
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
+		case "/api/generate":
+			generate.Add(1)
+			t.Fatal("idle server must not be asked to load")
+		default:
+			t.Fatalf("path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	o := &Ollama{BaseURL: srv.URL, HTTP: srv.Client()}
+	if err := o.Canary(context.Background(), "qwen3.8:27b", "sha256:hot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Unload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if generate.Load() != 0 {
+		t.Fatalf("generate=%d", generate.Load())
+	}
+	if o.Resident() {
+		t.Fatal("idle unload must clear the resident flag")
 	}
 }

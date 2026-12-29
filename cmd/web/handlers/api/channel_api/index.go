@@ -22,6 +22,7 @@ func HandleIndex(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Handl
 
 		var sig struct {
 			Filter string `json:"channelFilter"`
+			Sort   string `json:"channelSort"`
 		}
 		_ = datastar.ReadSignals(c.Request(), &sig)
 
@@ -29,9 +30,15 @@ func HandleIndex(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Handl
 		if f := strings.TrimSpace(sig.Filter); f != "" {
 			filter = &f
 		}
+		sort := strings.TrimSpace(sig.Sort)
+		switch sort {
+		case "storage", "name", "videos":
+		default:
+			sort = "videos"
+		}
 
 		ctx := c.Request().Context()
-		channels, err := dbc.Queries(ctx).ListChannels(ctx, filter)
+		channels, err := dbc.Queries(ctx).ListChannels(ctx, &db.ListChannelsParams{Filter: filter, Sort: sort})
 		if err != nil {
 			slog.Error("failed to list channels", "error", err)
 			channels = nil

@@ -67,13 +67,14 @@ func (q *Queries) GetYtdlpLogsForJob(ctx context.Context, jobID pgtype.UUID) ([]
 const getYtdlpLogsForJobPaginated = `-- name: GetYtdlpLogsForJobPaginated :many
 SELECT id, job_id, stream, message, created_at
 FROM ytdlp_logs
-WHERE job_id = $1
-ORDER BY created_at DESC, id DESC
-LIMIT $3 OFFSET $2
+WHERE job_id = $1 AND id < $2
+ORDER BY id DESC
+LIMIT $4 OFFSET $3
 `
 
 type GetYtdlpLogsForJobPaginatedParams struct {
 	JobID      pgtype.UUID `db:"job_id" json:"JobID"`
+	BeforeID   int64       `db:"before_id" json:"BeforeID"`
 	PageOffset int32       `db:"page_offset" json:"PageOffset"`
 	PageLimit  int32       `db:"page_limit" json:"PageLimit"`
 }
@@ -82,11 +83,16 @@ type GetYtdlpLogsForJobPaginatedParams struct {
 //
 //	SELECT id, job_id, stream, message, created_at
 //	FROM ytdlp_logs
-//	WHERE job_id = $1
-//	ORDER BY created_at DESC, id DESC
-//	LIMIT $3 OFFSET $2
+//	WHERE job_id = $1 AND id < $2
+//	ORDER BY id DESC
+//	LIMIT $4 OFFSET $3
 func (q *Queries) GetYtdlpLogsForJobPaginated(ctx context.Context, arg *GetYtdlpLogsForJobPaginatedParams) ([]*YtdlpLog, error) {
-	rows, err := q.db.Query(ctx, getYtdlpLogsForJobPaginated, arg.JobID, arg.PageOffset, arg.PageLimit)
+	rows, err := q.db.Query(ctx, getYtdlpLogsForJobPaginated,
+		arg.JobID,
+		arg.BeforeID,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -114,23 +120,28 @@ func (q *Queries) GetYtdlpLogsForJobPaginated(ctx context.Context, arg *GetYtdlp
 const getYtdlpLogsForJobSince = `-- name: GetYtdlpLogsForJobSince :many
 SELECT id, job_id, stream, message, created_at
 FROM ytdlp_logs
-WHERE job_id = $1 AND created_at > $2
-ORDER BY created_at ASC, id ASC
+WHERE job_id = $1 AND id > $2
+ORDER BY id ASC
+LIMIT $3
 `
 
 type GetYtdlpLogsForJobSinceParams struct {
-	JobID pgtype.UUID        `db:"job_id" json:"JobID"`
-	Since pgtype.Timestamptz `db:"since" json:"Since"`
+	JobID     pgtype.UUID `db:"job_id" json:"JobID"`
+	AfterID   int64       `db:"after_id" json:"AfterID"`
+	BatchSize int32       `db:"batch_size" json:"BatchSize"`
 }
 
-// GetYtdlpLogsForJobSince
+// GetYtdlpLogsForJobSince returns lines after after_id. The job page shows the
+// newest lines first, then opens this stream. Starting at zero replays the
+// download and makes a finished video look like it started over.
 //
 //	SELECT id, job_id, stream, message, created_at
 //	FROM ytdlp_logs
-//	WHERE job_id = $1 AND created_at > $2
-//	ORDER BY created_at ASC, id ASC
+//	WHERE job_id = $1 AND id > $2
+//	ORDER BY id ASC
+//	LIMIT $3
 func (q *Queries) GetYtdlpLogsForJobSince(ctx context.Context, arg *GetYtdlpLogsForJobSinceParams) ([]*YtdlpLog, error) {
-	rows, err := q.db.Query(ctx, getYtdlpLogsForJobSince, arg.JobID, arg.Since)
+	rows, err := q.db.Query(ctx, getYtdlpLogsForJobSince, arg.JobID, arg.AfterID, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}

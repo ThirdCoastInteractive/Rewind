@@ -1,0 +1,121 @@
+package templates
+
+import "thirdcoast.systems/rewind/cmd/web/templates/components"
+
+import "thirdcoast.systems/rewind/internal/transcription"
+
+type BackfillVideoRow = transcription.BackfillItem
+
+templ AdminTranscriptionBackfill(username string) {
+	@Layout("Word timings", username) {
+		@Container("wide") {
+			@components.AdminPageHeader("Word timings", "/admin")
+			<div
+				id="admin-word-timings"
+				class="max-w-2xl"
+				data-signals="{timingVideo:'',timingScope:'video',timingBusy:false,timingError:false}"
+				data-on:datastar-fetch="if(evt.detail.el?.matches('#timing-check, #timing-confirm')) { if(evt.detail.type === 'started') { $timingBusy = true; $timingError = false }; if(evt.detail.type === 'finished') $timingBusy = false; if(evt.detail.type === 'error') { $timingBusy = false; $timingError = true } }"
+			>
+				<p class="mb-4 text-sm text-muted">Check for missing word timings before queuing repairs. Alignment keeps the saved transcript text.</p>
+				<form id="timing-check" data-on:submit__prevent={ adminAlignMissingPost() } data-on:input="document.getElementById('word-align-preview').replaceChildren(); $timingError = false">
+					<fieldset class="grid gap-3 mb-4" data-attr:disabled="$timingBusy">
+						<label for="timing-scope">Check for gaps in</label>
+						<select id="timing-scope" data-bind="timingScope" class="rw-input w-full min-h-11 bg-surface text-sm border border-line px-3">
+							<option value="video">One video</option>
+							<option value="archive">Entire archive</option>
+						</select>
+						<div data-show="$timingScope === 'video'">
+							<label class="block mb-1" for="backfill-video-id">Video ID</label>
+							<input id="backfill-video-id" data-bind="timingVideo" class="w-full min-h-11 bg-surface border border-line px-3 text-sm" required data-attr:disabled="$timingScope !== 'video'" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" placeholder="UUID from the video URL" title="Enter the video UUID from the Library video URL"/>
+						</div>
+						<button class="btn-primary btn-md justify-self-start" type="submit">Check word timings</button>
+					</fieldset>
+				</form>
+				<p role="status" data-show="$timingBusy" style="display:none">Working…</p>
+				<p role="alert" data-show="$timingError" style="display:none">Could not complete the request. Check the video ID or review <a href="/admin/processing" class="underline">Processing</a> before trying again.</p>
+				<div id="word-align-preview" aria-live="polite"></div>
+			</div>
+		}
+	}
+}
+
+templ AdminWordAlignPreview(message string, offer bool, videoID string, all bool, videos []BackfillVideoRow) {
+	<div id="word-align-preview" aria-live="polite" class="border-t border-line pt-4 text-sm">
+		if all {
+			<h2 class="font-semibold mb-2">Entire archive</h2>
+		} else {
+			if len(videos) == 1 && videos[0].Title != "" {
+				<h2 class="font-semibold mb-2 break-words"><a href={ templ.SafeURL("/videos/" + videoID) } class="underline">{ videos[0].Title }</a></h2>
+			} else {
+				<h2 class="font-semibold mb-2 break-all">Video { videoID }</h2>
+			}
+			if len(videos) == 1 && !offer && videos[0].Status != "queued" && videos[0].Status != "error" {
+				<p class="text-muted mb-2">{ timingResultLabel(videos[0].Status) }</p>
+			}
+		}
+		if all || offer || len(videos) == 0 || videos[0].Status == "queued" || videos[0].Status == "error" {
+			<p>{ message }</p>
+		}
+		if offer {
+			<button id="timing-confirm" type="button" class="btn-primary btn-md mt-3" data-attr:disabled="$timingBusy" data-on:click={ adminAlignQueuePost(videoID, all) }>
+				if all {
+					Queue archive repairs
+				} else {
+					Queue video repair
+				}
+			</button>
+		}
+		<a href="/admin/processing" class="ml-2 underline">Processing</a>
+		if all && len(videos) > 0 {
+			<details class="mt-4">
+				<summary class="cursor-pointer py-2">Video details</summary>
+				@AdminWordTimingBackfillResult("", videos)
+			</details>
+		}
+	</div>
+}
+
+func timingResultLabel(status string) string {
+	switch status {
+	case "needs_word_timings":
+		return "Missing word timings"
+	case "current":
+		return "Timings complete"
+	case "ingest_in_progress":
+		return "Ingest in progress"
+	case "waiting_for_playable_media":
+		return "Waiting for media"
+	case "automation_hold":
+		return "Automation on hold"
+	case "invalid_transcript":
+		return "Unreadable captions"
+	case "no_transcript":
+		return "No saved transcript"
+	case "queued":
+		return "Queued"
+	case "error":
+		return "Could not queue"
+	default:
+		return status
+	}
+}
+
+templ AdminWordTimingBackfillResult(message string, videos []BackfillVideoRow) {
+	<div id="word-backfill-results" class="border-t border-line text-sm">
+		if message != "" {
+			<p class="my-2">{ message }</p>
+		}
+		for _, video := range videos {
+			<div class="flex flex-wrap justify-between gap-2 py-2 border-b border-line">
+				<a class="underline break-words min-w-0" href={ templ.SafeURL("/videos/" + video.VideoID) }>
+					if video.Title != "" {
+						{ video.Title }
+					} else {
+						{ video.VideoID }
+					}
+				</a>
+				<span class="text-muted">{ timingResultLabel(video.Status) }</span>
+			</div>
+		}
+	</div>
+}

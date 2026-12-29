@@ -2,3 +2,7 @@ CLAUDE.md export-ignore
 AGENTS.md export-ignore
 .grok export-ignore
 .claude export-ignore
+.codex export-ignore
+patches/go-sdk-v1.7.0-streamable.patch text eol=lf whitespace=-space-before-tab
+*.command text eol=lf
+scripts/*.sh text eol=lf

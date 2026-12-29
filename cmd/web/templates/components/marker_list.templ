@@ -17,7 +17,6 @@ type MarkerItem struct {
 }
 
 // MarkerList renders the full marker list, targeted by SSE (id="markers-list-inner").
-// Includes a hidden button for programmatic SSE re-render triggers.
 templ MarkerList(videoID string, markers []MarkerItem) {
 	<div id="markers-list-inner">
 		if len(markers) == 0 {
@@ -26,12 +25,6 @@ templ MarkerList(videoID string, markers []MarkerItem) {
 		for _, m := range markers {
 			@MarkerRow(videoID, m)
 		}
-		<!-- Hidden refresh trigger - JS can click this to re-render markers via SSE -->
-		<button
-			class="hidden"
-			data-markers-refresh
-			data-on:click={ fmt.Sprintf("@get('/api/videos/%s/markers/render')", videoID) }
-		></button>
 	</div>
 }
 
@@ -62,7 +55,8 @@ templ MarkerRow(videoID string, m MarkerItem) {
 			<button
 				type="button"
 				class="text-xs text-neutral-400 hover:text-neutral-200"
-				{ templ.Attributes{"onclick": fmt.Sprintf("fetch('/api/markers/%s',{method:'DELETE'}).then(()=>document.querySelector('[data-markers-refresh]')?.click())", m.ID)}... }
+				data-marker-delete={ m.ID }
+				data-on:click={ fmt.Sprintf("await @delete('/api/markers/%s'); document.dispatchEvent(new CustomEvent('rewind-markers-changed', {detail: %q}))", m.ID, videoID) }
 			>
 				Delete
 			</button>

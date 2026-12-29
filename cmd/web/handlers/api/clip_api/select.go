@@ -3,6 +3,7 @@ package clip_api
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/labstack/echo/v4"
 	"github.com/starfederation/datastar-go/datastar"
@@ -45,11 +46,17 @@ func HandleSelect(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		}
 
 		// Patch the inspector form with clip data
-		_ = sse.PatchElementTempl(
-			templates.ClipInspectorForm(clip),
-			datastar.WithSelector("[data-cut-clip-form]"),
-			datastar.WithModeReplace(),
-		)
+		readOnly := requireClipMutate(c, sm, q, clip, user) != nil
+		_ = sse.PatchSignals([]byte(fmt.Sprintf(`{"_selectedClipReadOnly":%t}`, readOnly)))
+		if readOnly {
+			_ = sse.PatchElementTempl(templates.ClipInspectorShared(clip), datastar.WithSelector("[data-cut-clip-form]"), datastar.WithModeReplace())
+		} else {
+			_ = sse.PatchElementTempl(
+				templates.ClipInspectorForm(clip),
+				datastar.WithSelector("[data-cut-clip-form]"),
+				datastar.WithModeReplace(),
+			)
+		}
 
 		// Inspector visibility is now driven by data-show="$_selectedClipId"
 		// on the template elements - no need for ExecuteScript to toggle classes.

@@ -1,0 +1,884 @@
+package templates
+
+import (
+	"fmt"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+// CreatorDesk is the working surface on a creator page.
+type CreatorDesk struct {
+	LoadError   string
+	ID          string
+	Tab         string
+	Query       string
+	Also        string
+	Or          string
+	Scope       string
+	ShowAlso    bool
+	ShowOr      bool
+	HasQuery    bool
+	FiltersOpen bool
+	Video       bool
+	Live        bool
+	Short       bool
+	Avails      []string
+	From        string
+	To          string
+	Groups      []CreatorGroup
+	Channels    []CreatorChip
+	Chart       []CreatorBar
+	ChartLabel  string
+	Hits        []CreatorHit
+	HitNote     string
+	Clusters    []CreatorCluster
+	Ask         string
+	Answer      string
+	AskErr      string
+	Totals      CreatorTotals
+	AllChannels bool
+	Share       string
+	Reset       string
+	SearchTab   string
+	DupTab      string
+	AskTab      string
+	DeclineTab  string
+	Decline     DeclineView
+}
+
+// DeclineView is the upload-month chart. Numbers are lifetime totals of the
+// videos uploaded that month, read from the stored rollup.
+type DeclineView struct {
+	Ready      bool
+	Note       string
+	ChartLabel string
+	Chart      []CreatorBar
+	Cards      []DeclineCard
+	ShortCards []DeclineCard
+	JSON       string
+	ChannelID  string
+}
+
+// DeclineCard is one overview figure.
+type DeclineCard struct {
+	Label  string `json:"label"`
+	Value  string `json:"value"`
+	Detail string `json:"detail"`
+}
+
+// CreatorGroup is one OR branch. Layers inside it are AND.
+type CreatorGroup struct {
+	ID     int
+	Layers []CreatorLayer
+}
+
+// CreatorLayer is one scoped include or exclude.
+type CreatorLayer struct {
+	Group   int
+	Scope   string
+	Query   string
+	Exclude bool
+}
+
+// CreatorChip toggles one of the creator's channels.
+type CreatorChip struct {
+	ID   string
+	Name string
+	On   bool
+	Href string
+}
+
+// CreatorBar is one column of the chart. Month is YYYY-MM when the bar can filter dates.
+type CreatorBar struct {
+	Label   string
+	Month   string
+	Count   int64
+	Height  int
+	Href    string
+	Text    string
+	Partial bool
+}
+
+func emptyChartLine(label string) string {
+	if label == "" {
+		return "Chart · no months in this window"
+	}
+	return label + " · no months in this window"
+}
+
+func deskBarText(bar CreatorBar) string {
+	if bar.Text != "" {
+		return bar.Text
+	}
+	return fmt.Sprintf("%d", bar.Count)
+}
+
+func deskChartStyle() string {
+	return "display:flex;align-items:flex-end;gap:6px;height:12.5rem;width:100%;max-width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;border-bottom:2px solid rgba(255,255,255,.15);padding:0 2px 4px;box-sizing:border-box"
+}
+
+func deskColStyle() string {
+	return "display:flex;flex-direction:column;align-items:center;justify-content:flex-end;flex:1 1 0;min-width:0;height:100%;gap:2px;color:inherit;text-decoration:none"
+}
+
+func deskTrackStyle(bar CreatorBar) string {
+	return "flex:1 1 auto;width:78%;max-width:none;min-width:0;min-height:0;display:flex;align-items:flex-end"
+}
+
+func deskBarFill(bar CreatorBar) string {
+	height := bar.Height
+	if height < 0 {
+		height = 0
+	}
+	if height > 100 {
+		height = 100
+	}
+	style := fmt.Sprintf("height:%d%%;width:100%%", height)
+	if height > 0 {
+		style += ";min-height:2px"
+	}
+	if bar.Partial {
+		return style + ";background:repeating-linear-gradient(-45deg,#fff,#fff 2px,rgba(255,255,255,.45) 2px,rgba(255,255,255,.45) 4px)"
+	}
+	return style + ";background:#fff"
+}
+
+func declineShortsReady(cards []DeclineCard) bool {
+	if len(cards) < 3 {
+		return false
+	}
+	return cards[2].Value != "" && cards[2].Value != "—" && cards[2].Value != "0"
+}
+
+func deskOn(list []string, name string) bool {
+	for _, item := range list {
+		if item == name {
+			return true
+		}
+	}
+	return false
+}
+
+// CreatorHit is one search result. Quote is the matching line, with On marking the query words.
+type CreatorHit struct {
+	Title   string
+	Channel string
+	When    string
+	Snippet string
+	Quote   []CreatorMark
+	Href    string
+	Time    string
+}
+
+// CreatorMark is one slice of a quote.
+type CreatorMark struct {
+	Text string
+	On   bool
+}
+
+// CreatorCluster is one duplicate group.
+type CreatorCluster struct {
+	Members []CreatorHit
+}
+
+// CreatorTotals are stored rollup sums from one scope snapshot.
+type CreatorTotals struct {
+	Videos      int64
+	Transcripts int64
+	Files       int64
+	Coverage    string
+	Status      string
+	Refreshed   string
+	SourceNote  string
+	Feeds       string
+}
+
+func deskTabClass(on bool) string {
+	if on {
+		return "btn-primary btn-sm"
+	}
+	return "ghost-btn-sm"
+}
+
+func deskPressed(on bool) string {
+	if on {
+		return "true"
+	}
+	return "false"
+}
+
+templ deskKept(d CreatorDesk) {
+	for _, group := range d.Groups {
+		for _, layer := range group.Layers {
+			if layer.Query == "" {
+				continue
+			}
+			<input type="hidden" name="lq" value={ layer.Query }/>
+			<input type="hidden" name="ls" value={ layer.Scope }/>
+			<input type="hidden" name="lg" value={ fmt.Sprintf("%d", layer.Group) }/>
+			if layer.Exclude {
+				<input type="hidden" name="lx" value="1"/>
+			} else {
+				<input type="hidden" name="lx" value="0"/>
+			}
+		}
+	}
+	if d.From != "" {
+		<input type="hidden" name="from" value={ d.From }/>
+	}
+	if d.To != "" {
+		<input type="hidden" name="to" value={ d.To }/>
+	}
+	if d.Video {
+		<input type="hidden" name="format" value="video"/>
+	}
+	if d.Live {
+		<input type="hidden" name="format" value="livestream"/>
+	}
+	if d.Short {
+		<input type="hidden" name="format" value="short"/>
+	}
+	for _, avail := range d.Avails {
+		<input type="hidden" name="avail" value={ avail }/>
+	}
+	if !d.AllChannels {
+		for _, chip := range d.Channels {
+			if chip.On {
+				<input type="hidden" name="ch" value={ chip.ID }/>
+			}
+		}
+	}
+}
+
+templ deskScope(selected string) {
+	<select class="form-select" name="ls" aria-label="Scope">
+		<option value="spoken" selected?={ selected == "" || selected == "spoken" }>Spoken</option>
+		<option value="chat" selected?={ selected == "chat" }>Live chat</option>
+		<option value="title" selected?={ selected == "title" }>Title</option>
+		<option value="description" selected?={ selected == "description" }>Description</option>
+		<option value="tags" selected?={ selected == "tags" }>Tags</option>
+	</select>
+}
+
+templ deskHits(hits []CreatorHit) {
+	if len(hits) == 0 {
+		{{ return }}
+	}
+	<div class="border-2 border-white/10 divide-y-2 divide-white/10 mt-3">
+		for _, hit := range hits {
+			<div class="px-3 py-3">
+				if len(hit.Quote) > 0 {
+					<a href={ templ.SafeURL(hit.Href) } class="desk-quote">
+						for _, part := range hit.Quote {
+							if part.On {
+								<mark>{ part.Text }</mark>
+							} else {
+								{ part.Text }
+							}
+						}
+					</a>
+				}
+				if hit.Snippet != hit.Title {
+					<div class="flex items-baseline justify-between gap-3 mt-1">
+						<a href={ templ.SafeURL(hit.Href) } class="font-sans text-xs text-white/70 hover:underline min-w-0 truncate">{ hit.Title }</a>
+						if hit.Time != "" {
+							<a href={ templ.SafeURL(hit.Href) } class="font-sans text-xs text-white/60 shrink-0">{ hit.Time }</a>
+						}
+					</div>
+				}
+				<div class="font-sans text-xs text-white/40">{ hit.Channel }{ " · " }{ hit.When }</div>
+			</div>
+		}
+	</div>
+}
+
+templ deskChart(label string, bars []CreatorBar) {
+	if len(bars) == 0 {
+		<p class="mt-4 border-2 border-white/10 px-3 py-2 font-sans text-sm text-white/50">{ emptyChartLine(label) }</p>
+		{{ return }}
+	}
+	if label != "" {
+		<p class="font-sans text-xs text-white/40 mt-4 mb-2">{ label }</p>
+	}
+	<div class="desk-chart" style={ deskChartStyle() } role="img" aria-label={ label }>
+		for _, bar := range bars {
+			@deskBarCol(bar)
+		}
+	</div>
+}
+
+templ deskBarCol(bar CreatorBar) {
+	if bar.Href != "" {
+		<a class="desk-col" style={ deskColStyle() } href={ templ.SafeURL(bar.Href) }>
+			@deskBarInner(bar)
+		</a>
+	} else {
+		<div class="desk-col" style={ deskColStyle() }>
+			@deskBarInner(bar)
+		</div>
+	}
+}
+
+templ deskBarInner(bar CreatorBar) {
+	<div class="desk-count" style="font-size:12px">{ deskBarText(bar) }</div>
+	<div class="desk-track" style={ deskTrackStyle(bar) }><div class="desk-bar" style={ deskBarFill(bar) }></div></div>
+	<div class="desk-label" style="font-size:12px">{ bar.Label }</div>
+}
+
+templ creatorDesk(d CreatorDesk) {
+	<section class="creator-desk" aria-label="Analyzer" data-creator-desk-path={ "/creators/" + d.ID } data-creator-desk-tab={ d.Tab }>
+		<button type="button" hidden data-creator-desk-request data-on:creator-desk-request="@get(el.dataset.url, {headers:{'X-Rewind-Creator-Desk':'true', 'X-Rewind-Creator-Tab':el.closest('[data-creator-desk-tab]').dataset.creatorDeskTab}, filterSignals:{include:/^$/}, retry:'never'})"></button>
+		<p role="status" data-creator-desk-status class="text-muted"></p>
+		@CreatorDeskTabs(d)
+		@CreatorDeskPanel(d)
+		@deskBoot()
+		@CreatorDeskTotals(d)
+	</section>
+}
+
+script deskBoot() {
+	var script = document.currentScript
+	var root = script && script.closest(".creator-desk")
+	if (!root || root.getAttribute("data-desk-ready") == "1") {
+		return
+	}
+	root.setAttribute("data-desk-ready", "1")
+	var searchForm = root.querySelector(".creator-search")
+	if (searchForm) {
+		searchForm.addEventListener("submit", function() {
+			var rows = searchForm.querySelectorAll(".desk-layer")
+			for (var i = rows.length - 1; i >= 0; i--) {
+				var field = rows[i].querySelector("input[name=lq]")
+				if (field && !field.value.trim()) {
+					rows[i].remove()
+				}
+			}
+			var dates = searchForm.querySelectorAll("input[type=date]")
+			for (var d = 0; d < dates.length; d++) {
+				if (!dates[d].value) {
+					dates[d].disabled = true
+				}
+			}
+		})
+	}
+	root.addEventListener("click", function(event) {
+		var target = event.target
+		if (!target || !target.closest) {
+			return
+		}
+		var addLayer = target.closest("[data-add-layer]")
+		if (addLayer) {
+			if (root.querySelectorAll(".desk-layer").length >= 6) {
+				return
+			}
+			var group = addLayer.closest(".desk-group")
+			var row = group && group.querySelector(".desk-layer")
+			if (!row) {
+				return
+			}
+			var copy = row.cloneNode(true)
+			var input = copy.querySelector("input[name=lq]")
+			if (input) {
+				input.value = ""
+			}
+			var mode = copy.querySelector("select[name=lx]")
+			if (mode) {
+				mode.value = "0"
+			}
+			group.insertBefore(copy, addLayer)
+			if (input) {
+				input.focus()
+			}
+			return
+		}
+		var addGroup = target.closest("[data-add-group]")
+		if (addGroup) {
+			if (root.querySelectorAll(".desk-layer").length >= 6) {
+				return
+			}
+			var groups = root.querySelectorAll(".desk-group")
+			var last = groups[groups.length - 1]
+			if (!last) {
+				return
+			}
+			var nextGroup = last.cloneNode(true)
+			var rows = nextGroup.querySelectorAll(".desk-layer")
+			for (var i = rows.length - 1; i >= 1; i--) {
+				rows[i].remove()
+			}
+			var fresh = nextGroup.querySelector("input[name=lq]")
+			if (fresh) {
+				fresh.value = ""
+			}
+			var freshMode = nextGroup.querySelector("select[name=lx]")
+			if (freshMode) {
+				freshMode.value = "0"
+			}
+			var max = 0
+			var hidden = root.querySelectorAll("input[name=lg]")
+			for (var h = 0; h < hidden.length; h++) {
+				var n = parseInt(hidden[h].value, 10)
+				if (n > max) {
+					max = n
+				}
+			}
+			var own = nextGroup.querySelectorAll("input[name=lg]")
+			for (var g = 0; g < own.length; g++) {
+				own[g].value = String(max + 1)
+			}
+			last.parentNode.insertBefore(nextGroup, last.nextSibling)
+			if (fresh) {
+				fresh.focus()
+			}
+			return
+		}
+		var remove = target.closest("[data-remove-layer]")
+		if (remove) {
+			var layer = remove.closest(".desk-layer")
+			var box = layer && layer.closest(".desk-group")
+			if (!layer || !box) {
+				return
+			}
+			if (root.querySelectorAll(".desk-layer").length <= 1) {
+				var only = layer.querySelector("input[name=lq]")
+				if (only) {
+					only.value = ""
+					only.focus()
+				}
+				return
+			}
+			layer.remove()
+			if (!box.querySelector(".desk-layer")) {
+				box.remove()
+			}
+			return
+		}
+		var share = target.closest("[data-share]")
+		if (share && navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(window.location.href).then(function() {
+				share.textContent = "Copied"
+			})
+		}
+	})
+}
+
+script deskDecline() {
+	var script = document.currentScript
+	var root = script && script.closest("[data-decline]")
+	if (!root || root.getAttribute("data-decline-ready") == "1") {
+		return
+	}
+	root.setAttribute("data-decline-ready", "1")
+	var node = root.querySelector("[data-decline-json]")
+	if (!node) {
+		return
+	}
+	var data
+	try {
+		data = JSON.parse(node.textContent)
+	} catch (err) {
+		return
+	}
+	var format = "long"
+	var metric = "views"
+	var range = "24"
+	root.addEventListener("creator-desk-updated", function() {
+		var fresh = root.querySelector("[data-decline-json]")
+		if (!fresh) {
+			return
+		}
+		try {
+			data = JSON.parse(fresh.textContent || "{}")
+			drawCards()
+			drawChart()
+		} catch (err) {}
+	})
+	function blockFor(name) {
+		if (name == "short") {
+			return data.short
+		}
+		if (name == "both") {
+			return data.both
+		}
+		return data.long
+	}
+	function packFor(block, name) {
+		if (name == "avg") {
+			return { n: block.avg, t: block.avgText }
+		}
+		if (name == "length") {
+			return { n: block.length, t: block.lengthText }
+		}
+		if (name == "uploads") {
+			return { n: block.uploads, t: block.uploadsText }
+		}
+		if (name == "likes") {
+			return { n: block.likes, t: block.likesText }
+		}
+		return { n: block.views, t: block.viewsText }
+	}
+	function windowOf() {
+		var block = blockFor(format)
+		var pack = packFor(block, metric)
+		var end = data.months.length
+		var start = 0
+		if (range == "12") {
+			start = end - 12
+		} else if (range == "24") {
+			start = end - 24
+		}
+		if (start < 0) {
+			start = 0
+		}
+		while (start < end - 1 && !(pack.n[start] > 0)) {
+			start++
+		}
+		return { start: start, end: end, pack: pack }
+	}
+	function drawChart() {
+		var chart = root.querySelector("[data-decline-chart]")
+		if (!chart) {
+			return
+		}
+		var win = windowOf()
+		var max = 1
+		for (var i = win.start; i < win.end; i++) {
+			var value = win.pack.n[i] || 0
+			if (value > max) {
+				max = value
+			}
+		}
+		var html = ""
+		for (var i = win.start; i < win.end; i++) {
+			var value = win.pack.n[i] || 0
+			var height = 0
+			if (value > 0) {
+				height = Math.floor(value * 100 / max)
+				if (height < 4) {
+					height = 4
+				}
+			}
+			var text = (win.pack.t && win.pack.t[i]) || String(value)
+			var label = data.labels[i] || ""
+			var partial = data.current && data.months[i] === data.current
+			var barStyle = "width:100%;height:" + height + "%"
+			if (height > 0) {
+				barStyle += ";min-height:2px"
+			}
+			if (partial) {
+				barStyle += ";background:repeating-linear-gradient(-45deg,#fff,#fff 2px,rgba(255,255,255,.45) 2px,rgba(255,255,255,.45) 4px)"
+			} else {
+				barStyle += ";background:#fff"
+			}
+			html += '<div class="desk-col" style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;flex:1 1 0;min-width:0;height:100%;gap:2px"><div class="desk-count" style="flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis">' + escapeText(text) + '</div><div class="desk-track" style="flex:1 1 auto;width:78%;max-width:none;min-width:0;min-height:0;display:flex;align-items:flex-end"><div class="desk-bar" style="' + barStyle + '"></div></div><div class="desk-label" style="flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis">' + escapeText(label) + "</div></div>"
+		}
+		chart.innerHTML = html
+		var caption = (data.metricLabels && data.metricLabels[metric]) || ""
+		var cap = root.querySelector("[data-decline-label]")
+		if (cap) {
+			cap.textContent = caption
+		}
+		chart.setAttribute("aria-label", caption)
+	}
+	function drawCards() {
+		var box = root.querySelector("[data-decline-cards]")
+		if (!box || !data.cards || !data.cards[format]) {
+			return
+		}
+		var list = data.cards[format][range] || []
+		var cards = box.querySelectorAll("[data-decline-card]")
+		for (var i = 0; i < cards.length && i < list.length; i++) {
+			var label = cards[i].querySelector("[data-card-label]")
+			var value = cards[i].querySelector("[data-card-value]")
+			var detail = cards[i].querySelector("[data-card-detail]")
+			if (label) {
+				label.textContent = list[i].label || ""
+			}
+			if (value) {
+				value.textContent = list[i].value || ""
+			}
+			if (detail) {
+				detail.textContent = list[i].detail || ""
+			}
+		}
+	}
+	function press(nodes, chosen) {
+		for (var i = 0; i < nodes.length; i++) {
+			nodes[i].setAttribute("aria-pressed", nodes[i] == chosen ? "true" : "false")
+		}
+	}
+	function escapeText(value) {
+		return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+	}
+	root.addEventListener("click", function(event) {
+		var target = event.target
+		if (!target || !target.closest) {
+			return
+		}
+		var button = target.closest("[data-decline-format], [data-decline-metric], [data-decline-range]")
+		if (!button || !root.contains(button)) {
+			return
+		}
+		if (button.hasAttribute("data-decline-format")) {
+			format = button.getAttribute("data-decline-format")
+			press(root.querySelectorAll("[data-decline-format]"), button)
+			drawCards()
+			drawChart()
+			return
+		}
+		if (button.hasAttribute("data-decline-metric")) {
+			metric = button.getAttribute("data-decline-metric")
+			press(root.querySelectorAll("[data-decline-metric]"), button)
+			drawChart()
+			return
+		}
+		range = button.getAttribute("data-decline-range")
+		press(root.querySelectorAll("[data-decline-range]"), button)
+		drawCards()
+		drawChart()
+	})
+}
+
+templ CreatorDeskSearchResults(d CreatorDesk) {
+	<div id="creator-desk-results">
+		if len(d.Channels) > 1 {
+			<div class="flex items-center gap-2 flex-wrap mt-3">
+				for _, chip := range d.Channels {
+					<a href={ templ.SafeURL(chip.Href) } class="desk-chip" aria-pressed={ deskPressed(chip.On) }>{ chip.Name }</a>
+				}
+			</div>
+		}
+		@deskChart(d.ChartLabel, d.Chart)
+		if d.HitNote != "" {
+			<p class="font-sans text-sm text-white/50 mt-4">{ d.HitNote }</p>
+		}
+		@deskHits(d.Hits)
+		if d.Share != "" && d.HasQuery {
+			<p class="font-sans text-xs text-white/30 mt-3 break-all">{ d.Share }</p>
+		}
+	</div>
+}
+
+templ CreatorDeskTotals(d CreatorDesk) {
+	<div id="creator-desk-totals" class="creator-stats mt-4">
+		<div class="creator-stat">
+			<div class="creator-stat-label">Videos</div>
+			<div class="creator-stat-value">{ fmt.Sprintf("%d", d.Totals.Videos) }</div>
+		</div>
+		<div class="creator-stat">
+			<div class="creator-stat-label">Transcripts</div>
+			<div class="creator-stat-value">{ fmt.Sprintf("%d", d.Totals.Transcripts) }</div>
+		</div>
+		<div class="creator-stat">
+			<div class="creator-stat-label">Files</div>
+			<div class="creator-stat-value">{ fmt.Sprintf("%d", d.Totals.Files) }</div>
+		</div>
+		<div class="creator-stat">
+			<div class="creator-stat-label">Coverage</div>
+			<div class="creator-stat-value">{ d.Totals.Coverage }</div>
+		</div>
+	</div>
+	if d.Totals.SourceNote != "" {
+		<p class="font-sans text-xs text-white/40 mt-2">{ d.Totals.SourceNote }</p>
+	}
+	if d.Totals.Feeds != "" {
+		<p class="font-sans text-xs text-white/40">{ d.Totals.Feeds }</p>
+	}
+}
+
+templ CreatorDeskDeclineResults(d CreatorDesk) {
+	<div id="creator-desk-results">
+		if len(d.Channels) > 1 {
+			<div class="flex items-center gap-2 flex-wrap mt-3 mb-3">
+				for _, chip := range d.Channels {
+					<a href={ templ.SafeURL(chip.Href) } class="desk-chip" aria-pressed={ deskPressed(chip.On) }>{ chip.Name }</a>
+				}
+			</div>
+		}
+		if d.Decline.Ready {
+			<div class="desk-decline-cards" data-decline-cards>
+				for _, card := range d.Decline.Cards {
+					<div class="desk-decline-card" data-decline-card>
+						<div class="creator-stat-label" data-card-label>{ card.Label }</div>
+						<div class="creator-stat-value" data-card-value>{ card.Value }</div>
+						<div class="font-sans text-xs text-white/40 mt-1" data-card-detail>{ card.Detail }</div>
+					</div>
+				}
+			</div>
+			<p class="font-sans text-xs text-white/40 mt-4 mb-2" data-decline-label>{ d.Decline.ChartLabel }</p>
+			if len(d.Decline.Chart) == 0 {
+				<p class="mt-4 border-2 border-white/10 px-3 py-2 font-sans text-sm text-white/50">Lifetime views on uploads · no months in this window</p>
+			} else {
+				<div class="desk-chart" style={ deskChartStyle() } data-decline-chart role="img" aria-label={ d.Decline.ChartLabel }>
+					for _, bar := range d.Decline.Chart {
+						@deskBarCol(bar)
+					}
+				</div>
+			}
+			<div hidden data-decline-json>{ d.Decline.JSON }</div>
+		}
+	</div>
+}
+
+templ CreatorDeskTabs(d CreatorDesk) {
+	<div id="creator-desk-tabs" class="flex items-center gap-2 flex-wrap mb-3">
+		<a href={ templ.SafeURL(d.SearchTab) } class={ deskTabClass(d.Tab == "search") }>Search</a>
+		<a href={ templ.SafeURL(d.DupTab) } class={ deskTabClass(d.Tab == "duplicates") }>Duplicates</a>
+		<a href={ templ.SafeURL(d.AskTab) } class={ deskTabClass(d.Tab == "ask") }>Ask</a>
+		<a href={ templ.SafeURL(d.DeclineTab) } class={ deskTabClass(d.Tab == "decline") }>Decline</a>
+		if d.Totals.Refreshed != "" {
+			<span class="font-sans text-xs text-white/40 ml-auto">Updated { d.Totals.Refreshed }</span>
+		}
+	</div>
+}
+
+templ CreatorDeskSearchForm(d CreatorDesk) {
+	<form method="GET" action={ templ.SafeURL("/creators/" + d.ID) } id="creator-desk-search-form" class="creator-search">
+		<input type="hidden" name="tab" value="search"/>
+		if !d.AllChannels {
+			for _, chip := range d.Channels {
+				if chip.On {
+					<input type="hidden" name="ch" value={ chip.ID }/>
+				}
+			}
+		}
+		<p class="font-sans text-xs text-white/40 mb-2">Layers in one group all have to match. Another group matches on its own. Exclude removes a match.</p>
+		for _, group := range d.Groups {
+			<div class="desk-group">
+				for _, layer := range group.Layers {
+					<div class="desk-layer">
+						@components.SearchField("", "Layer", "A word or \"a phrase\"", layer.Query, templ.Attributes{"name": "lq", "class": "w-full"})
+						@deskScope(layer.Scope)
+						<select class="form-select" name="lx" aria-label="Include or exclude">
+							<option value="0" selected?={ !layer.Exclude }>Include</option>
+							<option value="1" selected?={ layer.Exclude }>Exclude</option>
+						</select>
+						<input type="hidden" name="lg" value={ fmt.Sprintf("%d", layer.Group) }/>
+						@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-remove-layer": ""}) {
+							{ "Remove" }
+						}
+					</div>
+				}
+				@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-add-layer": ""}) {
+					{ "Add layer" }
+				}
+			</div>
+		}
+		<div class="desk-tools">
+			@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-add-group": ""}) {
+				{ "Add group" }
+			}
+			@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm"}, nil) {
+				{ "Search" }
+			}
+			@components.LinkButtonWithOptions(d.Reset, components.ButtonOptions{Variant: "ghost", Size: "sm"}, nil) {
+				{ "Reset" }
+			}
+			if d.HasQuery {
+				@components.ButtonWithOptions(components.ButtonOptions{Variant: "ghost", Size: "sm"}, templ.Attributes{"data-share": ""}) {
+					{ "Share" }
+				}
+			}
+		</div>
+		<details class="desk-filters" open?={ d.FiltersOpen }>
+			<summary class="ghost-btn-sm">Filters</summary>
+			<div class="flex items-center gap-2 flex-wrap mt-2">
+				<label class="desk-check"><input type="checkbox" name="format" value="video" checked?={ d.Video }/> Videos</label>
+				<label class="desk-check"><input type="checkbox" name="format" value="livestream" checked?={ d.Live }/> Livestreams</label>
+				<label class="desk-check"><input type="checkbox" name="format" value="short" checked?={ d.Short }/> Shorts</label>
+				<label class="desk-check"><input type="checkbox" name="avail" value="public" checked?={ deskOn(d.Avails, "public") }/> Public</label>
+				<label class="desk-check"><input type="checkbox" name="avail" value="unlisted" checked?={ deskOn(d.Avails, "unlisted") }/> Unlisted</label>
+				<label class="desk-check"><input type="checkbox" name="avail" value="members_only" checked?={ deskOn(d.Avails, "members_only") }/> Members</label>
+				<label class="desk-check"><input type="checkbox" name="avail" value="private" checked?={ deskOn(d.Avails, "private") }/> Private</label>
+				<label class="desk-check"><input type="checkbox" name="avail" value="deleted" checked?={ deskOn(d.Avails, "deleted") }/> Deleted</label>
+				<label class="font-sans text-xs text-white/50">From <input class="form-input" type="date" name="from" value={ d.From }/></label>
+				<label class="font-sans text-xs text-white/50">To <input class="form-input" type="date" name="to" value={ d.To }/></label>
+			</div>
+		</details>
+	</form>
+}
+
+templ CreatorDeskPanel(d CreatorDesk) {
+	<div id="creator-desk-panel">
+		if d.Tab == "duplicates" {
+			if len(d.Clusters) == 0 {
+				<p class="font-sans text-sm text-white/50">No duplicate transcripts across these channels yet.</p>
+			} else {
+				<div class="space-y-3" data-creator-desk-form>
+					for _, cluster := range d.Clusters {
+						<div class="border-2 border-white/10 divide-y-2 divide-white/10">
+							for _, member := range cluster.Members {
+								<a href={ templ.SafeURL(member.Href) } class="block px-3 py-2 hover:bg-white/[0.03]">
+									<div class="flex items-baseline justify-between gap-3">
+										<div class="font-sans text-sm text-white">{ member.Title }</div>
+										if member.Time != "" {
+											<span class="font-sans text-xs text-white/60 shrink-0">{ member.Time }</span>
+										}
+									</div>
+									<div class="font-sans text-xs text-white/40">{ member.Channel }</div>
+								</a>
+							}
+						</div>
+					}
+				</div>
+			}
+		} else if d.Tab == "ask" {
+			<form method="GET" action={ templ.SafeURL("/creators/" + d.ID) } class="space-y-3">
+				<input type="hidden" name="tab" value="ask"/>
+				@deskKept(d)
+				<label class="block">
+					<span class="form-label">Ask about these transcripts</span>
+					<input class="form-input w-full" type="text" name="ask" value={ d.Ask } placeholder="What did he say about the dog?"/>
+				</label>
+				@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm"}, nil) {
+					{ "Ask" }
+				}
+			</form>
+			if d.AskErr != "" {
+				<p class="font-sans text-sm text-white/50 mt-3">{ d.AskErr }</p>
+			}
+			if d.Answer != "" {
+				<p class="font-sans text-sm text-white/80 mt-4 whitespace-pre-wrap">{ d.Answer }</p>
+			}
+			@deskHits(d.Hits)
+		} else if d.Tab == "decline" {
+			<div data-decline>
+				if !d.Decline.Ready {
+					<p class="font-sans text-sm text-white/50">{ d.Decline.Note }</p>
+					if d.Decline.ChannelID != "" {
+						<form method="POST" action="/channels/view/analyze" class="mt-3">
+							<input type="hidden" name="channel_id" value={ d.Decline.ChannelID }/>
+							<input type="hidden" name="next" value={ d.DeclineTab }/>
+							@components.FormButtonWithOptions(components.ButtonOptions{Variant: "primary", Size: "sm"}, nil) {
+								{ "Analyze" }
+							}
+						</form>
+					}
+				} else {
+					<p class="font-sans text-xs text-white/40">{ d.Decline.Note }</p>
+					<div class="flex items-center gap-2 flex-wrap mt-3">
+						<button type="button" class="desk-chip" data-decline-format="long" aria-pressed="true">Long-form</button>
+						<button type="button" class="desk-chip" data-decline-format="short" aria-pressed="false">Shorts</button>
+						<button type="button" class="desk-chip" data-decline-format="both" aria-pressed="false">Both</button>
+					</div>
+					<div class="flex items-center gap-2 flex-wrap mt-2">
+						<button type="button" class="desk-chip" data-decline-metric="views" aria-pressed="true">Views</button>
+						<button type="button" class="desk-chip" data-decline-metric="avg" aria-pressed="false">Average views</button>
+						<button type="button" class="desk-chip" data-decline-metric="length" aria-pressed="false">Average length</button>
+						<button type="button" class="desk-chip" data-decline-metric="uploads" aria-pressed="false">Uploads</button>
+						<button type="button" class="desk-chip" data-decline-metric="likes" aria-pressed="false">Likes</button>
+					</div>
+					<div class="flex items-center gap-2 flex-wrap mt-2">
+						<button type="button" class="desk-chip" data-decline-range="12" aria-pressed="false">12 months</button>
+						<button type="button" class="desk-chip" data-decline-range="24" aria-pressed="true">24 months</button>
+						<button type="button" class="desk-chip" data-decline-range="all" aria-pressed="false">All time</button>
+					</div>
+				}
+				@CreatorDeskDeclineResults(d)
+				@deskDecline()
+			</div>
+		} else {
+			@CreatorDeskSearchForm(d)
+			@CreatorDeskSearchResults(d)
+		}
+	</div>
+}

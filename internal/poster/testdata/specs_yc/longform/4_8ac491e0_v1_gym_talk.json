@@ -1,0 +1,95 @@
+{
+ "style": "kino.jer",
+ "out": "/workspace/rewind/thumbs/8ac491e0-5129-5b1e-b186-2cd5bd136e3d/v1_gym_talk.jpg",
+ "layers": [
+  {
+   "type": "bgblur",
+   "t": 11703
+  },
+  {
+   "type": "frame",
+   "t": 11703,
+   "crop": [
+    150,
+    140,
+    1435,
+    960
+   ],
+   "box": [
+    0,
+    0,
+    830,
+    720
+   ],
+   "focus": [
+    0.55,
+    0.3
+   ],
+   "vignette": true
+  },
+  {
+   "type": "bar",
+   "box": [
+    822,
+    0,
+    14,
+    720
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 11442,
+   "crop": [
+    1435,
+    225,
+    1920,
+    563
+   ],
+   "box": [
+    860,
+    385,
+    390,
+    300
+   ],
+   "border": "accent",
+   "border_w": 8,
+   "rotate": 2
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "GYM",
+     null
+    ]
+   ],
+   "xy": [
+    1050,
+    10
+   ],
+   "size": 190,
+   "anchor": "center",
+   "maxw": 400
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "TALK?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    1050,
+    190
+   ],
+   "size": 140,
+   "anchor": "center",
+   "maxw": 400,
+   "effect": {
+    "gradient": null,
+    "fill": "#FFFFFF"
+   }
+  }
+ ]
+}

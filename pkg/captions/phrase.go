@@ -28,14 +28,15 @@ func ReadableLines(cues []Cue) []Cue {
 			continue
 		}
 		if !open {
-			cur = Cue{Start: c.Start, End: c.End, Text: text}
+			cur = Cue{Start: c.Start, End: c.End, Text: text, Words: append([]Word(nil), c.Words...)}
 			open = true
 		} else if breakBefore(cur, c) {
 			flush()
-			cur = Cue{Start: c.Start, End: c.End, Text: text}
+			cur = Cue{Start: c.Start, End: c.End, Text: text, Words: append([]Word(nil), c.Words...)}
 			open = true
 		} else {
 			cur.Text = strings.TrimSpace(cur.Text + " " + text)
+			cur.Words = append(cur.Words, c.Words...)
 			if c.End > cur.End {
 				cur.End = c.End
 			}

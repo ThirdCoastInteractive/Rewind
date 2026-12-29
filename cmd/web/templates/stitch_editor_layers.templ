@@ -1,0 +1,372 @@
+package templates
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/stitch"
+)
+
+// StitchOverlayEditor renders a selectable list and one focused overlay form.
+// canvasWidth and canvasHeight are the document canvas in pixels. Position and
+// size are stored as pixels and shown as a percent of that canvas.
+templ StitchOverlayEditor(projectID string, revision int64, document stitch.Document, selectedID string, readOnly bool, canvasWidth int, canvasHeight int) {
+	{{ activeID := selectedID }}
+	{{ activeKind := "text" }}
+	{{ activeEffect := "" }}
+	{{ resolvedWidth, resolvedHeight := overlayCanvas(canvasWidth, canvasHeight) }}
+	{{ var families []string }}
+	if !readOnly {
+		{{ families = slices.Compact(stitch.CaptionFontFamilies()) }}
+	}
+	for _, overlay := range document.Overlays {
+		if overlay.ID == activeID {
+			{{ activeKind = overlay.Kind }}
+			{{ activeEffect = overlay.Effect }}
+		}
+	}
+	if activeID == "" && len(document.Overlays) > 0 {
+		{{ activeID = document.Overlays[0].ID }}
+		{{ activeKind = document.Overlays[0].Kind }}
+		{{ activeEffect = document.Overlays[0].Effect }}
+	}
+	<div id="stitch-overlay-editor" class="stitch-layer-editor" data-canvas-width={ strconv.Itoa(resolvedWidth) } data-canvas-height={ strconv.Itoa(resolvedHeight) } data-signals={ fmt.Sprintf("{selected_layer:%q, selected_layer_kind:%q, selected_layer_effect:%q, new_layer_open:false}", activeID, activeKind, activeEffect) }>
+		<div class="stitch-layer-heading">
+			<div><h3>Layers</h3><p class="stitch-muted">Select a layer to edit it, or add a new one.</p></div>
+			if !readOnly {
+				<button type="button" class="stitch-button stitch-button-primary" data-on:click="$new_layer_open = true; $selected_layer = '__new__'; $selected_layer_kind = 'text'; $selected_layer_effect = ''">Add layer</button>
+			}
+		</div>
+		if len(document.Overlays) == 0 {
+			<p class="stitch-layer-empty">No layers yet. Add a text, shape, or image layer to begin.</p>
+		} else {
+			<div class="stitch-layer-picker" role="group" aria-label="Project layers">
+				for index, overlay := range document.Overlays {
+					<div id={ "stitch-layer-" + overlay.ID } class="stitch-layer-row">
+						<button type="button" class={ "stitch-layer-choice", templ.KV("is-selected", overlay.ID == activeID) } aria-pressed={ strconv.FormatBool(overlay.ID == activeID) } data-layer-id={ overlay.ID } data-layer-kind={ overlay.Kind } data-layer-text={ overlay.Text } data-layer-visible={ strconv.FormatBool(overlay.Visible) } data-layer-z={ strconv.Itoa(overlay.Z) } data-start-us={ strconv.FormatInt(overlay.StartUS, 10) } data-end-us={ strconv.FormatInt(overlay.EndUS, 10) } data-layer-x={ formatOverlayPixels(overlay.X) } data-layer-y={ formatOverlayPixels(overlay.Y) } data-layer-width={ formatOverlayPixels(overlay.Width) } data-layer-height={ formatOverlayPixels(overlay.Height) } data-layer-color={ overlay.Color } data-layer-background={ overlay.Background } data-layer-font={ overlay.Font } data-layer-font-size={ strconv.FormatFloat(overlay.FontSize, 'f', -1, 64) } data-layer-opacity={ strconv.FormatFloat(overlay.Opacity, 'f', -1, 64) } data-layer-rotation={ strconv.FormatFloat(overlay.Rotation, 'f', -1, 64) } data-layer-asset={ overlay.AssetID } data-class:is-selected={ fmt.Sprintf("$selected_layer === %q", overlay.ID) } data-attr:aria-pressed={ fmt.Sprintf("$selected_layer === %q ? 'true' : 'false'", overlay.ID) } data-on:click={ fmt.Sprintf("$selected_layer = %q; $selected_layer_kind = %q; $selected_layer_effect = %q; $new_layer_open = false", overlay.ID, overlay.Kind, overlay.Effect) }>
+							<span class="stitch-layer-choice-index">{ strconv.Itoa(index + 1) }</span>
+							<span class="stitch-layer-thumb" aria-hidden="true">
+								if overlay.Kind == "image" && overlay.AssetID != "" {
+									<img src={ "/api/stitch/projects/" + projectID + "/assets/" + overlay.AssetID } alt="" data-layer-thumb/>
+								} else {
+									<span class="stitch-layer-swatch" style={ "background-color:" + overlayColor(overlay.Color, "#ffffff") }></span>
+								}
+							</span>
+							<span class="stitch-layer-choice-main"><strong>{ overlay.Kind }</strong><small>{ overlayInventoryText(overlay) }</small></span>
+							<span class="stitch-layer-choice-meta">
+								<span class="stitch-layer-choice-time">{ stitchClockFromUS(overlay.StartUS) }–{ stitchClockFromUS(overlay.EndUS) }</span>
+								<span class="stitch-layer-choice-visibility">{ overlayVisibilityLabel(overlay.Visible) }</span>
+								<span class="stitch-layer-choice-order">z { strconv.Itoa(overlay.Z) }</span>
+							</span>
+							<span class="stitch-layer-flag" data-layer-flag="playhead" hidden>Outside playhead</span>
+							<span class="stitch-layer-flag" data-layer-flag="canvas" hidden>Outside canvas</span>
+						</button>
+					</div>
+				}
+			</div>
+		}
+		for _, overlay := range document.Overlays {
+			<section class="stitch-layer-fields" data-show={ fmt.Sprintf("$selected_layer === %q", overlay.ID) }>
+				<div class="stitch-layer-fields-heading"><h4>Edit { overlay.Kind } layer</h4></div>
+				if readOnly {
+					@StitchOverlayReadOnly(overlay, resolvedWidth, resolvedHeight)
+				} else {
+					@StitchOverlayForm(projectID, revision, overlay, false, resolvedWidth, resolvedHeight, families)
+				}
+			</section>
+		}
+		if !readOnly {
+			<section class="stitch-layer-fields stitch-layer-create" data-show="$new_layer_open">
+				<div class="stitch-layer-fields-heading">
+					<h4>New layer</h4>
+					<button type="button" class="stitch-icon-button" aria-label="Cancel adding layer" title="Cancel adding layer" data-on:click="$new_layer_open = false; $selected_layer = ''">
+						@components.Icon("xmark", "")
+					</button>
+				</div>
+				@StitchOverlayForm(projectID, revision, newOverlayDefaults(resolvedWidth, resolvedHeight), true, resolvedWidth, resolvedHeight, families)
+			</section>
+			<form class="stitch-layer-asset-upload" data-overlay-asset-upload data-show="$selected_layer_kind === 'image'" enctype="multipart/form-data">
+				<input type="hidden" data-overlay-asset-target value={ activeID } data-bind="selected_layer"/>
+				<label>Replace image layer asset<input type="file" name="file" accept="image/png,image/jpeg,image/webp" required data-overlay-asset-file/></label>
+				<p class="stitch-muted">Choose an image layer first. Uploading attaches the image to the selected layer.</p>
+				<button type="submit" class="stitch-button">Upload and attach image</button>
+				<p class="stitch-muted" data-overlay-asset-status role="status" aria-live="polite"></p>
+			</form>
+		}
+	</div>
+}
+
+templ StitchOverlayForm(projectID string, revision int64, overlay stitch.Overlay, create bool, canvasWidth int, canvasHeight int, families []string) {
+	if create {
+		<form id={ overlayFormID(overlay.ID, create) } class="stitch-overlay-form" data-overlay-form data-on:submit__prevent={ editorFormAction(projectID, overlayFormID(overlay.ID, create)) }>
+			@StitchOverlayFormFields(projectID, revision, overlay, create, canvasWidth, canvasHeight, families)
+		</form>
+	} else {
+		<form id={ overlayFormID(overlay.ID, create) } class="stitch-overlay-form" data-overlay-form data-on:input__debounce.500ms={ editorFormAction(projectID, overlayFormID(overlay.ID, create)) } data-on:submit__prevent={ editorFormAction(projectID, overlayFormID(overlay.ID, create)) }>
+			@StitchOverlayFormFields(projectID, revision, overlay, create, canvasWidth, canvasHeight, families)
+		</form>
+	}
+}
+
+templ StitchOverlayFormFields(projectID string, revision int64, overlay stitch.Overlay, create bool, canvasWidth int, canvasHeight int, families []string) {
+	{{ width, height := overlayCanvas(canvasWidth, canvasHeight) }}
+	{{ shapeLayerShow := "$selected_layer_kind === 'rectangle' || $selected_layer_kind === 'rect' || $selected_layer_kind === 'ellipse' || $selected_layer_kind === 'polygon'" }}
+	{{ effectActive := "(" + shapeLayerShow + ") && $selected_layer_effect !== ''" }}
+	{{ amountLayerShow := effectActive + " && $selected_layer_effect !== 'delogo'" }}
+	{{ updateEffect := "$selected_layer_kind = el.form.elements.kind.value; $selected_layer_effect = el.form.elements.effect.value" }}
+	<input type="hidden" name="expected_revision" data-editor-revision-field value={ fmt.Sprint(revision) }/>
+	<input type="hidden" name="action" value="upsert_overlay"/>
+	<input type="hidden" name="target_id" value={ overlay.ID }/>
+	<input type="hidden" name="asset_id" value={ overlay.AssetID }/>
+	<fieldset>
+		<legend>Layer type and content</legend>
+		<label>
+			Type
+			<select name="kind" data-on:change={ updateEffect }>
+				<option value="source_timestamp" selected?={ overlay.Kind == stitch.SourceTimestamp }>Source timestamp</option>
+				<option value="dead_air" selected?={ overlay.Kind == stitch.DeadAirTally }>Dead-air tally</option>
+				<option value="text" selected?={ overlay.Kind == "text" }>Text</option><option value="callout" selected?={ overlay.Kind == "callout" }>Callout</option><option value="arrow" selected?={ overlay.Kind == "arrow" }>Arrow</option><option value="rectangle" selected?={ overlay.Kind == "rectangle" || overlay.Kind == "rect" }>Rectangle</option><option value="ellipse" selected?={ overlay.Kind == "ellipse" }>Ellipse</option><option value="polygon" selected?={ overlay.Kind == "polygon" }>Polygon</option><option value="freehand" selected?={ overlay.Kind == "freehand" }>Freehand</option><option value="image" selected?={ overlay.Kind == "image" }>Image</option>
+			</select>
+		</label>
+		<label data-show="$selected_layer_kind === 'text' || $selected_layer_kind === 'callout' || $selected_layer_kind === 'source_timestamp' || $selected_layer_kind === 'dead_air'">Text or clock label<input name="text" value={ overlay.Text } maxlength="500"/></label>
+		<p data-show="$selected_layer_kind === 'dead_air'">Counts original source time outside all detected speaker turns on the main sequence. Run speaker detection on each source before exporting.</p>
+		<p data-show="$selected_layer_kind === 'source_timestamp'">Shows the original video time at the playhead and follows cuts and speed changes.</p>
+		if overlay.AssetID != "" {
+			<p class="stitch-layer-asset-state">Image asset attached</p>
+		} else {
+			<p class="stitch-muted" data-show="$selected_layer_kind === 'image'">No image attached. Upload an image below.</p>
+		}
+	</fieldset>
+	<fieldset>
+		<legend>Timing</legend>
+		<label>Start (seconds)<input name="start_seconds" type="number" min="0" step="0.000001" value={ fmt.Sprintf("%.6f", float64(overlay.StartUS)/1e6) }/></label>
+		<label>End (seconds)<input name="end_seconds" type="number" min="0.000001" step="0.000001" value={ fmt.Sprintf("%.6f", float64(overlay.EndUS)/1e6) }/></label>
+	</fieldset>
+	<fieldset data-show="$selected_layer_kind !== 'polygon'">
+		<legend>Position and size</legend>
+		<label>Horizontal position (%)<input name="x_percent" type="number" step="any" value={ OverlayAxisPercent(overlay.X, width) }/></label>
+		<label>Vertical position (%)<input name="y_percent" type="number" step="any" value={ OverlayAxisPercent(overlay.Y, height) }/></label>
+		<label>Width (%)<input name="width_percent" type="number" min="0" step="any" value={ OverlayAxisPercent(overlay.Width, width) }/></label>
+		<label>Height (%)<input name="height_percent" type="number" min="0" step="any" value={ OverlayAxisPercent(overlay.Height, height) }/></label>
+		<label data-show={ "!(" + effectActive + ")" }>Rotation (degrees)<input name="rotation" type="number" step="0.1" value={ fmt.Sprint(overlay.Rotation) }/></label>
+	</fieldset>
+	<fieldset>
+		<legend>Appearance</legend>
+		<label>Opacity (%)<input name="opacity_percent" type="number" min="0" max="100" step="1" value={ fmt.Sprintf("%.0f", overlay.Opacity*100) }/></label>
+		<label>Layer order<input name="z" type="number" step="1" value={ fmt.Sprint(overlay.Z) }/></label>
+		<label>Visible<select name="visible"><option value="true" selected?={ overlay.Visible }>Yes</option><option value="false" selected?={ !overlay.Visible }>No</option></select></label>
+		<label data-show={ "!(" + effectActive + ")" }>Text or shape color<input name="color" type="color" value={ overlayColor(overlay.Color, "#ffffff") }/></label>
+		<label data-show="$selected_layer_kind === 'text' || $selected_layer_kind === 'callout' || $selected_layer_kind === 'source_timestamp' || $selected_layer_kind === 'dead_air'">Background color<input name="background" type="color" value={ overlayColor(overlay.Background, "#000000") }/></label>
+		<label data-show="$selected_layer_kind === 'text' || $selected_layer_kind === 'callout' || $selected_layer_kind === 'source_timestamp' || $selected_layer_kind === 'dead_air'">
+			Font
+			<select name="font" title="Random picks a font once when you save. Choose it again for a different font.">
+				<option value={ stitch.RandomOverlayFont } selected?={ overlay.Font == stitch.RandomOverlayFont }>Random</option>
+				if overlay.Font == "" {
+					<option value="" selected>Default (Tomorrow)</option>
+				} else if overlay.Font != stitch.RandomOverlayFont && !slices.Contains(families, overlay.Font) {
+					<option value={ overlay.Font } selected>{ overlay.Font }</option>
+				}
+				for _, family := range families {
+					<option value={ family } selected?={ family == overlay.Font }>{ family }</option>
+				}
+			</select>
+		</label>
+		<label data-show="$selected_layer_kind === 'text' || $selected_layer_kind === 'callout' || $selected_layer_kind === 'source_timestamp' || $selected_layer_kind === 'dead_air'">Font size<input name="font_size" type="number" min="1" step="1" value={ fmt.Sprint(overlay.FontSize) }/></label>
+	</fieldset>
+	<fieldset class="stitch-layer-effect" data-show={ shapeLayerShow + " || $selected_layer_kind === 'freehand'" }>
+		<legend data-text="$selected_layer_kind === 'freehand' ? 'Path' : 'Picture effect'">Picture effect</legend>
+		<label data-show={ shapeLayerShow }>
+			Effect
+			<select name="effect" data-on:change={ updateEffect }>
+				<option value="" selected?={ overlay.Effect == "" } data-attr:disabled="$selected_layer_kind === 'polygon'">None</option>
+				<option value="blur" selected?={ overlay.Effect == "blur" }>Blur</option>
+				<option value="pixelate" selected?={ overlay.Effect == "pixelate" }>Pixelate</option>
+				<option value="mosaic" selected?={ overlay.Effect == "mosaic" }>Mosaic</option>
+				<option value="delogo" selected?={ overlay.Effect == "delogo" } data-attr:disabled="$selected_layer_kind === 'ellipse' || $selected_layer_kind === 'polygon'">Delogo</option>
+			</select>
+		</label>
+		<label data-show={ amountLayerShow }>
+			<span data-text="$selected_layer_effect === 'blur' ? 'Blur strength (0.1–40)' : 'Block size (2–128 px)'">Amount</span>
+			<input name="amount" type="number" data-attr:min="$selected_layer_effect === 'blur' ? 0.1 : 2" data-attr:max="$selected_layer_effect === 'blur' ? 40 : 128" data-attr:step="$selected_layer_effect === 'blur' ? 'any' : 1" data-attr:disabled={ "!(" + amountLayerShow + ")" } value={ overlayAmountInput(overlay) }/>
+		</label>
+		<p class="stitch-muted" data-show="$selected_layer_kind !== 'freehand' && $selected_layer_effect === 'delogo'">Preview shows a blur. Export blends the rectangle into its surroundings.</p>
+		<label data-show="$selected_layer_kind === 'polygon' || $selected_layer_kind === 'freehand'">
+			Points (x, y)
+			<textarea name="points" rows="4" spellcheck="false" placeholder={ "100,100\n300,100\n200,300" }>{ overlayPointsText(overlay.Points) }</textarea>
+			<span data-show="$selected_layer_kind === 'polygon'">Enter 3–24 points, one per line. Canvas size is { fmt.Sprintf("%d × %d px", width, height) }.</span>
+		</label>
+		<label data-show={ effectActive }>
+			Motion keyframes (optional)
+			<textarea name="keyframes" rows="3" spellcheck="false" placeholder="0.5 100 80">{ overlayKeyframesText(overlay.Keyframes) }</textarea>
+			<span>Enter project seconds, X and Y in pixels, separated by spaces. Use one line per position, in time order.</span>
+		</label>
+	</fieldset>
+	<div class="stitch-layer-form-actions">
+		<button type="submit" class="stitch-button stitch-button-primary">
+			if create {
+				Create layer
+			} else {
+				Save layer
+			}
+		</button>
+	</div>
+}
+
+templ StitchOverlayReadOnly(overlay stitch.Overlay, canvasWidth int, canvasHeight int) {
+	<dl class="stitch-layer-readonly">
+		<div><dt>Type</dt><dd>{ overlay.Kind }</dd></div>
+		if overlay.Text != "" {
+			<div><dt>Text</dt><dd>{ overlay.Text }</dd></div>
+		}
+		<div><dt>Timing</dt><dd>{ fmt.Sprintf("%.3f–%.3f seconds", float64(overlay.StartUS)/1e6, float64(overlay.EndUS)/1e6) }</dd></div>
+		<div><dt>Position</dt><dd>{ overlayPositionSummary(overlay, canvasWidth, canvasHeight) }</dd></div>
+		<div><dt>Appearance</dt><dd>{ fmt.Sprintf("Opacity %.0f%% · layer %d", overlay.Opacity*100, overlay.Z) }</dd></div>
+		if overlay.Effect != "" {
+			<div><dt>Picture effect</dt><dd>{ overlayEffectLabel(overlay.Effect) } { formatOverlayPixels(overlay.Amount) }</dd></div>
+		}
+		if overlay.Kind == "image" {
+			<div>
+				<dt>Image</dt>
+				<dd>
+					if overlay.AssetID != "" {
+						Image attached
+					} else {
+						No image attached
+					}
+				</dd>
+			</div>
+		}
+	</dl>
+}
+
+func overlayFormID(id string, create bool) string {
+	if create {
+		return "stitch-overlay-create"
+	}
+	return "stitch-overlay-" + id
+}
+
+func overlayColor(value, defaultColor string) string {
+	if len(value) == 7 && value[0] == '#' {
+		return value
+	}
+	return defaultColor
+}
+
+func newOverlayDefaults(canvasWidth, canvasHeight int) stitch.Overlay {
+	canvasWidth, canvasHeight = overlayCanvas(canvasWidth, canvasHeight)
+	return stitch.Overlay{
+		Kind: "text", StartUS: 0, EndUS: 1_000_000,
+		X: 0.1 * float64(canvasWidth), Y: 0.1 * float64(canvasHeight),
+		Width: 0.2 * float64(canvasWidth), Height: 0.1 * float64(canvasHeight),
+		Opacity: 1, Visible: true, Color: "#ffffff", Background: "#000000", Font: stitch.RandomOverlayFont, FontSize: 48,
+	}
+}
+
+// overlayCanvas is the document canvas in pixels. An unset canvas uses the
+// live preview's 1920x1080 default. A set canvas, including 1080x1920, is kept.
+func overlayCanvas(width, height int) (int, int) {
+	if width > 0 && height > 0 {
+		return width, height
+	}
+	return 1920, 1080
+}
+
+// OverlayAxisPercent formats a pixel length as a percent of the canvas axis.
+// Six decimals keep a save within one pixel on any legal canvas. Values may
+// be negative or greater than 100 when the layer extends past the canvas.
+func OverlayAxisPercent(pixels float64, canvas int) string {
+	if canvas <= 0 {
+		canvas = 1920
+	}
+	return strconv.FormatFloat(pixels/float64(canvas)*100, 'f', 6, 64)
+}
+
+func overlayInventoryText(overlay stitch.Overlay) string {
+	if overlay.Effect != "" {
+		return overlayEffectLabel(overlay.Effect)
+	}
+	if overlay.Text != "" {
+		return overlay.Text
+	}
+	switch overlay.Kind {
+	case "image":
+		if overlay.AssetID != "" {
+			return "Image"
+		}
+		return "No image"
+	case "":
+		return "Layer"
+	default:
+		return overlay.Kind
+	}
+}
+
+func overlayVisibilityLabel(visible bool) string {
+	if visible {
+		return "Visible"
+	}
+	return "Hidden"
+}
+
+func formatOverlayPixels(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+func overlayAmountInput(overlay stitch.Overlay) string {
+	if overlay.Amount != 0 {
+		return formatOverlayPixels(overlay.Amount)
+	}
+	switch strings.ToLower(strings.TrimSpace(overlay.Effect)) {
+	case "blur":
+		return "12"
+	case "pixelate", "mosaic":
+		return "16"
+	default:
+		return "0"
+	}
+}
+
+func overlayEffectLabel(effect string) string {
+	switch strings.ToLower(strings.TrimSpace(effect)) {
+	case "blur":
+		return "Blur"
+	case "pixelate":
+		return "Pixelate"
+	case "mosaic":
+		return "Mosaic"
+	case "delogo":
+		return "Delogo"
+	default:
+		return strings.TrimSpace(effect)
+	}
+}
+
+func overlayKeyframesText(frames []stitch.OverlayKeyframe) string {
+	if len(frames) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(frames))
+	for _, frame := range frames {
+		lines = append(lines, fmt.Sprintf("%.6f %s %s", float64(frame.AtUS)/1e6, formatOverlayPixels(frame.X), formatOverlayPixels(frame.Y)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func overlayPointsText(points []stitch.Point) string {
+	if len(points) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(points))
+	for _, point := range points {
+		lines = append(lines, formatOverlayPixels(point.X)+","+formatOverlayPixels(point.Y))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func overlayPositionSummary(overlay stitch.Overlay, canvasWidth, canvasHeight int) string {
+	canvasWidth, canvasHeight = overlayCanvas(canvasWidth, canvasHeight)
+	return fmt.Sprintf("X %.1f%% · Y %.1f%% · W %.1f%% · H %.1f%%", overlay.X/float64(canvasWidth)*100, overlay.Y/float64(canvasHeight)*100, overlay.Width/float64(canvasWidth)*100, overlay.Height/float64(canvasHeight)*100)
+}

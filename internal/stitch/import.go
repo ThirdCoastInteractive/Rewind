@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,35 +14,120 @@ import (
 	xlanguage "golang.org/x/text/language"
 
 	"thirdcoast.systems/rewind/pkg/captions"
+	"thirdcoast.systems/rewind/pkg/censor"
 	stitchlang "thirdcoast.systems/rewind/pkg/utils/language"
 )
 
-type sourceImportCue struct {
-	Start float64            `json:"start"`
-	End   float64            `json:"end"`
-	Text  string             `json:"text"`
-	Words []sourceImportWord `json:"words"`
-}
-type sourceImportWord struct {
-	Text  string   `json:"text"`
-	Word  string   `json:"word"`
-	Start *float64 `json:"start"`
-	End   *float64 `json:"end"`
-}
+// Use the same wire format and token aliases as playback and export.
+type sourceImportCue = censor.RichCue
+type sourceImportWord = censor.RichWord
 
-func parseImportCues(raw json.RawMessage, fallback string) ([]sourceImportCue, error) {
-	var out []sourceImportCue
-	if len(raw) > 0 && json.Unmarshal(raw, &out) == nil && len(out) > 0 {
-		return out, nil
+func parseImportCues(raw json.RawMessage, storedText string) ([]sourceImportCue, error) {
+	if cues, err := censor.LoadRich(raw); err == nil && len(cues) > 0 {
+		return normalizeSourceImportCues(cues), nil
 	}
-	c, e := captions.CuesFromStoredTranscript(raw, fallback)
+	c, e := captions.CuesFromStoredTranscript(raw, storedText)
 	if e != nil {
 		return nil, e
 	}
+	out := make([]sourceImportCue, 0, len(c))
 	for _, x := range c {
-		out = append(out, sourceImportCue{Start: x.Start, End: x.End, Text: x.Text})
+		cue := sourceImportCue{Start: x.Start, End: x.End, Text: x.Text}
+		for _, w := range x.Words {
+			cue.Words = append(cue.Words, sourceImportWord{Text: w.Text, Start: &w.Start, End: &w.End, SourceMeasured: w.SourceMeasured})
+		}
+		out = append(out, cue)
 	}
-	return out, nil
+	return normalizeSourceImportCues(out), nil
+}
+
+// normalizeSourceImportCues repairs unaligned rolling-caption flashes on the
+// source clock before segment clipping. Verified word timing is left intact.
+func normalizeSourceImportCues(cues []sourceImportCue) []sourceImportCue {
+	ordered := make([]sourceImportCue, 0, len(cues))
+	for _, cue := range cues {
+		if math.IsNaN(cue.Start) || math.IsNaN(cue.End) || math.IsInf(cue.Start, 0) || math.IsInf(cue.End, 0) || cue.End <= cue.Start {
+			continue
+		}
+		// YouTube places a speaker marker in the line but omits it from
+		// the timed token. Keep the marker on the first displayed word.
+		if len(cue.Words) > 0 && strings.HasPrefix(cue.Text, ">> ") && sourceWordsMatchText(cue.Words, cue.Text[3:]) {
+			cue.Words = append([]sourceImportWord(nil), cue.Words...)
+			cue.Words[0].Text = ">> " + strings.TrimSpace(cue.Words[0].Text)
+		}
+		ordered = append(ordered, cue)
+	}
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Start < ordered[j].Start })
+	merged := make([]sourceImportCue, 0, len(ordered))
+	for _, cue := range ordered {
+		if len(merged) > 0 {
+			prev := &merged[len(merged)-1]
+			same := strings.Join(strings.Fields(prev.Text), " ") == strings.Join(strings.Fields(cue.Text), " ")
+			if same && len(prev.Words) == 0 && len(cue.Words) == 0 && cue.Start <= prev.End+0.02 && (prev.End-prev.Start < 0.5 || cue.End-cue.Start < 0.5) {
+				if cue.End > prev.End {
+					prev.End = cue.End
+				}
+				continue
+			}
+		}
+		merged = append(merged, cue)
+	}
+	out := make([]sourceImportCue, 0, len(merged))
+	for i, cue := range merged {
+		_, aligned := selectVerifiedImportWords(cue, int64(cue.Start*1e6), int64(cue.End*1e6))
+		if cue.End-cue.Start < 0.5 && !aligned {
+			end := cue.Start + 2
+			if i+1 < len(merged) {
+				// Equal starts leave no nonoverlapping interval for this flash.
+				if merged[i+1].Start <= cue.Start {
+					continue
+				}
+				end = math.Min(merged[i+1].Start, cue.Start+5)
+			}
+			if end-cue.Start < 0.3-1e-9 {
+				continue
+			}
+			cue.End = end
+			cue.Words = nil
+		}
+		out = append(out, cue)
+	}
+	return out
+}
+
+// importProjectTime maps an imported source timestamp onto the picture
+// segment. Keep source references in source time for later alignment.
+func importProjectTime(seg Segment, sourceUS int64) int64 {
+	offset := sourceUS - seg.SourceInUS
+	if rate := seg.sourceRate(); rate > 0 {
+		offset = int64(math.Round(float64(offset) / rate))
+	}
+	return seg.StartUS + min(offset, seg.DurationUS)
+}
+
+// importCueBounds clips repaired source timing to one segment. Unaligned
+// fragments shorter than 300ms cannot be read and are omitted after clipping.
+func importCueBounds(c sourceImportCue, seg Segment) (int64, int64, bool) {
+	start, end := int64(c.Start*1e6), int64(c.End*1e6)
+	if start < seg.SourceInUS {
+		start = seg.SourceInUS
+	}
+	span := seg.DurationUS
+	if rate := seg.sourceRate(); rate > 0 {
+		span = int64(math.Round(float64(span) * rate))
+	}
+	if limit := seg.SourceInUS + span; end > limit {
+		end = limit
+	}
+	if end <= start {
+		return 0, 0, false
+	}
+	if importProjectTime(seg, end)-importProjectTime(seg, start) < 300000 {
+		if _, verified := selectVerifiedImportWords(c, start, end); !verified {
+			return 0, 0, false
+		}
+	}
+	return start, end, true
 }
 
 // selectVerifiedImportWords returns only complete source words inside the
@@ -99,7 +186,11 @@ func sourceWordsMatchText(words []sourceImportWord, text string) bool {
 	return normalizeTeaserText(strings.Join(parts, " ")) == normalizeTeaserText(text)
 }
 
-func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []Operation) ([]Operation, error) {
+func prepareImportOperations(ctx context.Context, tx pgx.Tx, owner pgtype.UUID, d Document, ops []Operation) ([]Operation, error) {
+	ops = CanonicalizeOperationAliases(ops)
+	if len(ops) > MaxExpandedOps {
+		return nil, fmt.Errorf("stitch operation batch exceeds %d operations", MaxExpandedOps)
+	}
 	out := make([]Operation, 0, len(ops))
 	for _, op := range ops {
 		if op.Type == "style_teaser_captions" {
@@ -107,6 +198,21 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 				return nil, errors.New("teaser caption options are required")
 			}
 			options := *op.TeaserCaption
+			if options.PresetStyle == nil {
+				styleName := strings.TrimSpace(options.Style)
+				if len(styleName) >= len("preset:") && strings.EqualFold(styleName[:len("preset:")], "preset:") {
+					name := strings.TrimSpace(styleName[len("preset:"):])
+					if name == "" {
+						return nil, errors.New("preset name is required after preset:")
+					}
+					preset, err := ResolveCaptionPreset(ctx, tx, owner, name, options.ShowCreatorID)
+					if err != nil {
+						return nil, err
+					}
+					options.PresetStyle = &preset
+					options.Style = "basic"
+				}
+			}
 			if err := ValidateTeaserCaptionOptions(options); err != nil {
 				return nil, err
 			}
@@ -120,7 +226,7 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 				for _, c := range d.Captions {
 					before[c.ID] = true
 				}
-				imported, err := prepareImportOperations(ctx, tx, d, []Operation{{Type: "import_source_captions", TargetID: op.ImportSegmentID, Language: lang}})
+				imported, err := prepareImportOperations(ctx, tx, owner, d, []Operation{{Type: "import_source_captions", TargetID: op.ImportSegmentID, Language: lang}})
 				if err != nil {
 					return nil, err
 				}
@@ -153,8 +259,9 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 				return nil, err
 			}
 			styleOps := TeaserCaptionOperationsForDocument(working, formatted)
-			if len(out)+len(styleOps) > 100 {
-				return nil, fmt.Errorf("teaser caption operation expansion exceeds 100 operations")
+			styleOps = append(styleOps, CaptionAlignmentOperations(formatted, options)...)
+			if len(out)+len(styleOps) > MaxExpandedOps {
+				return nil, fmt.Errorf("teaser caption operation expansion exceeds %d operations", MaxExpandedOps)
 			}
 			out = append(out, styleOps...)
 			continue
@@ -180,7 +287,22 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 			return nil, e
 		}
 		var cuesJSON, raw []byte
-		if e = tx.QueryRow(ctx, `SELECT cues,raw FROM video_transcripts WHERE video_id=$1 AND lang=$2`, vid, stitchlang.Tag(xlanguage.Make(op.Language))).Scan(&cuesJSON, &raw); e != nil {
+		if e = func() error {
+			v, err := sqlcQueries(tx).ImportPrepareImportOperationsArgs(ctx, vid, stitchlang.Tag(xlanguage.Make(op.Language)))
+			if err != nil {
+				return err
+			}
+			if v == nil {
+				return err
+			}
+			if err = sqlcAssign(&cuesJSON, v.Cues); err != nil {
+				return err
+			}
+			if err = sqlcAssign(&raw, v.Raw); err != nil {
+				return err
+			}
+			return nil
+		}(); e != nil {
 			return nil, e
 		}
 		cues, e := parseImportCues(cuesJSON, string(raw))
@@ -189,16 +311,9 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 		}
 		caps := make([]Caption, 0, len(cues))
 		for _, c := range cues {
-			start := int64(c.Start * 1e6)
-			end := int64(c.End * 1e6)
-			if end <= seg.SourceInUS || start >= seg.SourceInUS+seg.DurationUS {
+			start, end, usable := importCueBounds(c, *seg)
+			if !usable {
 				continue
-			}
-			if start < seg.SourceInUS {
-				start = seg.SourceInUS
-			}
-			if end > seg.SourceInUS+seg.DurationUS {
-				end = seg.SourceInUS + seg.DurationUS
 			}
 			dup := false
 			for _, old := range d.Captions {
@@ -207,7 +322,7 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 				}
 			}
 			if !dup {
-				cap := Caption{ID: newID(), SegmentID: seg.ID, Text: c.Text, Language: op.Language, StartUS: seg.StartUS + start - seg.SourceInUS, EndUS: seg.StartUS + end - seg.SourceInUS, SourceVideoID: seg.VideoID, SourceStartUS: start, SourceEndUS: end, Alignment: "unaligned"}
+				cap := Caption{ID: newID(), SegmentID: seg.ID, Text: c.Text, Language: op.Language, StartUS: importProjectTime(*seg, start), EndUS: importProjectTime(*seg, end), SourceVideoID: seg.VideoID, SourceStartUS: start, SourceEndUS: end, Alignment: "unaligned"}
 				selected, valid := selectVerifiedImportWords(c, start, end)
 				if valid {
 					parts := make([]string, 0, len(selected))
@@ -218,7 +333,7 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 						}
 						ws, we := int64(*w.Start*1e6), int64(*w.End*1e6)
 						parts = append(parts, wordText)
-						cap.Words = append(cap.Words, Word{Text: wordText, StartUS: seg.StartUS + ws - seg.SourceInUS, EndUS: seg.StartUS + we - seg.SourceInUS})
+						cap.Words = append(cap.Words, Word{Text: wordText, StartUS: importProjectTime(*seg, ws), EndUS: importProjectTime(*seg, we)})
 					}
 					// A clipped cue contains a contiguous, evidenced subset of the
 					// source words. Keep the original cue spelling when complete;
@@ -233,7 +348,10 @@ func prepareImportOperations(ctx context.Context, tx pgx.Tx, d Document, ops []O
 				caps = append(caps, cap)
 			}
 		}
-		out = append(out, Operation{Type: "import_captions", TargetID: seg.ID, Language: op.Language, Captions: caps})
+		out = append(out, Operation{Type: "import_captions", TargetID: seg.ID, Language: op.Language, Captions: caps, Group: &Group{ID: newID()}})
+		if len(out) > MaxExpandedOps {
+			return nil, fmt.Errorf("stitch operation expansion exceeds %d operations", MaxExpandedOps)
+		}
 	}
 	return out, nil
 }

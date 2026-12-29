@@ -32,6 +32,9 @@ func HandleClipsCreate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo
 			return err
 		}
 
+		ctx = components.WithClipViewer(ctx, userUUID, sm.GetAccessLevel(c.Request()) == auth.AccessAdmin || common.LiveWorkspaceWrite())
+		c.SetRequest(c.Request().WithContext(ctx))
+
 		videoUUID, err := common.RequireUUIDParam(c, "id")
 		if err != nil {
 			return err
@@ -232,7 +235,7 @@ func (p *VideosListParams) Validate() {
 		"duration": true, "duration-desc": true,
 		"most-clips": true, "most-markers": true,
 		"recently-clipped": true, "recently-marked": true,
-		"relevance": true,
+		"relevance": true, "largest": true,
 	}
 	if !validSorts[p.Sort] {
 		p.Sort = "newest"
@@ -250,6 +253,14 @@ func (p *VideosListParams) Validate() {
 
 // Offset calculates the database offset.
 func (p *VideosListParams) Offset() int32 {
+	// Page jumps can come from an untrusted URL. Saturate instead of
+	// wrapping a large offset into an unrelated or negative page.
+	if p.PageSize <= 0 || p.Page <= 1 {
+		return 0
+	}
+	if p.Page-1 > (1<<31-1)/p.PageSize {
+		return 1<<31 - 1
+	}
 	return int32((p.Page - 1) * p.PageSize)
 }
 

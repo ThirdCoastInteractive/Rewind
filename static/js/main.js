@@ -1,5 +1,22 @@
+import { installLiveTransport } from './lib/live-transport.js';
+installLiveTransport();
 import './lib/navigation.js';
+import { installVideoLibrary } from './lib/video-library.js';
+
+installVideoLibrary();
+import './lib/settings-sections.js';
+import './lib/clipping.js';
+import './lib/models.js';
+import './lib/scenes-workspace.js';
+import './lib/creator-directory.js';
+import './lib/creator-desk.js';
+import './lib/stitch-library.js';
+import './lib/studio-library.js';
+import './lib/exports-queue.js';
+import './lib/wiki-search.js';
+import './lib/fragment-forms.js';
 import './lib/agent-drawer.js';
+import './lib/creative-gallery.js';
 
 function bindWikiPlayers(root) {
   const scope = root || document;
@@ -31,6 +48,26 @@ function bindWikiPlayers(root) {
 }
 
 document.addEventListener('DOMContentLoaded', () => bindWikiPlayers(document));
+function bootStitchLivePreview() {
+  const review = document.getElementById('stitch-review-board');
+  if (!review && !document.querySelector('[data-stitch-live-stage]')) return;
+  if (typeof window.installStitchReviewDesk === 'function') {
+    window.installStitchReviewDesk();
+    return;
+  }
+  if (!review && typeof window.mountStitchLiveStages === 'function') {
+    window.mountStitchLiveStages();
+    return;
+  }
+  const existing = document.querySelector('script[src*="stitch-review.js"]');
+  const src = existing?.getAttribute('src') || '/static/dist/stitch-review.js';
+  if (document.querySelector(`script[data-stitch-live-boot="${src}"]`)) return;
+  const script = document.createElement('script');
+  script.src = src;
+  script.dataset.stitchLiveBoot = src;
+  document.head.appendChild(script);
+}
+
 function bootStitchWorkspace() {
   if (!document.querySelector('[data-stitch-workspace]')) return;
   if (typeof window.mountStitchWorkspaces === 'function') {
@@ -50,6 +87,7 @@ function bootStitchWorkspace() {
 window.addEventListener('rewind:page-ready', () => {
   bindWikiPlayers(document.getElementById('page-content') || document);
   bootStitchWorkspace();
+  bootStitchLivePreview();
 });
 // ============================================================================
 // REWIND - Main Application JavaScript
@@ -87,7 +125,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function startPreview(card) {
     const video = getPreviewVideo(card);
-    if (!video) return;
+    if (!video || document.body.dataset.reducedMotion === 'true' ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     if (!video.getAttribute('src')) {
       const src = video.dataset.previewSrc;
@@ -100,16 +139,17 @@ document.addEventListener('DOMContentLoaded', () => {
       // ignore
     }
 
-    const p = video.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {});
-    }
+    // Keep the poster visible until the browser actually has a playing frame.
+    video.play()?.then(() => {
+      if (activeCard.get(card) && !video.paused) video.classList.add('preview-playing');
+    }).catch(() => video.classList.remove('preview-playing'));
   }
 
   function stopPreview(card) {
     const video = getPreviewVideo(card);
     if (!video) return;
 
+    video.classList.remove('preview-playing');
     video.pause();
     try {
       video.currentTime = 0;
@@ -196,3 +236,18 @@ window.addEventListener('rewind:page-ready', preparePageLinks);
 document.addEventListener('submit', event => {
   if (event.target.id === 'jobForm' && window.innerWidth < 1024) navigator.vibrate?.(20);
 });
+
+function bootCreative() {
+  const root = document.getElementById('creative');
+  if (!root) return;
+  if (window.mountCreative) return window.mountCreative(root);
+  if (document.querySelector('script[data-creative-boot]')) return;
+  const script = document.createElement('script');
+  script.dataset.creativeBoot = '1';
+  script.src = root.dataset.src;
+  script.onload = () => window.mountCreative?.(document.getElementById('creative'));
+  script.onerror = () => { root.textContent = 'Could not load Creative. Reload to retry.'; script.remove(); };
+  document.head.appendChild(script);
+}
+document.addEventListener('DOMContentLoaded', bootCreative);
+window.addEventListener('rewind:page-ready', bootCreative);

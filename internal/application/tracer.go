@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -25,6 +26,23 @@ type slowQueryStart struct {
 // SQL is truncated; query parameters are never logged.
 type SlowQueryTracer struct {
 	Threshold time.Duration
+}
+
+// slowAndOTelQueryTracer composes query spans with the existing slow-query log.
+// Embedding preserves otelpgx's optional pgx batch, prepare, and COPY hooks.
+type slowAndOTelQueryTracer struct {
+	*otelpgx.Tracer
+	slow *SlowQueryTracer
+}
+
+func (t *slowAndOTelQueryTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = t.Tracer.TraceQueryStart(ctx, conn, data)
+	return t.slow.TraceQueryStart(ctx, conn, data)
+}
+
+func (t *slowAndOTelQueryTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	t.slow.TraceQueryEnd(ctx, conn, data)
+	t.Tracer.TraceQueryEnd(ctx, conn, data)
 }
 
 func (t *SlowQueryTracer) threshold() time.Duration {

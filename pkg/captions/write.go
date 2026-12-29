@@ -1,6 +1,7 @@
 package captions
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -123,10 +124,21 @@ func CleanFile(path string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
+	srcPath := srcSidecarPath(path)
 	if !doc.Dirty && !LooksDirty(raw) {
+		// The player file has no inline word tags. Restore the source timings
+		// only if that file still reproduces the exact canonical sidecar.
+		if source, err := os.ReadFile(srcPath); err == nil {
+			if original, err := Parse(bytes.NewReader(source)); err == nil {
+				var canonical bytes.Buffer
+				if WriteVTT(&canonical, original.Cues) == nil && bytes.Equal(canonical.Bytes(), raw) {
+					original.Dirty = false
+					return original, nil
+				}
+			}
+		}
 		return doc, nil
 	}
-	srcPath := srcSidecarPath(path)
 	if _, err := os.Stat(srcPath); os.IsNotExist(err) {
 		if err := os.WriteFile(srcPath, raw, 0o644); err != nil {
 			return nil, fmt.Errorf("preserve original vtt: %w", err)

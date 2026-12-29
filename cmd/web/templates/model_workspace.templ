@@ -1,0 +1,43 @@
+package templates
+
+import (
+	"context"
+	"thirdcoast.systems/rewind/cmd/web/ctxkeys"
+)
+
+func modelSettingsURL(ctx context.Context) templ.SafeURL {
+	if live, _ := ctx.Value(ctxkeys.LiveProduct).(bool); live {
+		return "/admin/settings?section=models"
+	}
+	return "/models"
+}
+
+templ ModelWorkspace(username string) {
+	{{ access, _ := ctx.Value(ctxkeys.AccessLevel).(string) }}
+	{{ live, _ := ctx.Value(ctxkeys.LiveProduct).(bool) }}
+	if !live && access != "unauthenticated" {
+		@Layout("Models", username) {
+			@Container("") {
+				<section id="model-workspace" class="cw mw" data-level={ access }>
+					<header class="cw-row cw-split">
+						<h1 class="page-heading">Models &amp; processing</h1>
+						<div data-mw-actions class="cw-row"></div>
+					</header>
+					<nav class="cw-tabs" aria-label="Models" hidden>
+						<a href="/models" data-view="recommended">Model picker</a>
+						<a href="/models?view=installed" data-view="installed">Installed</a>
+						<a href="/models?view=browse" data-view="browse">Browse</a>
+						<a href="/models?view=downloads" data-view="downloads">Downloads <span data-mw-count></span></a>
+						<a href="/models?view=performance" data-view="performance">Performance</a>
+						<a href="/models?view=advanced" data-view="advanced">Advanced</a>
+					</nav>
+					<div data-mw-message role="status" aria-live="polite"></div>
+					<div data-mw-page aria-busy="true" class="cw-stack">
+						<p>Checking installed models and processing resources…</p>
+						<noscript>Enable JavaScript to view available models.</noscript>
+					</div>
+				</section>
+			}
+		}
+	}
+}

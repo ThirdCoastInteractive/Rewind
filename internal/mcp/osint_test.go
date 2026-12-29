@@ -109,11 +109,11 @@ func TestOSINTWriteToolsRequireWrite(t *testing.T) {
 			return err
 		}},
 		{"enqueue_comment_classify", func(ctx context.Context) error {
-			_, _, err := enqueueCommentClassifyMCP(nil)(ctx, nil, &videoIDArgs{VideoID: id})
+			_, _, err := enqueueCommentClassifyMCP(nil)(ctx, nil, &enqueueOSINTArgs{VideoID: id})
 			return err
 		}},
 		{"enqueue_speech_tone", func(ctx context.Context) error {
-			_, _, err := enqueueSpeechToneMCP(nil)(ctx, nil, &videoIDArgs{VideoID: id})
+			_, _, err := enqueueSpeechToneMCP(nil)(ctx, nil, &enqueueOSINTArgs{VideoID: id})
 			return err
 		}},
 		{"index_x_replies", func(ctx context.Context) error {

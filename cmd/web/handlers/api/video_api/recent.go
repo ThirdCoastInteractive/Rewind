@@ -10,6 +10,7 @@ import (
 	"thirdcoast.systems/rewind/cmd/web/templates"
 	"thirdcoast.systems/rewind/internal/db"
 )
+
 // HandleRecent serves GET /videos/recent, returning recently added videos via SSE.
 func HandleRecent(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
@@ -21,7 +22,10 @@ func HandleRecent(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.Hand
 		rows, err := dbc.Queries(ctx).ListRecentVideos(ctx)
 		if err != nil {
 			slog.Error("failed to fetch recent videos for SSE", "error", err)
-			rows = []*db.Video{}
+			common.SetSSEHeaders(c)
+			return datastar.NewSSE(c.Response().Writer, c.Request()).PatchElementTempl(
+				templates.HomeLoadError("recently-archived", "/api/videos/recent"),
+				datastar.WithSelectorID("recently-archived"), datastar.WithModeReplace())
 		}
 
 		common.SetSSEHeaders(c)

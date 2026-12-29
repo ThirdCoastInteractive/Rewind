@@ -1,3 +1,5 @@
+> Historical design. Not the install or the running stack.
+
 # Rewind Cut Studio mockup
 
 This is a static concept for a calmer editing flow built around one project and three focused states: **Edit** for source selection and timing, **Captions** for cue text and live preview, and **Layers** for text, callouts, drawings, captions, and video composition. Following feedback on the first version, a single wider left panel contains workspace tabs, selected-item controls, and collapsible supporting content. The preview and timeline occupy the remaining area; there is no right-hand tool panel or separate tool rail.

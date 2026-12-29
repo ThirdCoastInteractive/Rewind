@@ -174,3 +174,38 @@ func TestTwoKickLivesDistinctSrc(t *testing.T) {
 		}
 	}
 }
+
+func TestKickCaptureAndVODResolveToSameSource(t *testing.T) {
+	const capture = "01a16b54-8e50-7d4b-b802-478b8eb8454f"
+	const channel = "https://kick.com/kinocasinogaming"
+	live := videosSrcInput{
+		RawJobURL: channel, JobDerivedSrc: channel, WebpageURL: channel,
+		InfoID: "c20107d8e4125610-title-slug", CaptureID: capture,
+		CanonicalDomain: "kick.com", IsLive: true,
+	}
+	vodURL := channel + "/videos/" + capture
+	vod := videosSrcInput{RawJobURL: vodURL, JobDerivedSrc: vodURL, WebpageURL: vodURL,
+		InfoID: capture, CaptureID: capture, CanonicalDomain: "kick.com"}
+	liveSrc, candidates := resolveVideosSrc(live)
+	vodSrc, _ := resolveVideosSrc(vod)
+	if liveSrc != vodSrc || liveSrc != vodURL {
+		t.Fatalf("same broadcast split between live=%q and VOD=%q", liveSrc, vodSrc)
+	}
+	for _, candidate := range candidates {
+		if candidate == channel {
+			t.Fatal("bare channel must not join different broadcasts")
+		}
+	}
+	live.CaptureID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	other, _ := resolveVideosSrc(live)
+	if other == liveSrc {
+		t.Fatal("distinct broadcasts collided")
+	}
+	for _, invalid := range []string{"", "bad-id", "00000000-0000-0000-0000-000000000000"} {
+		live.CaptureID = invalid
+		got, _ := resolveVideosSrc(live)
+		if got != "https://kick.com/livestreams/"+live.InfoID {
+			t.Fatalf("invalid capture ID %q produced %q", invalid, got)
+		}
+	}
+}

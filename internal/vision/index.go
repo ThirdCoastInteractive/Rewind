@@ -8,7 +8,9 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/deadzone"
 	"thirdcoast.systems/rewind/internal/frames"
 )
 
@@ -60,14 +62,33 @@ func IndexJob(ctx context.Context, dbc *db.DatabaseConnection, job *db.MlJob) er
 	}
 	setID, next := set.ID, set.NextSample
 	total := int(math.Ceil((end - start) / interval))
-	times := sampleTimes(start, end, interval, int(next), 32)
-	if len(times) == 0 {
+	zones, err := deadzone.Spans(ctx, q, job.VideoID)
+	if err != nil {
+		return err
+	}
+	base, times, outside, done := planSampleBatch(start, end, interval, int(next), 32, zones)
+	if done {
 		if set.Status == "succeeded" {
 			return nil
 		}
+		if gridSkipped(zones, base, total, int(next)) {
+			return publishVisualCursor(ctx, dbc, job, setID, int32(base), true)
+		}
 		return fmt.Errorf("waiting_assets: indexing range produced no samples")
 	}
-	fs, err := extractIndexFrames(ctx, asset, times, interval)
+	if len(outside) == 0 {
+		cursor := deadzone.NextGridOutside(start, end, interval, base+len(times), zones)
+		return publishVisualCursor(ctx, dbc, job, setID, int32(cursor), cursor >= total || len(sampleTimes(start, end, interval, cursor, 1)) == 0)
+	}
+	actions, shotOK, err := shotActions(asset, start, end, interval, zones)
+	if err != nil {
+		return err
+	}
+	if shotOK {
+		return indexVisualShots(ctx, dbc, job, c, asset, fingerprint, setID, start, end, interval, zones, base, times, outside, total, actions)
+	}
+	identity := base == int(next) && len(outside) == len(times)
+	fs, grid, err := visualSampleFrames(ctx, asset, interval, times, outside, base, int(next))
 	if err != nil {
 		return err
 	}
@@ -80,7 +101,7 @@ func IndexJob(ctx context.Context, dbc *db.DatabaseConnection, job *db.MlJob) er
 			assetError = f.Error
 			continue
 		}
-		ids = append(ids, strconv.Itoa(int(next)+i))
+		ids = append(ids, strconv.Itoa(grid[i]))
 		images = append(images, f.JPEG)
 		kept = append(kept, i)
 	}
@@ -115,12 +136,17 @@ func IndexJob(ctx context.Context, dbc *db.DatabaseConnection, job *db.MlJob) er
 			return err
 		}
 		if err = q.SaveVisualEmbedding(ctx, &db.SaveVisualEmbeddingParams{
-			SetID: setID, SampleIndex: next + int32(kept[i]), SampleTs: f.Sample, FrameRef: f.Reference, Embedding: vector,
+			SetID: setID, SampleIndex: int32(grid[kept[i]]), SampleTs: f.Sample, FrameRef: f.Reference, Embedding: vector,
 		}); err != nil {
 			return err
 		}
 	}
-	next += int32(len(fs))
+	cursor := base + len(times)
+	if identity {
+		cursor = int(next) + len(fs)
+	}
+	cursor = deadzone.NextGridOutside(start, end, interval, cursor, zones)
+	next = int32(cursor)
 	status := "processing"
 	if int(next) >= total || len(sampleTimes(start, end, interval, int(next), 1)) == 0 {
 		status = "succeeded"
@@ -141,6 +167,53 @@ func IndexJob(ctx context.Context, dbc *db.DatabaseConnection, job *db.MlJob) er
 		return ErrYield
 	}
 	return nil
+}
+
+func publishVisualCursor(ctx context.Context, dbc *db.DatabaseConnection, job *db.MlJob, setID pgtype.UUID, next int32, succeeded bool) error {
+	status := "processing"
+	if succeeded {
+		status = "succeeded"
+	}
+	if err := advanceVisualSet(ctx, dbc, job, setID, next, status, ""); err != nil {
+		return err
+	}
+	if !succeeded {
+		return ErrYield
+	}
+	return nil
+}
+
+func visualSampleFrames(ctx context.Context, asset frames.Asset, interval float64, times []float64, outside []int, base, cursor int) ([]frames.Frame, []int, error) {
+	if base == cursor && len(outside) == len(times) {
+		fs, err := extractIndexFrames(ctx, asset, times, interval)
+		if err != nil {
+			return nil, nil, err
+		}
+		grid := make([]int, len(fs))
+		for i := range fs {
+			grid[i] = cursor + i
+		}
+		return fs, grid, nil
+	}
+	var fs []frames.Frame
+	var grid []int
+	for _, run := range contiguousIndexRuns(outside) {
+		if len(run) == 0 {
+			continue
+		}
+		part, err := extractIndexFrames(ctx, asset, times[run[0]:run[len(run)-1]+1], interval)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i, frame := range part {
+			if i >= len(run) {
+				break
+			}
+			fs = append(fs, frame)
+			grid = append(grid, base+run[i])
+		}
+	}
+	return fs, grid, nil
 }
 
 func sampleTimes(start, end, interval float64, next, max int) []float64 {

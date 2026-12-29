@@ -3,6 +3,17 @@ SELECT * FROM markers
 WHERE video_id = sqlc.arg(video_id)
 ORDER BY timestamp ASC;
 
+-- name: ListFlaggedMoments :many
+SELECT sqlc.embed(m), v.title AS video_title
+FROM markers m
+JOIN videos v ON v.id = m.video_id
+WHERE m.source = 'user' AND m.source_ref = sqlc.arg(flag_ref)
+  AND v.deleted_at IS NULL
+  AND v.tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.narg(video_id)::uuid IS NULL OR m.video_id = sqlc.narg(video_id))
+ORDER BY m.created_at DESC, m.id DESC
+LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
+
 -- name: GetMarker :one
 SELECT * FROM markers
 WHERE id = sqlc.arg(id);

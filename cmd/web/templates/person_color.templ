@@ -1,0 +1,45 @@
+package templates
+
+import (
+	"encoding/json"
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+	"thirdcoast.systems/rewind/internal/people"
+)
+
+// PersonColorView is the saved swatch, picker choices, and inline save feedback.
+type PersonColorView struct {
+	PersonID, Saved, Draft, Error, Notice string
+	Swatches                              []people.ColorSwatch
+}
+
+func personColorSignals(draft string) string {
+	value, _ := json.Marshal(draft)
+	return "{personColorChoice:" + string(value) + "}"
+}
+
+// PersonColorReadOnly explains why an account lacks access to the picker.
+templ PersonColorReadOnly() {
+	<p id="person-color-editor" class="my-4 text-xs text-muted">Editing the person color requires write access to its library evidence.</p>
+}
+
+// PersonColorEditor changes a person's swatch and reports the save in place.
+templ PersonColorEditor(view PersonColorView) {
+	<section id="person-color-editor" class="my-4 space-y-3" data-signals={ personColorSignals(view.Draft) }>
+		@components.PersonColorPicker(view.Swatches, "personColorChoice", "")
+		<div class="flex flex-wrap items-center gap-3">
+			<button
+				type="button"
+				class="btn-ghost btn-sm"
+				data-indicator:person-color-saving
+				data-attr:disabled={ "$personColorSaving || !/^#[0-9a-fA-F]{6}$/.test($personColorChoice) || $personColorChoice.toLowerCase() === '" + view.Saved + "'" }
+				data-on:click={ "@post('/people/" + view.PersonID + "/color', {filterSignals: {include: /^personColorChoice$/}, retry: 'never'})" }
+			>Save color</button>
+			if view.Error != "" {
+				<span role="alert" class="text-xs">{ view.Error }</span>
+			}
+			if view.Notice != "" {
+				<span role="status" class="text-xs text-muted">{ view.Notice }</span>
+			}
+		</div>
+	</section>
+}

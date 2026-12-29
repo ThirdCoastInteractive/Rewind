@@ -1,0 +1,173 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/fa53102d/thumb_916.jpg",
+ "video": "b70744c4-61e0-59bf-8669-ebd9033a7f76",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#D63BC0",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#D63BC0"
+ },
+ "layers": [
+  {
+   "type": "bar",
+   "box": [
+    0,
+    880,
+    1080,
+    1040
+   ],
+   "color": "#170616"
+  },
+  {
+   "type": "frame",
+   "t": 1128.8,
+   "crop": [
+    297.3,
+    0.0,
+    1622.7,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    880
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 1131.0,
+   "crop": [
+    0.0,
+    138.6,
+    1056.0,
+    751.1
+   ],
+   "box": [
+    40,
+    1300,
+    1000,
+    580
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#D63BC0",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "TOM CRUISE",
+     "#FF4FD8"
+    ]
+   ],
+   "xy": [
+    540,
+    895
+   ],
+   "size": 220,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "WITHOUT MOVIES?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    540,
+    1131
+   ],
+   "size": 130,
+   "anchor": "center",
+   "effect": {
+    "fill": "#FFFFFF"
+   }
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    875,
+    1080,
+    10
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#D63BC0"
+  }
+ ]
+}

@@ -23,21 +23,21 @@ type ClipLookup func(id string) (ClipRef, bool)
 
 // Media is a parsed rewind:// video, clip, or still.
 type Media struct {
-	Kind  string // video | clip
-	ID    string
-	Asset string // "", "thumbnail", "frame"
-	Image string // resolved still URL when Asset is set
-	Start float64
-	End   float64
+	Kind     string // video | clip
+	ID       string
+	Asset    string // "", "thumbnail", "frame"
+	Image    string // resolved still URL when Asset is set
+	Start    float64
+	End      float64
 	HasStart bool
 	HasEnd   bool
 }
 
 var (
-	uuidPat        = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
-	pImgRe      = regexp.MustCompile(`(?is)<p>\s*(<img\b[^>]*>)\s*</p>`)
-	imgTagRe    = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	blockLinkRe = regexp.MustCompile(`(?is)<p>\s*<a\b[^>]*\bhref="(rewind://(?:video|clip)/[^"]+)"[^>]*>(.*?)</a>\s*</p>`)
+	uuidPat      = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+	pImgRe       = regexp.MustCompile(`(?is)<p>\s*(<img\b[^>]*>)\s*</p>`)
+	imgTagRe     = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	blockLinkRe  = regexp.MustCompile(`(?is)<p>\s*<a\b[^>]*\bhref="(rewind://(?:video|clip|moment)/[^"]+)"[^>]*>(.*?)</a>\s*</p>`)
 	inlineHrefRe = regexp.MustCompile(`(?i)href="(rewind://[^"]+)"`)
 	inlineSrcRe  = regexp.MustCompile(`(?i)src="(rewind://[^"]+)"`)
 	attrRe       = regexp.MustCompile(`(?i)\b(src|alt)="([^"]*)"`)
@@ -56,7 +56,7 @@ func ParseRewindURI(raw string) (Media, bool) {
 		return Media{}, false
 	}
 	kind := strings.ToLower(u.Host)
-	if kind != "video" && kind != "clip" {
+	if kind != "video" && kind != "clip" && kind != "moment" {
 		return Media{}, false
 	}
 	path := strings.Trim(u.Path, "/")
@@ -175,11 +175,11 @@ func renderMedia(m Media, label string, lookup ClipLookup) string {
 	start, end := m.Start, m.End
 	hasStart, hasEnd := m.HasStart, m.HasEnd
 	href := "/videos/" + m.ID
-	if m.Kind == "clip" {
+	if m.Kind == "clip" || m.Kind == "moment" {
 		if lookup != nil {
 			if ref, ok := lookup(m.ID); ok && ref.VideoID != "" {
 				videoID = ref.VideoID
-				if strings.TrimSpace(ref.Title) != "" && (label == "" || label == "clip") {
+				if strings.TrimSpace(ref.Title) != "" && (label == "" || label == "clip" || label == "moment") {
 					label = ref.Title
 				}
 				start, end = ref.Start, ref.End
@@ -211,14 +211,14 @@ func renderMedia(m Media, label string, lookup ClipLookup) string {
 		}
 	}
 	kind := "video"
-	if m.Kind == "clip" {
-		kind = "clip"
+	if m.Kind == "clip" || m.Kind == "moment" {
+		kind = m.Kind
 	}
 	return `<figure class="wiki-media wiki-media-` + kind + `"><div class="wiki-player"><video controls playsinline preload="metadata" poster="` + poster + `"` + startAttr + endAttr + `><source src="` + src + `" type="video/mp4"></video></div><figcaption><a href="` + html.EscapeString(href) + `">` + escLabel + `</a>` + rangeLabel + `</figcaption></figure>`
 }
 
 func mediaWebPath(m Media, lookup ClipLookup) string {
-	if m.Kind == "clip" && lookup != nil {
+	if (m.Kind == "clip" || m.Kind == "moment") && lookup != nil {
 		if ref, ok := lookup(m.ID); ok && ref.VideoID != "" {
 			return "/videos/" + ref.VideoID
 		}

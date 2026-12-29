@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 	"thirdcoast.systems/rewind/pkg/ffmpeg"
 	"thirdcoast.systems/rewind/pkg/plugin"
 	"thirdcoast.systems/rewind/pkg/utils/crops"
@@ -65,9 +66,9 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 	if videoRow.VideoPath != nil {
 		videoPath = *videoRow.VideoPath
 	}
-	inputPath, inputCleanup, sourceErr := plugin.MasterSourceAt(ctx, videoPath)
-	if sourceErr != nil && plugin.LiveIngest() != nil {
-		return fmt.Errorf("resolve workspace multicam master: %w", sourceErr)
+	inputPath, inputCleanup, sourceErr := recordingSource(ctx, mcJob.VideoID, videoPath)
+	if sourceErr != nil {
+		return fmt.Errorf("resolve multicam recording: %w", sourceErr)
 	}
 	if inputPath == "" {
 		inputPath, inputCleanup, _ = plugin.MasterSource(ctx, mcJob.VideoID)
@@ -107,11 +108,17 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 
 	videoPreset, audioPreset, ext := ffmpeg.ExportPresetForFormat(jobRow.Format, jobRow.Quality)
 	outputPath := filepath.Join(stitchExportDir, jobID+ext)
+	defer func() {
+		if stitchJobCancelled(ctx, q, jobRow.ID) {
+			removeCancelledStitchOutput(ctx, q, jobRow.ID, outputPath, downloadsDir)
+		}
+	}()
 
 	codecOpts := ffmpeg.Flatten(videoPreset)
 	if audioPreset != nil {
 		codecOpts = append(codecOpts, ffmpeg.Flatten(audioPreset)...)
 	}
+	codecOpts = append(codecOpts, ffmpeg.ExportVideoOptions(jobRow.Format, runtimecfg.String(ctx, "processing.export_encoder"), jobRow.Quality)...)
 	codecOpts = append(codecOpts,
 		ffmpeg.Metadata("encoded_by", "Rewind Video Archive"),
 		ffmpeg.Metadata("comment", "Multicam export from Rewind"),
@@ -119,6 +126,7 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 	if jobRow.Title != "" {
 		codecOpts = append(codecOpts, ffmpeg.Metadata("title", jobRow.Title))
 	}
+	codecOpts = append(codecOpts, ffmpeg.ExportThreads(exportThreadBudget(ctx)))
 
 	probe, err := ffmpeg.Probe(ctx, inputPath)
 	if err != nil {
@@ -130,7 +138,28 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 	}
 
 	outW, outH := ffmpeg.InferMulticamDimensions(offsetShots, cropMap, sourceAspect, mcJob.TargetLongEdge)
+	if ffmpeg.PreviewQuality(jobRow.Quality) {
+		outW, outH = ffmpeg.PreviewCanvasSize(outW, outH)
+	}
 	slog.Info("multicam output dimensions", "job_id", jobID, "width", outW, "height", outH, "source_aspect", sourceAspect)
+
+	censoring := newCensorJob(q, jobRow.RenderOptions)
+	defer censoring.cleanup()
+	if jobRow.Format != "gif" && probe.AudioStreams > 0 && len(offsetShots) > 0 {
+		earliest := offsetShots[0].Start
+		latest := offsetShots[len(offsetShots)-1].End
+		window := time.Duration((latest - earliest) * float64(time.Second))
+		seg := &ffmpeg.Segment{HasAudio: true, Duration: window}
+		if err := censoring.apply(ctx, seg, mcJob.VideoID, time.Duration(earliest*float64(time.Second)), window); err != nil {
+			return err
+		}
+		for _, f := range seg.AudioFilters {
+			codecOpts = append(codecOpts, ffmpeg.AudioFilter(f))
+		}
+		if seg.CensorBed != "" {
+			codecOpts = append(codecOpts, ffmpeg.WithCensorBed(seg.CensorBed, seg.CensorEnable))
+		}
+	}
 
 	cmd := ffmpeg.MultiCropCommand(
 		inputPath,
@@ -141,7 +170,8 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 		codecOpts...,
 	)
 
-	slog.Info("multicam ffmpeg command", "job_id", jobID, "args", strings.Join(cmd.Build(), " "))
+	runArgs, cpuArgs := ffmpeg.ResolveEncoderArgs(cmd.Build())
+	slog.Info("multicam ffmpeg command", "job_id", jobID, "args", strings.Join(runArgs, " "))
 
 	var totalDur time.Duration
 	for _, shot := range mcJob.Shots {
@@ -149,45 +179,29 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 	}
 
 	progressChan := make(chan ffmpeg.Progress, 100)
-	proc, err := cmd.StartWithProgress(ctx, progressChan)
-	if err != nil {
-		return fmt.Errorf("failed to start ffmpeg: %w", err)
-	}
+	progressDone := make(chan struct{})
+	go func() {
+		persistStitchProgress(ctx, q, jobRow.ID, totalDur, progressChan)
+		close(progressDone)
+	}()
+	encodeErr := ffmpeg.RunWithEncoderRetry(ctx, runArgs, cpuArgs, func(proc *ffmpeg.Process) error {
+		pid := int32(proc.PID())
+		_ = q.UpdateStitchJobPID(ctx, &db.UpdateStitchJobPIDParams{ID: jobRow.ID, Pid: &pid})
+		registerStitchKill(ctx, proc)
+		return nil
+	}, func(progress ffmpeg.Progress) { progressChan <- progress })
+	close(progressChan)
+	<-progressDone
 
-	pid := int32(proc.PID())
-	_ = q.UpdateStitchJobPID(ctx, &db.UpdateStitchJobPIDParams{
-		ID:  jobRow.ID,
-		Pid: &pid,
-	})
-
-	totalDurMs := totalDur.Milliseconds()
-	lastPct := int32(-1)
-	lastUpdate := time.Time{}
-	for progress := range progressChan {
-		if totalDurMs <= 0 {
-			continue
-		}
-		pct := int32((progress.OutTimeMS() * 100) / totalDurMs)
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 99 {
-			pct = 99
-		}
-		now := time.Now()
-		if pct != lastPct && now.Sub(lastUpdate) > time.Second {
-			lastPct = pct
-			lastUpdate = now
-			_ = q.UpdateStitchJobProgress(ctx, &db.UpdateStitchJobProgressParams{
-				ID:          jobRow.ID,
-				ProgressPct: pct,
-			})
-		}
-	}
-
-	if err := proc.Wait(); err != nil {
+	if encodeErr != nil {
 		_ = os.Remove(outputPath)
-		return fmt.Errorf("ffmpeg failed: %w", err)
+		if stop := cancelledStitchResult(ctx, q, jobRow.ID, outputPath, downloadsDir); stop != nil {
+			return stop
+		}
+		return fmt.Errorf("ffmpeg failed: %w", encodeErr)
+	}
+	if stop := cancelledStitchResult(ctx, q, jobRow.ID, outputPath, downloadsDir); stop != nil {
+		return stop
 	}
 
 	st, err := os.Stat(outputPath)
@@ -206,10 +220,18 @@ func processMulticam(ctx context.Context, q *db.Queries, exportsDir, downloadsDi
 	}
 
 	durSec := probe.Duration
-	return q.FinishStitchJobReady(ctx, &db.FinishStitchJobReadyParams{
+	if err := finishStitchReady(ctx, q, &db.FinishStitchJobReadyParams{
 		ID:              jobRow.ID,
 		FilePath:        outputPath,
 		SizeBytes:       st.Size(),
 		DurationSeconds: &durSec,
-	})
+	}, downloadsDir); err != nil {
+		return err
+	}
+	if jobRow.RenderKind == "export" {
+		recordRenderedExportLoudness(ctx, q, jobRow.ID, outputPath)
+	}
+	noteStitchExport(ctx, q, jobRow.ID, jobRow.RenderKind, true, st.Size(), &durSec, "")
+	writeYouTubeSidecar(ctx, q, jobRow.ID, outputPath)
+	return nil
 }

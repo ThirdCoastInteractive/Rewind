@@ -88,7 +88,7 @@ func TestHandleAdminDatabasePage_NilDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "DATABASE") {
+	if !strings.Contains(body, ">Database</h1>") {
 		t.Fatalf("missing heading: %s", body)
 	}
 	if !strings.Contains(body, "restart postgres") {

@@ -42,8 +42,26 @@ func TestFeeds(t *testing.T) {
 		Platform:     "rumble",
 		CanonicalURL: "https://rumble.com/c/example/",
 	})
-	if len(rumble) != 1 || rumble[0] != (Feed{"videos", "https://rumble.com/c/example"}) {
-		t.Fatalf("rumble feeds = %+v, want one videos feed", rumble)
+	rumbleWant := []Feed{
+		{"videos", "https://rumble.com/c/example/videos"},
+		{"shorts", "https://rumble.com/c/example/shorts"},
+		{"streams", "https://rumble.com/c/example/livestreams"},
+		{"exclusive", "https://rumble.com/c/example/exclusive"},
+	}
+	if len(rumble) != len(rumbleWant) {
+		t.Fatalf("rumble feeds = %+v, want %+v", rumble, rumbleWant)
+	}
+	for i, f := range rumbleWant {
+		if rumble[i] != f {
+			t.Errorf("rumble[%d] = %+v, want %+v", i, rumble[i], f)
+		}
+	}
+	fromTab := Feeds(&db.Channel{
+		Platform:     "rumble",
+		CanonicalURL: "https://rumble.com/c/example/livestreams",
+	})
+	if len(fromTab) != 4 || fromTab[2].URL != rumbleWant[2].URL {
+		t.Fatalf("rumble tab strip = %+v", fromTab)
 	}
 
 	other := Feeds(&db.Channel{
@@ -97,6 +115,24 @@ func TestIndexChannelEmptyCanonicalURL(t *testing.T) {
 	}, pgtype.UUID{}, false)
 	if err == nil || !strings.Contains(err.Error(), "Twitter/X") {
 		t.Fatalf("twitter index error = %v", err)
+	}
+}
+
+func TestCrawlRequestFor(t *testing.T) {
+	t.Parallel()
+
+	yt := CrawlRequestFor("youtube", "https://www.youtube.com/@example/videos", 101, 100, 10)
+	if yt.URL != "https://www.youtube.com/@example/videos" || yt.PlaylistStart != 91 || yt.PlaylistEnd != 200 || yt.NextIndex != 201 || yt.ContinuePartial {
+		t.Fatalf("youtube request = %+v", yt)
+	}
+
+	first := CrawlRequestFor("rumble", "https://rumble.com/c/example/videos", 1, 100, 10)
+	if first.URL != "https://rumble.com/c/example/videos?page=1" || first.PlaylistStart != 0 || first.NextIndex != 2 || !first.ContinuePartial {
+		t.Fatalf("rumble first page = %+v", first)
+	}
+	second := CrawlRequestFor("rumble", "https://rumble.com/c/example/videos", 2, 100, 10)
+	if second.URL != "https://rumble.com/c/example/videos?page=2" || second.NextIndex != 3 {
+		t.Fatalf("rumble second page = %+v", second)
 	}
 }
 

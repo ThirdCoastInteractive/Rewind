@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
 	"thirdcoast.systems/rewind/internal/wiki"
 )
 
@@ -47,6 +48,19 @@ type WikiView struct {
 	RelatedTopics       []WikiRelatedTopic
 	ArchiveWindowCount  int
 	ArchiveChannelCount int
+	CrossClips          []WikiCrossClip
+	Nav                 WikiNav
+}
+
+type WikiCrossClip struct {
+	Label   string
+	Meta    string
+	Range   string
+	Poster  string
+	Stream  string
+	WebPath string
+	Start   string
+	End     string
 }
 
 templ WikiIndex(username string, trees []WikiTreeSummary, recent []wiki.Page, hits []wiki.SearchHit, q string) {
@@ -56,11 +70,14 @@ templ WikiIndex(username string, trees []WikiTreeSummary, recent []wiki.Page, hi
 				<div class="wiki-hero-row">
 					<div class="min-w-0">
 						<h1 class="page-heading text-xl tracking-tight mb-1">Wiki</h1>
-						<p class="text-xs font-mono text-white/60 max-w-xl">Archive vault — encyclopedia, clipping structure, and topics. Pages nest; wikilinks connect them.</p>
+						<p class="text-xs font-sans text-white/60 max-w-xl">Archive vault — encyclopedia, clipping structure, and topics. Pages nest; wikilinks connect them.</p>
+						<a href="/wiki/special" class="wiki-inline-link font-sans text-xs text-white/60 underline">Special pages</a>
 					</div>
-					<form method="GET" action="/wiki" class="wiki-search">
-						<input type="search" name="q" value={ q } class="form-input" placeholder="Search the vault…" aria-label="Search wiki"/>
+					<form id="wiki-search-owner" method="GET" action="/wiki" class="wiki-search" data-signals="{wikiURL: '', wikiLoading: false, wikiFailed: false}" data-on:submit="evt.preventDefault(); window.RewindWiki.load('/wiki?q=' + encodeURIComponent(el.elements.q.value))" data-on:wiki-refresh="@get($wikiURL, {retry: 'never', filterSignals: {include: /^$/}})">
+						@components.SearchField("wiki-search-q", "Search wiki", "Search the vault…", q, templ.Attributes{"name": "q", "class": "w-full"})
 						<button type="submit" class="btn-primary btn-sm">Search</button>
+						<span role="status" data-show="$wikiLoading" style="display:none">Searching…</span>
+						<span role="alert" data-show="$wikiFailed" style="display:none">Search failed. <button type="button" data-on:click="window.RewindWiki.retry()">Retry</button></span>
 					</form>
 				</div>
 			</div>
@@ -84,45 +101,52 @@ templ WikiIndex(username string, trees []WikiTreeSummary, recent []wiki.Page, hi
 					</a>
 				}
 			</div>
-			if q != "" {
-				<div class="mb-6">
-					<div class="section-header">
-						<h2 class="section-header-title">Search results</h2>
-						<span class="font-mono text-xs text-white/40">{ strconv.Itoa(len(hits)) } matching { q }</span>
-					</div>
-					if len(hits) == 0 {
-						<p class="font-mono text-xs text-white/40">No matches. Try a name, a slug, or a phrase from a page.</p>
-					} else {
-						<div class="wiki-card-grid">
-							for _, h := range hits {
-								@wikiSearchCard(h)
-							}
-						</div>
-					}
-				</div>
-			} else {
-				<div class="mb-6">
-					<div class="section-header">
-						<h2 class="section-header-title">Recent changes</h2>
-					</div>
-					if len(recent) == 0 {
-						<p class="font-mono text-xs text-white/40">No pages yet. Open a tree and create one, or start from a creator page.</p>
-					} else {
-						<div class="wiki-card-grid">
-							for _, p := range recent {
-								@wikiPageCard(p, true)
-							}
-						</div>
-					}
-				</div>
-			}
+			@WikiIndexResults(recent, hits, q)
 		}
 	}
 }
 
-templ WikiTreeIndex(username, tree string, pages []wiki.Page) {
+templ WikiIndexResults(recent []wiki.Page, hits []wiki.SearchHit, q string) {
+	<div id="wiki-search-results">
+		if q != "" {
+			<div class="mb-6">
+				<div class="section-header">
+					<h2 class="section-header-title">Search results</h2>
+					<span class="font-sans text-xs text-white/40">{ strconv.Itoa(len(hits)) } matching { q }</span>
+				</div>
+				if len(hits) == 0 {
+					<p class="font-sans text-xs text-white/40">No matches. Try a name, a slug, or a phrase from a page.</p>
+				} else {
+					<div class="wiki-card-grid">
+						for _, h := range hits {
+							@wikiSearchCard(h)
+						}
+					</div>
+				}
+			</div>
+		} else {
+			<div class="mb-6">
+				<div class="section-header">
+					<h2 class="section-header-title">Recent changes</h2>
+				</div>
+				if len(recent) == 0 {
+					<p class="font-sans text-xs text-white/40">No pages yet. Open a tree and create one, or start from a creator page.</p>
+				} else {
+					<div class="wiki-card-grid">
+						for _, p := range recent {
+							@wikiPageCard(p, true)
+						}
+					</div>
+				}
+			</div>
+		}
+	</div>
+}
+
+templ WikiTreeIndex(username, tree string, pages []wiki.Page, nav WikiNav) {
 	@Layout(wiki.TreeLabel(tree), username) {
 		@Container("wide") {
+			@wikiNav(nav)
 			<nav class="wiki-crumbs" aria-label="Breadcrumb">
 				<a href="/wiki">Wiki</a>
 				<span class="wiki-crumbs-sep">/</span>
@@ -131,23 +155,26 @@ templ WikiTreeIndex(username, tree string, pages []wiki.Page) {
 			<div class="wiki-hero">
 				<div class="wiki-hero-row">
 					<div>
-						<p class="font-mono text-xs text-white/40 uppercase tracking-wider mb-1">{ tree }</p>
+						<p class="font-sans text-xs text-white/40 uppercase tracking-wider mb-1">{ tree }</p>
 						<h1 class="page-heading text-xl tracking-tight mb-1">{ wiki.TreeLabel(tree) }</h1>
-						<p class="font-mono text-xs text-white/50 max-w-xl">{ wiki.TreeBlurb(tree) }</p>
+						<p class="font-sans text-xs text-white/50 max-w-xl">{ wiki.TreeBlurb(tree) }</p>
 					</div>
-					<a href="/wiki" class="ghost-btn-sm">All trees</a>
+					<div class="flex items-center gap-2">
+						<a href="/wiki/special" class="ghost-btn-sm">Special pages</a>
+						<a href="/wiki" class="ghost-btn-sm">All trees</a>
+					</div>
 				</div>
 			</div>
 			if len(pages) == 0 {
 				<div class="wiki-stub">
-					<p class="font-mono text-xs text-white/40 uppercase tracking-wider mb-2">Empty tree</p>
-					<p class="font-mono text-sm text-white/70 mb-4">Nothing filed under { tree } yet. Create a page from a creator, a channel, or a <code class="text-white/70">[[{ tree }/slug]]</code> link.</p>
+					<p class="font-sans text-xs text-white/40 uppercase tracking-wider mb-2">Empty tree</p>
+					<p class="font-sans text-sm text-white/70 mb-4">Nothing filed under { tree } yet. Create a page from a creator, a channel, or a <code class="font-mono text-white/70">[[{ tree }/slug]]</code> link.</p>
 					<a href="/wiki" class="btn-primary btn-sm">Back to wiki</a>
 				</div>
 			} else {
 				<div class="wiki-tree-list">
 					for _, g := range wiki.GroupPages(pages) {
-						@wikiTreeNode(g)
+						@wikiTreeNode(g, nav.PersonColors)
 					}
 				</div>
 			}
@@ -158,10 +185,15 @@ templ WikiTreeIndex(username, tree string, pages []wiki.Page) {
 templ WikiShow(username string, view WikiView) {
 	@Layout(view.Page.Title, username) {
 		@Container("wide") {
+			@wikiNav(view.Nav)
 			@wikiBreadcrumb(view.Page.Tree, view.Page.Slug)
 			<div class="wiki-title-row">
 				<div class="min-w-0">
-					<h1 class="page-heading text-xl tracking-tight mb-0">{ view.Page.Title }</h1>
+					<h1 class="page-heading text-xl tracking-tight mb-0">
+						@wikiPersonMark(view.Nav.PersonColors, view.Page.Tree, view.Page.Slug) {
+							{ view.Page.Title }
+						}
+					</h1>
 					<p class="wiki-meta">
 						{ view.Page.Tree }/{ view.Page.Slug }
 						if view.Page.Revision > 0 {
@@ -179,8 +211,32 @@ templ WikiShow(username string, view WikiView) {
 			</div>
 			<div class="wiki-layout">
 				<article class="wiki-article wiki-prose">
+					if len(view.CrossClips) > 0 {
+						<section class="wiki-cross" aria-label="Across videos">
+							<h2>Across videos</h2>
+							<p class="wiki-inferred">One tight moment from each video that carries this subject.</p>
+							for _, c := range view.CrossClips {
+								<figure class="wiki-media wiki-media-video">
+									<div class="wiki-player">
+										<video controls playsinline preload="metadata" poster={ c.Poster } data-start={ c.Start } data-end={ c.End }>
+											<source src={ c.Stream } type="video/mp4"/>
+										</video>
+									</div>
+									<figcaption>
+										<a href={ templ.SafeURL(c.WebPath) }>{ c.Label }</a>
+										<span class="wiki-media-range">{ c.Range }</span>
+										if c.Meta != "" {
+											<span class="wiki-archive-meta">{ c.Meta }</span>
+										}
+									</figcaption>
+								</figure>
+							}
+						</section>
+					}
 					if strings.TrimSpace(view.Page.HTML) == "" {
-						<p class="text-white/40">This page has no body yet.</p>
+						if len(view.CrossClips) == 0 {
+							<p class="text-white/40">This page has no body yet.</p>
+						}
 					} else {
 						@templ.Raw(view.Page.HTML)
 					}
@@ -236,6 +292,7 @@ templ WikiShow(username string, view WikiView) {
 								<dd>{ strconv.Itoa(view.ArchiveWindowCount) } windows · { strconv.Itoa(view.ArchiveChannelCount) } channels</dd>
 							}
 						</dl>
+						<a href="/wiki/special" class="wiki-inline-link font-sans text-xs text-white/60 underline">Special pages</a>
 					</div>
 					if len(view.ArchiveWindows) > 0 {
 						<div class="wiki-box">
@@ -258,6 +315,7 @@ templ WikiShow(username string, view WikiView) {
 							<div class="wiki-related">
 								for _, t := range view.RelatedTopics {
 									<a href={ templ.SafeURL(wiki.PageURL(wiki.TreeTopic, t.Slug)) }>
+										@wikiPersonMark(view.Nav.PersonColors, wiki.TreeTopic, t.Slug)
 										<span class="wiki-related-slug">topic/</span>{ t.Title }
 									</a>
 								}
@@ -269,6 +327,7 @@ templ WikiShow(username string, view WikiView) {
 							<h2 class="wiki-box-title">Parent</h2>
 							<div class="wiki-related">
 								<a href={ templ.SafeURL(wiki.PageURL(view.Parent.Tree, view.Parent.Slug)) }>
+									@wikiPersonMark(view.Nav.PersonColors, view.Parent.Tree, view.Parent.Slug)
 									if view.Parent.Title != "" {
 										{ view.Parent.Title }
 									} else {
@@ -293,7 +352,11 @@ templ WikiShow(username string, view WikiView) {
 							<h2 class="wiki-box-title">Subpages</h2>
 							<div class="wiki-subpages">
 								for _, s := range view.Subpages {
-									<a href={ templ.SafeURL(wiki.PageURL(s.Tree, s.Slug)) } title={ s.Slug }>{ s.Title }</a>
+									<a href={ templ.SafeURL(wiki.PageURL(s.Tree, s.Slug)) } title={ s.Slug }>
+										@wikiPersonMark(view.Nav.PersonColors, s.Tree, s.Slug) {
+											{ s.Title }
+										}
+									</a>
 								}
 							</div>
 						</div>
@@ -304,6 +367,7 @@ templ WikiShow(username string, view WikiView) {
 							<div class="wiki-related">
 								for _, b := range view.Page.Backlinks {
 									<a href={ templ.SafeURL(wiki.PageURL(b.Tree, b.Slug)) }>
+										@wikiPersonMark(view.Nav.PersonColors, b.Tree, b.Slug)
 										<span class="wiki-related-slug">{ b.Tree }/</span>{ b.Title }
 									</a>
 								}
@@ -316,15 +380,16 @@ templ WikiShow(username string, view WikiView) {
 	}
 }
 
-templ WikiMissing(username, tree, slug string) {
+templ WikiMissing(username, tree, slug string, nav WikiNav) {
 	@Layout("Missing — "+slug, username) {
 		@Container("wide") {
+			@wikiNav(nav)
 			@wikiBreadcrumb(tree, slug)
 			<div class="wiki-stub">
-				<p class="font-mono text-xs text-white/40 uppercase tracking-wider mb-2">Missing page</p>
+				<p class="font-sans text-xs text-white/40 uppercase tracking-wider mb-2">Missing page</p>
 				<h1 class="page-heading text-xl tracking-tight mb-2">{ slug }</h1>
-				<p class="font-mono text-sm text-white/60 mb-4">
-					No page at { tree }/{ slug }. Create it to start this vault entry — other pages can then <code class="text-white/70">[[{ tree }/{ slug }]]</code> to it.
+				<p class="font-sans text-sm text-white/60 mb-4">
+					No page at { tree }/{ slug }. Create it to start this vault entry — other pages can then <code class="font-mono text-white/70">[[{ tree }/{ slug }]]</code> to it.
 				</p>
 				<div class="flex items-center gap-2 flex-wrap">
 					<a href={ templ.SafeURL(wiki.EditURL(tree, slug)) } class="btn-primary btn-sm">Create page</a>
@@ -335,16 +400,17 @@ templ WikiMissing(username, tree, slug string) {
 	}
 }
 
-templ WikiEdit(username string, page wiki.Page, formErr string) {
+templ WikiEdit(username string, page wiki.Page, formErr string, nav WikiNav) {
 	@Layout("Edit — "+page.Slug, username) {
 		@Container("wide") {
+			@wikiNav(nav)
 			@wikiBreadcrumb(page.Tree, page.Slug)
 			<div class="mb-4">
 				<h1 class="page-heading text-xl tracking-tight mb-0.5">Edit</h1>
-				<p class="font-mono text-xs text-white/40">{ page.Tree }/{ page.Slug }</p>
+				<p class="font-sans text-xs text-white/40">{ page.Tree }/{ page.Slug }</p>
 			</div>
 			if formErr != "" {
-				<div class="mb-4 border-2 border-red-500/40 bg-red-500/10 p-3 font-mono text-sm text-red-300">{ formErr }</div>
+				<div class="mb-4 border-2 border-red-500/40 bg-red-500/10 p-3 font-sans text-sm text-red-300">{ formErr }</div>
 			}
 			<form method="POST" action="/wiki/save" class="wiki-editor-layout">
 				<div class="space-y-4 min-w-0">
@@ -361,14 +427,14 @@ templ WikiEdit(username string, page wiki.Page, formErr string) {
 					</div>
 					<div>
 						<label class="form-label" for="wiki-body">Body</label>
-						<textarea id="wiki-body" name="body" rows="22" required class="form-input w-full font-mono text-sm leading-relaxed min-h-[28rem]">{ page.Body }</textarea>
+						<textarea id="wiki-body" name="body" rows="22" required class="form-input w-full font-sans text-sm leading-relaxed min-h-[28rem]">{ page.Body }</textarea>
 					</div>
 					<div class="flex items-center gap-2">
 						<button type="submit" class="btn-primary btn-sm">Save</button>
 						<a href={ templ.SafeURL(wiki.PageURL(page.Tree, page.Slug)) } class="ghost-btn-sm">Cancel</a>
 					</div>
 				</div>
-				<aside class="wiki-box wiki-cheatsheet font-mono text-xs text-white/60 space-y-3">
+				<aside class="wiki-box wiki-cheatsheet font-sans text-xs text-white/60 space-y-3">
 					<h2 class="wiki-box-title">Markup</h2>
 					<p>Markdown, plus vault links:</p>
 					<ul class="space-y-1.5 leading-relaxed">
@@ -393,30 +459,31 @@ templ WikiEdit(username string, page wiki.Page, formErr string) {
 	}
 }
 
-templ WikiHistory(username string, page wiki.Page, revs []wiki.Revision) {
+templ WikiHistory(username string, page wiki.Page, revs []wiki.Revision, nav WikiNav) {
 	@Layout("History — "+page.Slug, username) {
 		@Container("wide") {
+			@wikiNav(nav)
 			@wikiBreadcrumb(page.Tree, page.Slug)
 			<div class="mb-4 flex items-start justify-between gap-3 flex-wrap">
 				<div>
 					<h1 class="page-heading text-xl tracking-tight mb-0.5">History</h1>
-					<p class="font-mono text-xs text-white/40">{ page.Tree }/{ page.Slug }</p>
+					<p class="font-sans text-xs text-white/40">{ page.Tree }/{ page.Slug }</p>
 				</div>
 				<a href={ templ.SafeURL(wiki.PageURL(page.Tree, page.Slug)) } class="ghost-btn-sm">Back to page</a>
 			</div>
 			if len(revs) == 0 {
-				<p class="font-mono text-xs text-white/40">No revisions yet.</p>
+				<p class="font-sans text-xs text-white/40">No revisions yet.</p>
 			} else {
 				<div class="wiki-history">
 					for _, r := range revs {
 						<article class="wiki-history-item">
 							<header class="flex items-center justify-between gap-3 flex-wrap mb-2">
-								<div class="font-mono text-sm text-white">
+								<div class="font-sans text-sm text-white">
 									<span class="text-white/40">rev { strconv.FormatInt(int64(r.Revision), 10) }</span>
 									<span class="text-white/30">·</span>
 									{ r.Summary }
 								</div>
-								<div class="font-mono text-xs text-white/40">
+								<div class="font-sans text-xs text-white/40">
 									{ r.ActorKind }/{ r.ActorID }
 									if r.SessionID != "" {
 										<span>· session { r.SessionID }</span>
@@ -427,9 +494,11 @@ templ WikiHistory(username string, page wiki.Page, revs []wiki.Revision) {
 								</div>
 							</header>
 							if r.Diff != "" {
-								<pre class="font-mono text-xs text-white/70 whitespace-pre-wrap overflow-x-auto bg-white/5 p-2 border border-white/10">{ r.Diff }</pre>
+								<pre class="font-mono text-xs text-white/70 whitespace-pre-wrap overflow-x-auto bg-white/5 p-2 border border-white/10" aria-label={ "Revision diff" }>
+									@WikiDiff(r.Diff)
+								</pre>
 							} else {
-								<p class="font-mono text-xs text-white/40">No diff (create).</p>
+								<p class="font-sans text-xs text-white/40">No diff (create).</p>
 							}
 						</article>
 					}
@@ -447,8 +516,8 @@ templ VaultPanel(pages []wiki.Page, homeTree, homeSlug string) {
 			<section class="vault-featured">
 				<div class="vault-featured-header">
 					<div class="min-w-0">
-						<p class="font-mono text-xs text-white/40 uppercase tracking-wider">Encyclopedia</p>
-						<a href={ templ.SafeURL(wiki.PageURL(home.Tree, home.Slug)) } class="font-mono text-sm text-white hover:underline truncate block">{ home.Title }</a>
+						<p class="font-sans text-xs text-white/40 uppercase tracking-wider">Encyclopedia</p>
+						<a href={ templ.SafeURL(wiki.PageURL(home.Tree, home.Slug)) } class="font-sans text-sm text-white hover:underline truncate block">{ home.Title }</a>
 					</div>
 					<div class="flex items-center gap-2 shrink-0">
 						<a href={ templ.SafeURL(wiki.PageURL(home.Tree, home.Slug)) } class="ghost-btn-sm">Open</a>
@@ -472,7 +541,7 @@ templ VaultPanel(pages []wiki.Page, homeTree, homeSlug string) {
 				}
 			</div>
 			if len(pages) == 0 {
-				<p class="font-mono text-xs text-white/40 mb-2">No vault pages attached yet. The encyclopedia entry is the home page for this record.</p>
+				<p class="font-sans text-xs text-white/40 mb-2">No vault pages attached yet. The encyclopedia entry is the home page for this record.</p>
 			}
 		}
 		if len(rest) > 0 {
@@ -498,7 +567,7 @@ templ wikiPageCard(p wiki.Page, showTree bool) {
 			if showTree {
 				<span class="badge">{ p.Tree }</span>
 			} else {
-				<span class="font-mono text-xs text-white/40 truncate">{ p.Slug }</span>
+				<span class="font-sans text-xs text-white/40 truncate">{ p.Slug }</span>
 			}
 			if !p.UpdatedAt.IsZero() {
 				<time class="wiki-page-card-date">{ p.UpdatedAt.Format("2006-01-02") }</time>
@@ -529,21 +598,25 @@ templ wikiSearchCard(h wiki.SearchHit) {
 	</a>
 }
 
-templ wikiTreeNode(g wiki.PageGroup) {
+templ wikiTreeNode(g wiki.PageGroup, colors map[string]string) {
 	<div class="wiki-tree-node">
 		<a href={ templ.SafeURL(wiki.PageURL(g.Page.Tree, g.Page.Slug)) }>
 			<div class="min-w-0">
-				<div class="font-mono text-sm text-white truncate">{ g.Page.Title }</div>
-				<div class="font-mono text-xs text-white/40 truncate">{ g.Page.Slug }</div>
+				<div class="font-sans text-sm text-white truncate">
+					@wikiPersonMark(colors, g.Page.Tree, g.Page.Slug) {
+						{ g.Page.Title }
+					}
+				</div>
+				<div class="font-sans text-xs text-white/40 truncate">{ g.Page.Slug }</div>
 			</div>
 			if !g.Page.UpdatedAt.IsZero() {
-				<div class="font-mono text-xs text-white/40 shrink-0">{ g.Page.UpdatedAt.Format("2006-01-02") }</div>
+				<div class="font-sans text-xs text-white/40 shrink-0">{ g.Page.UpdatedAt.Format("2006-01-02") }</div>
 			}
 		</a>
 		if len(g.Children) > 0 {
 			<div class="wiki-tree-children">
 				for _, c := range g.Children {
-					@wikiTreeNode(c)
+					@wikiTreeNode(c, colors)
 				}
 			</div>
 		}
@@ -705,4 +778,44 @@ var wikiLink = regexp.MustCompile(`\[\[([^\]|]+)(?:\|([^\]]+))?\]\]`)
 
 func formatWikiTime(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// WikiDiff renders escaped, color-coded unified diff lines.
+templ WikiDiff(diff string) {
+	for _, line := range wikiDiffLines(diff) {
+		<span class={ line.class }>{ line.text }</span>
+	}
+}
+
+type wikiDiffLine struct {
+	text  string
+	class string
+}
+
+func wikiDiffLines(diff string) []wikiDiffLine {
+	if diff == "" {
+		return nil
+	}
+	parts := strings.SplitAfter(diff, "\n")
+	if parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	lines := make([]wikiDiffLine, 0, len(parts))
+	hunkStarted := false
+	for _, line := range parts {
+		class := "text-white/70"
+		switch {
+		case !hunkStarted && (strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ")):
+			class = "text-white/50"
+		case strings.HasPrefix(line, "@@"):
+			class = "text-sky-300"
+			hunkStarted = true
+		case strings.HasPrefix(line, "+"):
+			class = "text-emerald-300"
+		case strings.HasPrefix(line, "-"):
+			class = "text-rose-300"
+		}
+		lines = append(lines, wikiDiffLine{text: line, class: class})
+	}
+	return lines
 }

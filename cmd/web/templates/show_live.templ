@@ -169,7 +169,7 @@ type LiveData struct {
 
 // ── SSE-target components (patched by the live stream handlers) ──────────────
 templ LiveSSEStatus(status string, class string) {
-	<div id="live-sse-status" class={ "text-xs font-mono", class }>{ status }</div>
+	<div id="live-sse-status" class={ "text-xs font-sans", class }>{ status }</div>
 }
 
 templ LiveViewerCount(n int) {
@@ -192,7 +192,7 @@ templ liveSceneStage(noteID string) {
 	<div id="remote-player-video-frame" class="absolute left-1/2 top-1/2 bg-black/40" style="transform: translate(-50%, -50%); width: 90%; height: 90%;"></div>
 	<div id="cam-grid" class="absolute inset-0 grid grid-cols-3 auto-rows-fr gap-1 p-2 pointer-events-none"></div>
 	<div id="scene-loading" class="absolute inset-0 items-center justify-center pointer-events-none z-10" style="display:none">
-		<div class="flex items-center gap-2 text-white/80 text-sm font-mono bg-black/60 px-4 py-2">
+		<div class="flex items-center gap-2 text-white/80 text-sm font-sans bg-black/60 px-4 py-2">
 			<i class="fa-sharp fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i> Loading content…
 		</div>
 	</div>
@@ -215,6 +215,7 @@ templ liveTransportBar(noteID string) {
 		</button>
 		<input
 			id="live-seek"
+			aria-label="Seek live video"
 			type="range"
 			min="0"
 			step="0.1"
@@ -223,7 +224,7 @@ templ liveTransportBar(noteID string) {
 			data-attr:max="$videoDur || 0"
 			data-on:input__debounce.200ms={ liveVideoSeek(noteID) }
 		/>
-		<span class="shrink-0 text-xs font-mono text-white/70 tabular-nums" data-text="window.__fmtT($videoT) + ' / ' + window.__fmtT($videoDur)"></span>
+		<span class="shrink-0 text-xs font-sans text-white/70 tabular-nums" data-text="window.__fmtT($videoT) + ' / ' + window.__fmtT($videoDur)"></span>
 		<button type="button" class="btn-ghost btn-sm shrink-0 w-8" data-on:click={ liveVideoMute(noteID) } title="Mute">
 			<i class="fa-sharp fa-solid" data-class="{'fa-volume-high': !$videoMuted, 'fa-volume-xmark': $videoMuted}" aria-hidden="true"></i>
 		</button>
@@ -253,12 +254,17 @@ templ liveTransportPoll() {
 						if (window.__sceneEditor && window.__sceneEditor.enforceBounds) window.__sceneEditor.enforceBounds(info.t || 0);
 						var patch = { videoDur: info.dur || 0 };
 						var seek = document.getElementById('live-seek');
-						if (!seek || document.activeElement !== seek) patch.videoT = info.t || 0;
+						if (!seek || (!seek.matches(':active') && performance.now() >= seekPendingUntil)) patch.videoT = info.t || 0;
 						api.mergePatch(patch);
 					}
 				}
 				setTimeout(tick, 250);
 			}
+			var seekPendingUntil = 0;
+			// Keep the target through the debounced seek, then follow playback even while focused.
+			document.getElementById('live-seek')?.addEventListener('input', function () {
+				seekPendingUntil = performance.now() + 450;
+			});
 			setTimeout(tick, 600);
 		})();
 	</script>
@@ -274,7 +280,7 @@ templ ShowViewerPage(noteID string, title string) {
 			<title>{ title } — Live</title>
 			<link rel="stylesheet" href={ versionedAsset(ctx, "/static/dist/main.css") }/>
 		</head>
-		<body class="bg-black text-white font-mono overflow-hidden" data-note-id={ noteID }>
+		<body class="bg-black text-white font-sans overflow-hidden" data-note-id={ noteID }>
 			<div class="fixed inset-0" data-init={ fmt.Sprintf("@get('/api/show-notes/%s/scene/stream', {openWhenHidden:true})", noteID) }>
 				@liveSceneStage(noteID)
 			</div>

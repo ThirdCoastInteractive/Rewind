@@ -12,6 +12,20 @@ import (
 	"thirdcoast.systems/rewind/pkg/utils/crops"
 )
 
+const ackCancelledStitchJob = `-- name: AckCancelledStitchJob :exec
+UPDATE stitch_jobs SET pid=NULL,locked_at=NULL,locked_by=NULL,finished_at=now(),updated_at=now()
+WHERE id=$1 AND status='cancelled'
+`
+
+// AckCancelledStitchJob
+//
+//	UPDATE stitch_jobs SET pid=NULL,locked_at=NULL,locked_by=NULL,finished_at=now(),updated_at=now()
+//	WHERE id=$1 AND status='cancelled'
+func (q *Queries) AckCancelledStitchJob(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, ackCancelledStitchJob, id)
+	return err
+}
+
 const countStitchExports = `-- name: CountStitchExports :one
 SELECT COUNT(*) FROM stitch_jobs WHERE COALESCE(render_kind, 'export') = 'export'
 `
@@ -26,35 +40,26 @@ func (q *Queries) CountStitchExports(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const createCompilationStitchProject = `-- name: CreateCompilationStitchProject :execrows
-INSERT INTO stitch_projects (id, created_by, title)
-VALUES ($1, $2, $3)
-ON CONFLICT (id) DO NOTHING
-`
-
-type CreateCompilationStitchProjectParams struct {
-	ID        pgtype.UUID `db:"id" json:"ID"`
-	CreatedBy pgtype.UUID `db:"created_by" json:"CreatedBy"`
-	Title     string      `db:"title" json:"Title"`
-}
-
-// Deterministic ID per plan revision makes client retries safe.
-//
-//	INSERT INTO stitch_projects (id, created_by, title)
-//	VALUES ($1, $2, $3)
-//	ON CONFLICT (id) DO NOTHING
-func (q *Queries) CreateCompilationStitchProject(ctx context.Context, arg *CreateCompilationStitchProjectParams) (int64, error) {
-	result, err := q.db.Exec(ctx, createCompilationStitchProject, arg.ID, arg.CreatedBy, arg.Title)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const createStitchFolder = `-- name: CreateStitchFolder :one
-INSERT INTO stitch_folders (created_by, parent_id, name)
-VALUES ($1, $2, $3)
-RETURNING id, created_by, parent_id, name, created_at, updated_at
+WITH ins AS (
+    INSERT INTO stitch_folders (created_by, parent_id, name)
+    SELECT $1, $2, $3
+    WHERE NOT EXISTS (
+        SELECT 1 FROM stitch_folders
+        WHERE created_by = $1
+          AND lower(name) = lower($3)
+          AND parent_id IS NOT DISTINCT FROM $2
+    )
+    RETURNING id, created_by, parent_id, name, created_at, updated_at
+)
+SELECT id, created_by, parent_id, name, created_at, updated_at FROM ins
+UNION ALL
+SELECT id, created_by, parent_id, name, created_at, updated_at FROM stitch_folders
+WHERE created_by = $1
+  AND lower(name) = lower($3)
+  AND parent_id IS NOT DISTINCT FROM $2
+  AND NOT EXISTS (SELECT 1 FROM ins)
+LIMIT 1
 `
 
 type CreateStitchFolderParams struct {
@@ -63,14 +68,40 @@ type CreateStitchFolderParams struct {
 	Name      string      `db:"name" json:"Name"`
 }
 
-// CreateStitchFolder
+type CreateStitchFolderRow struct {
+	ID        pgtype.UUID        `db:"id" json:"ID"`
+	CreatedBy pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	ParentID  pgtype.UUID        `db:"parent_id" json:"ParentID"`
+	Name      string             `db:"name" json:"Name"`
+	CreatedAt pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+}
+
+// Same owner, parent, and name returns the existing folder. A second insert
+// would hit the partial unique indexes and show up as a Postgres error.
 //
-//	INSERT INTO stitch_folders (created_by, parent_id, name)
-//	VALUES ($1, $2, $3)
-//	RETURNING id, created_by, parent_id, name, created_at, updated_at
-func (q *Queries) CreateStitchFolder(ctx context.Context, arg *CreateStitchFolderParams) (*StitchFolder, error) {
+//	WITH ins AS (
+//	    INSERT INTO stitch_folders (created_by, parent_id, name)
+//	    SELECT $1, $2, $3
+//	    WHERE NOT EXISTS (
+//	        SELECT 1 FROM stitch_folders
+//	        WHERE created_by = $1
+//	          AND lower(name) = lower($3)
+//	          AND parent_id IS NOT DISTINCT FROM $2
+//	    )
+//	    RETURNING id, created_by, parent_id, name, created_at, updated_at
+//	)
+//	SELECT id, created_by, parent_id, name, created_at, updated_at FROM ins
+//	UNION ALL
+//	SELECT id, created_by, parent_id, name, created_at, updated_at FROM stitch_folders
+//	WHERE created_by = $1
+//	  AND lower(name) = lower($3)
+//	  AND parent_id IS NOT DISTINCT FROM $2
+//	  AND NOT EXISTS (SELECT 1 FROM ins)
+//	LIMIT 1
+func (q *Queries) CreateStitchFolder(ctx context.Context, arg *CreateStitchFolderParams) (*CreateStitchFolderRow, error) {
 	row := q.db.QueryRow(ctx, createStitchFolder, arg.CreatedBy, arg.ParentID, arg.Name)
-	var i StitchFolder
+	var i CreateStitchFolderRow
 	err := row.Scan(
 		&i.ID,
 		&i.CreatedBy,
@@ -142,6 +173,37 @@ func (q *Queries) CreateStitchProject(ctx context.Context, arg *CreateStitchProj
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const createStitchProjectWithID = `-- name: CreateStitchProjectWithID :execrows
+INSERT INTO stitch_projects (id, created_by, title, created_by_agent)
+VALUES ($1, $2, $3, COALESCE(NULLIF($4::text,''),'manual'))
+ON CONFLICT (id) DO NOTHING
+`
+
+type CreateStitchProjectWithIDParams struct {
+	ID             pgtype.UUID `db:"id" json:"ID"`
+	CreatedBy      pgtype.UUID `db:"created_by" json:"CreatedBy"`
+	Title          string      `db:"title" json:"Title"`
+	CreatedByAgent string      `db:"created_by_agent" json:"CreatedByAgent"`
+}
+
+// Deterministic ID makes client retries safe. An existing row is left unchanged.
+//
+//	INSERT INTO stitch_projects (id, created_by, title, created_by_agent)
+//	VALUES ($1, $2, $3, COALESCE(NULLIF($4::text,''),'manual'))
+//	ON CONFLICT (id) DO NOTHING
+func (q *Queries) CreateStitchProjectWithID(ctx context.Context, arg *CreateStitchProjectWithIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createStitchProjectWithID,
+		arg.ID,
+		arg.CreatedBy,
+		arg.Title,
+		arg.CreatedByAgent,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteAllStitchExports = `-- name: DeleteAllStitchExports :exec
@@ -224,21 +286,162 @@ func (q *Queries) DeleteStitchProject(ctx context.Context, arg *DeleteStitchProj
 	return err
 }
 
-const findAndLockPendingStitchJob = `-- name: FindAndLockPendingStitchJob :one
+const findAndLockPendingStitchFrameJob = `-- name: FindAndLockPendingStitchFrameJob :one
+WITH exhausted AS (
+    UPDATE stitch_jobs
+    SET status='error', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at=NULL, locked_by='', updated_at=NOW()
+    WHERE id IN (
+        SELECT id FROM stitch_jobs
+        WHERE status='queued' AND COALESCE(render_kind,'export')<>'export' AND attempts>=5
+        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+)
 UPDATE stitch_jobs
 SET status     = 'processing',
+    censor_result = NULL,
     locked_at  = NOW(),
     locked_by  = $1,
     started_at = NOW(),
-    attempts   = attempts + 1,
+    attempts = attempts + 1,
     updated_at = NOW()
 WHERE id = (
     SELECT id FROM stitch_jobs
     WHERE status = 'queued'
+      AND status <> 'cancelled'
+      AND attempts < 5
+      AND COALESCE(render_kind, 'export') <> 'export'
       AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
+)
+RETURNING id, created_by, title, format, quality, segments, global_filters, document_snapshot, project_revision, render_options, render_kind, range_start_us, range_end_us, frame_time_us
+`
+
+type FindAndLockPendingStitchFrameJobRow struct {
+	ID               pgtype.UUID `db:"id" json:"ID"`
+	CreatedBy        pgtype.UUID `db:"created_by" json:"CreatedBy"`
+	Title            string      `db:"title" json:"Title"`
+	Format           string      `db:"format" json:"Format"`
+	Quality          string      `db:"quality" json:"Quality"`
+	Segments         []byte      `db:"segments" json:"Segments"`
+	GlobalFilters    []byte      `db:"global_filters" json:"GlobalFilters"`
+	DocumentSnapshot []byte      `db:"document_snapshot" json:"DocumentSnapshot"`
+	ProjectRevision  *int64      `db:"project_revision" json:"ProjectRevision"`
+	RenderOptions    []byte      `db:"render_options" json:"RenderOptions"`
+	RenderKind       string      `db:"render_kind" json:"RenderKind"`
+	RangeStartUs     *int64      `db:"range_start_us" json:"RangeStartUs"`
+	RangeEndUs       *int64      `db:"range_end_us" json:"RangeEndUs"`
+	FrameTimeUs      *int64      `db:"frame_time_us" json:"FrameTimeUs"`
+}
+
+// Claim the next queued frame, preview, or thumbnail. Export rows stay on the export claim.
+// Cancelled rows are not claimed. Oldest created_at first.
+//
+//	WITH exhausted AS (
+//	    UPDATE stitch_jobs
+//	    SET status='error', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        locked_at=NULL, locked_by='', updated_at=NOW()
+//	    WHERE id IN (
+//	        SELECT id FROM stitch_jobs
+//	        WHERE status='queued' AND COALESCE(render_kind,'export')<>'export' AND attempts>=5
+//	        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	    )
+//	    RETURNING id
+//	)
+//	UPDATE stitch_jobs
+//	SET status     = 'processing',
+//	    censor_result = NULL,
+//	    locked_at  = NOW(),
+//	    locked_by  = $1,
+//	    started_at = NOW(),
+//	    attempts = attempts + 1,
+//	    updated_at = NOW()
+//	WHERE id = (
+//	    SELECT id FROM stitch_jobs
+//	    WHERE status = 'queued'
+//	      AND status <> 'cancelled'
+//	      AND attempts < 5
+//	      AND COALESCE(render_kind, 'export') <> 'export'
+//	      AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
+//	    ORDER BY created_at ASC, id ASC
+//	    LIMIT 1
+//	    FOR UPDATE SKIP LOCKED
+//	)
+//	RETURNING id, created_by, title, format, quality, segments, global_filters, document_snapshot, project_revision, render_options, render_kind, range_start_us, range_end_us, frame_time_us
+func (q *Queries) FindAndLockPendingStitchFrameJob(ctx context.Context, lockedBy *string) (*FindAndLockPendingStitchFrameJobRow, error) {
+	row := q.db.QueryRow(ctx, findAndLockPendingStitchFrameJob, lockedBy)
+	var i FindAndLockPendingStitchFrameJobRow
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedBy,
+		&i.Title,
+		&i.Format,
+		&i.Quality,
+		&i.Segments,
+		&i.GlobalFilters,
+		&i.DocumentSnapshot,
+		&i.ProjectRevision,
+		&i.RenderOptions,
+		&i.RenderKind,
+		&i.RangeStartUs,
+		&i.RangeEndUs,
+		&i.FrameTimeUs,
+	)
+	return &i, err
+}
+
+const findAndLockPendingStitchJob = `-- name: FindAndLockPendingStitchJob :one
+WITH exhausted AS (
+    UPDATE stitch_jobs
+    SET status='error', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+        locked_at=NULL, locked_by='', updated_at=NOW()
+    WHERE id IN (
+        SELECT id FROM stitch_jobs
+        WHERE status='queued' AND COALESCE(render_kind,'export')='export' AND attempts>=5
+          AND COALESCE(hold_reason,'')='' AND depends_on IS NULL
+        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+), queue_lock AS MATERIALIZED (
+    SELECT id FROM export_queue_control WHERE id=true AND NOT paused FOR SHARE
+)
+UPDATE stitch_jobs
+SET status     = 'processing',
+    censor_result = NULL,
+    locked_at  = NOW(),
+    locked_by  = $1,
+    started_at = NOW(),
+    attempts = attempts + 1,
+    hold_reason = '',
+    depends_on = NULL,
+    stage = CASE WHEN stage = 'held' THEN '' ELSE stage END,
+    updated_at = NOW()
+WHERE id = (
+    SELECT j.id FROM stitch_jobs j CROSS JOIN queue_lock
+    WHERE j.status = 'queued'
+      AND j.status <> 'cancelled'
+      AND j.attempts < 5
+      AND j.cancel_requested_at IS NULL AND j.superseded_at IS NULL
+      AND COALESCE(j.hold_reason,'')='' AND j.depends_on IS NULL
+      AND (j.render_kind IS NULL OR j.render_kind = 'export')
+      AND (j.locked_at IS NULL OR j.locked_at < NOW() - INTERVAL '10 minutes')
+      AND NOT EXISTS (
+          SELECT 1 FROM stitch_export_attempts budget
+          WHERE budget.project_id = j.project_id
+            AND budget.project_revision = COALESCE(j.project_revision, 0)
+            AND budget.status = 'needs_attention'
+      )
+    ORDER BY j.priority ASC,
+             j.queue_pos ASC NULLS LAST,
+             CASE WHEN COALESCE(j.render_kind, 'export') = 'export' THEN 0 ELSE 1 END ASC,
+             CASE WHEN j.is_short THEN 0 ELSE 1 END ASC,
+             j.created_at ASC,
+             j.id ASC
+    LIMIT 1
+    FOR UPDATE OF j SKIP LOCKED
 )
 RETURNING id, created_by, title, format, quality, segments, global_filters, document_snapshot, project_revision, render_options, render_kind, range_start_us, range_end_us, frame_time_us
 `
@@ -260,22 +463,57 @@ type FindAndLockPendingStitchJobRow struct {
 	FrameTimeUs      *int64      `db:"frame_time_us" json:"FrameTimeUs"`
 }
 
-// Atomically claim the oldest queued stitch job for processing.
+// Only the verifier may release a dependent export. A terminal ML job by
+// itself says nothing about the disputed source occurrences.
 //
+//	WITH exhausted AS (
+//	    UPDATE stitch_jobs
+//	    SET status='error', last_error=CASE WHEN btrim(COALESCE(last_error,'')) = '' THEN 'attempt cap reached before claim' ELSE last_error || '; attempt cap reached before claim' END,
+//	        locked_at=NULL, locked_by='', updated_at=NOW()
+//	    WHERE id IN (
+//	        SELECT id FROM stitch_jobs
+//	        WHERE status='queued' AND COALESCE(render_kind,'export')='export' AND attempts>=5
+//	          AND COALESCE(hold_reason,'')='' AND depends_on IS NULL
+//	        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+//	    )
+//	    RETURNING id
+//	), queue_lock AS MATERIALIZED (
+//	    SELECT id FROM export_queue_control WHERE id=true AND NOT paused FOR SHARE
+//	)
 //	UPDATE stitch_jobs
 //	SET status     = 'processing',
+//	    censor_result = NULL,
 //	    locked_at  = NOW(),
 //	    locked_by  = $1,
 //	    started_at = NOW(),
-//	    attempts   = attempts + 1,
+//	    attempts = attempts + 1,
+//	    hold_reason = '',
+//	    depends_on = NULL,
+//	    stage = CASE WHEN stage = 'held' THEN '' ELSE stage END,
 //	    updated_at = NOW()
 //	WHERE id = (
-//	    SELECT id FROM stitch_jobs
-//	    WHERE status = 'queued'
-//	      AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
-//	    ORDER BY created_at ASC
+//	    SELECT j.id FROM stitch_jobs j CROSS JOIN queue_lock
+//	    WHERE j.status = 'queued'
+//	      AND j.status <> 'cancelled'
+//	      AND j.attempts < 5
+//	      AND j.cancel_requested_at IS NULL AND j.superseded_at IS NULL
+//	      AND COALESCE(j.hold_reason,'')='' AND j.depends_on IS NULL
+//	      AND (j.render_kind IS NULL OR j.render_kind = 'export')
+//	      AND (j.locked_at IS NULL OR j.locked_at < NOW() - INTERVAL '10 minutes')
+//	      AND NOT EXISTS (
+//	          SELECT 1 FROM stitch_export_attempts budget
+//	          WHERE budget.project_id = j.project_id
+//	            AND budget.project_revision = COALESCE(j.project_revision, 0)
+//	            AND budget.status = 'needs_attention'
+//	      )
+//	    ORDER BY j.priority ASC,
+//	             j.queue_pos ASC NULLS LAST,
+//	             CASE WHEN COALESCE(j.render_kind, 'export') = 'export' THEN 0 ELSE 1 END ASC,
+//	             CASE WHEN j.is_short THEN 0 ELSE 1 END ASC,
+//	             j.created_at ASC,
+//	             j.id ASC
 //	    LIMIT 1
-//	    FOR UPDATE SKIP LOCKED
+//	    FOR UPDATE OF j SKIP LOCKED
 //	)
 //	RETURNING id, created_by, title, format, quality, segments, global_filters, document_snapshot, project_revision, render_options, render_kind, range_start_us, range_end_us, frame_time_us
 func (q *Queries) FindAndLockPendingStitchJob(ctx context.Context, lockedBy *string) (*FindAndLockPendingStitchJobRow, error) {
@@ -310,6 +548,7 @@ SET status      = 'error',
     pid         = NULL,
     updated_at  = NOW()
 WHERE id = $2
+  AND status = 'processing'
 `
 
 type FinishStitchJobErrorParams struct {
@@ -328,6 +567,7 @@ type FinishStitchJobErrorParams struct {
 //	    pid         = NULL,
 //	    updated_at  = NOW()
 //	WHERE id = $2
+//	  AND status = 'processing'
 func (q *Queries) FinishStitchJobError(ctx context.Context, arg *FinishStitchJobErrorParams) error {
 	_, err := q.db.Exec(ctx, finishStitchJobError, arg.LastError, arg.ID)
 	return err
@@ -347,6 +587,7 @@ SET status           = 'ready',
     last_accessed_at = NOW(),
     updated_at       = NOW()
 WHERE id = $4
+  AND status = 'processing'
 `
 
 type FinishStitchJobReadyParams struct {
@@ -371,6 +612,7 @@ type FinishStitchJobReadyParams struct {
 //	    last_accessed_at = NOW(),
 //	    updated_at       = NOW()
 //	WHERE id = $4
+//	  AND status = 'processing'
 func (q *Queries) FinishStitchJobReady(ctx context.Context, arg *FinishStitchJobReadyParams) error {
 	_, err := q.db.Exec(ctx, finishStitchJobReady,
 		arg.FilePath,
@@ -441,7 +683,7 @@ func (q *Queries) GetClipsForStitch(ctx context.Context, ids []pgtype.UUID) ([]*
 }
 
 const getStitchExportFile = `-- name: GetStitchExportFile :one
-SELECT id, status, file_path, duration_seconds, title
+SELECT id, status, file_path, duration_seconds, title, (superseded_at IS NOT NULL)::boolean AS superseded
 FROM stitch_jobs
 WHERE id = $1
 `
@@ -452,11 +694,12 @@ type GetStitchExportFileRow struct {
 	FilePath        string       `db:"file_path" json:"FilePath"`
 	DurationSeconds *float64     `db:"duration_seconds" json:"DurationSeconds"`
 	Title           string       `db:"title" json:"Title"`
+	Superseded      bool         `db:"superseded" json:"Superseded"`
 }
 
 // Lookup a completed stitch export for use as a source.
 //
-//	SELECT id, status, file_path, duration_seconds, title
+//	SELECT id, status, file_path, duration_seconds, title, (superseded_at IS NOT NULL)::boolean AS superseded
 //	FROM stitch_jobs
 //	WHERE id = $1
 func (q *Queries) GetStitchExportFile(ctx context.Context, id pgtype.UUID) (*GetStitchExportFileRow, error) {
@@ -468,6 +711,7 @@ func (q *Queries) GetStitchExportFile(ctx context.Context, id pgtype.UUID) (*Get
 		&i.FilePath,
 		&i.DurationSeconds,
 		&i.Title,
+		&i.Superseded,
 	)
 	return &i, err
 }
@@ -476,9 +720,9 @@ const getStitchExportStats = `-- name: GetStitchExportStats :one
 SELECT
     COUNT(*) FILTER (WHERE status = 'queued') AS queued_count,
     COUNT(*) FILTER (WHERE status = 'processing') AS processing_count,
-    COUNT(*) FILTER (WHERE status = 'ready') AS ready_count,
+    COUNT(*) FILTER (WHERE status = 'ready' AND superseded_at IS NULL) AS ready_count,
     COUNT(*) FILTER (WHERE status = 'error') AS error_count,
-    COALESCE(SUM(size_bytes) FILTER (WHERE status = 'ready'), 0)::bigint AS total_size_bytes
+    COALESCE(SUM(size_bytes) FILTER (WHERE status = 'ready' AND superseded_at IS NULL), 0)::bigint AS total_size_bytes
 FROM stitch_jobs
 WHERE COALESCE(render_kind, 'export') = 'export'
 `
@@ -496,9 +740,9 @@ type GetStitchExportStatsRow struct {
 //	SELECT
 //	    COUNT(*) FILTER (WHERE status = 'queued') AS queued_count,
 //	    COUNT(*) FILTER (WHERE status = 'processing') AS processing_count,
-//	    COUNT(*) FILTER (WHERE status = 'ready') AS ready_count,
+//	    COUNT(*) FILTER (WHERE status = 'ready' AND superseded_at IS NULL) AS ready_count,
 //	    COUNT(*) FILTER (WHERE status = 'error') AS error_count,
-//	    COALESCE(SUM(size_bytes) FILTER (WHERE status = 'ready'), 0)::bigint AS total_size_bytes
+//	    COALESCE(SUM(size_bytes) FILTER (WHERE status = 'ready' AND superseded_at IS NULL), 0)::bigint AS total_size_bytes
 //	FROM stitch_jobs
 //	WHERE COALESCE(render_kind, 'export') = 'export'
 func (q *Queries) GetStitchExportStats(ctx context.Context) (*GetStitchExportStatsRow, error) {
@@ -624,28 +868,29 @@ func (q *Queries) GetStitchJobStatus(ctx context.Context, id pgtype.UUID) (*GetS
 }
 
 const getStitchProject = `-- name: GetStitchProject :one
-SELECT id, created_by, title, format, quality, segments, global_filters, created_at, updated_at, description, tags
+SELECT id, created_by, title, format, quality, segments, global_filters, created_at, updated_at, description, tags, created_by_agent
 FROM stitch_projects
 WHERE id = $1
 `
 
 type GetStitchProjectRow struct {
-	ID            pgtype.UUID        `db:"id" json:"ID"`
-	CreatedBy     pgtype.UUID        `db:"created_by" json:"CreatedBy"`
-	Title         string             `db:"title" json:"Title"`
-	Format        string             `db:"format" json:"Format"`
-	Quality       string             `db:"quality" json:"Quality"`
-	Segments      []byte             `db:"segments" json:"Segments"`
-	GlobalFilters []byte             `db:"global_filters" json:"GlobalFilters"`
-	CreatedAt     pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
-	UpdatedAt     pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
-	Description   string             `db:"description" json:"Description"`
-	Tags          []string           `db:"tags" json:"Tags"`
+	ID             pgtype.UUID        `db:"id" json:"ID"`
+	CreatedBy      pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	Title          string             `db:"title" json:"Title"`
+	Format         string             `db:"format" json:"Format"`
+	Quality        string             `db:"quality" json:"Quality"`
+	Segments       []byte             `db:"segments" json:"Segments"`
+	GlobalFilters  []byte             `db:"global_filters" json:"GlobalFilters"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	Description    string             `db:"description" json:"Description"`
+	Tags           []string           `db:"tags" json:"Tags"`
+	CreatedByAgent string             `db:"created_by_agent" json:"CreatedByAgent"`
 }
 
 // GetStitchProject
 //
-//	SELECT id, created_by, title, format, quality, segments, global_filters, created_at, updated_at, description, tags
+//	SELECT id, created_by, title, format, quality, segments, global_filters, created_at, updated_at, description, tags, created_by_agent
 //	FROM stitch_projects
 //	WHERE id = $1
 func (q *Queries) GetStitchProject(ctx context.Context, id pgtype.UUID) (*GetStitchProjectRow, error) {
@@ -663,8 +908,108 @@ func (q *Queries) GetStitchProject(ctx context.Context, id pgtype.UUID) (*GetSti
 		&i.UpdatedAt,
 		&i.Description,
 		&i.Tags,
+		&i.CreatedByAgent,
 	)
 	return &i, err
+}
+
+const getStitchPublishParent = `-- name: GetStitchPublishParent :one
+SELECT COALESCE(parent.youtube_video_id, '')::text AS parent_youtube_id,
+       (
+           COALESCE(child.document->>'height', '') ~ '^[0-9]+$'
+           AND COALESCE(child.document->>'width', '') ~ '^[0-9]+$'
+           AND (child.document->>'height')::int > (child.document->>'width')::int
+           AND (child.document->>'width')::int > 0
+       )::boolean AS portrait
+FROM stitch_projects child
+LEFT JOIN stitch_projects parent ON parent.id = child.parent_project_id
+WHERE child.id = $1
+`
+
+type GetStitchPublishParentRow struct {
+	ParentYoutubeID string `db:"parent_youtube_id" json:"ParentYoutubeID"`
+	Portrait        bool   `db:"portrait" json:"Portrait"`
+}
+
+// GetStitchPublishParent
+//
+//	SELECT COALESCE(parent.youtube_video_id, '')::text AS parent_youtube_id,
+//	       (
+//	           COALESCE(child.document->>'height', '') ~ '^[0-9]+$'
+//	           AND COALESCE(child.document->>'width', '') ~ '^[0-9]+$'
+//	           AND (child.document->>'height')::int > (child.document->>'width')::int
+//	           AND (child.document->>'width')::int > 0
+//	       )::boolean AS portrait
+//	FROM stitch_projects child
+//	LEFT JOIN stitch_projects parent ON parent.id = child.parent_project_id
+//	WHERE child.id = $1
+func (q *Queries) GetStitchPublishParent(ctx context.Context, id pgtype.UUID) (*GetStitchPublishParentRow, error) {
+	row := q.db.QueryRow(ctx, getStitchPublishParent, id)
+	var i GetStitchPublishParentRow
+	err := row.Scan(&i.ParentYoutubeID, &i.Portrait)
+	return &i, err
+}
+
+const getStitchYouTubePackaging = `-- name: GetStitchYouTubePackaging :one
+SELECT title, description, tags, youtube_chapters, youtube_playlist
+FROM stitch_projects
+WHERE id = $1
+`
+
+type GetStitchYouTubePackagingRow struct {
+	Title           string   `db:"title" json:"Title"`
+	Description     string   `db:"description" json:"Description"`
+	Tags            []string `db:"tags" json:"Tags"`
+	YoutubeChapters []byte   `db:"youtube_chapters" json:"YoutubeChapters"`
+	YoutubePlaylist string   `db:"youtube_playlist" json:"YoutubePlaylist"`
+}
+
+// GetStitchYouTubePackaging
+//
+//	SELECT title, description, tags, youtube_chapters, youtube_playlist
+//	FROM stitch_projects
+//	WHERE id = $1
+func (q *Queries) GetStitchYouTubePackaging(ctx context.Context, id pgtype.UUID) (*GetStitchYouTubePackagingRow, error) {
+	row := q.db.QueryRow(ctx, getStitchYouTubePackaging, id)
+	var i GetStitchYouTubePackagingRow
+	err := row.Scan(
+		&i.Title,
+		&i.Description,
+		&i.Tags,
+		&i.YoutubeChapters,
+		&i.YoutubePlaylist,
+	)
+	return &i, err
+}
+
+const insertStitchJobEvent = `-- name: InsertStitchJobEvent :exec
+INSERT INTO stitch_job_events(job_id,kind,detail,author_kind,author_id,author_name)
+VALUES($1,$2,$3,$4,$5,$6)
+`
+
+type InsertStitchJobEventParams struct {
+	JobID      pgtype.UUID `db:"job_id" json:"JobID"`
+	Kind       string      `db:"kind" json:"Kind"`
+	Detail     string      `db:"detail" json:"Detail"`
+	AuthorKind string      `db:"author_kind" json:"AuthorKind"`
+	AuthorID   *string     `db:"author_id" json:"AuthorID"`
+	AuthorName *string     `db:"author_name" json:"AuthorName"`
+}
+
+// InsertStitchJobEvent
+//
+//	INSERT INTO stitch_job_events(job_id,kind,detail,author_kind,author_id,author_name)
+//	VALUES($1,$2,$3,$4,$5,$6)
+func (q *Queries) InsertStitchJobEvent(ctx context.Context, arg *InsertStitchJobEventParams) error {
+	_, err := q.db.Exec(ctx, insertStitchJobEvent,
+		arg.JobID,
+		arg.Kind,
+		arg.Detail,
+		arg.AuthorKind,
+		arg.AuthorID,
+		arg.AuthorName,
+	)
+	return err
 }
 
 const latestStitchJobPerProject = `-- name: LatestStitchJobPerProject :many
@@ -960,6 +1305,105 @@ func (q *Queries) ListStitchJobsByProject(ctx context.Context, projectID pgtype.
 	return items, nil
 }
 
+const listStitchLibraryFolders = `-- name: ListStitchLibraryFolders :many
+WITH folders AS (
+    SELECT id, created_by, parent_id, name, created_at, updated_at
+    FROM stitch_folders
+    WHERE created_by = ANY($1::uuid[])
+), placements AS (
+    SELECT f.id AS folder_id
+    FROM folders f
+    JOIN stitch_projects p ON p.folder_id = f.id AND p.created_by = f.created_by
+    WHERE $2::bool OR p.archived_at IS NULL
+    UNION ALL
+    SELECT f.id AS folder_id
+    FROM folders f
+    JOIN stitch_project_placements pl ON pl.folder_id = f.id AND pl.user_id = f.created_by
+    JOIN stitch_project_grants g ON g.project_id = pl.project_id AND g.user_id = pl.user_id AND g.role = 'editor'
+    JOIN stitch_projects p ON p.id = pl.project_id AND p.created_by <> pl.user_id
+    WHERE pl.user_id = $3::uuid
+      AND ($2::bool OR p.archived_at IS NULL)
+), counts AS (
+    SELECT folder_id, count(*) AS n FROM placements GROUP BY folder_id
+)
+SELECT f.id, f.created_by, f.parent_id, f.name, f.created_at, f.updated_at,
+       COALESCE(c.n, 0)::bigint AS project_count
+FROM folders f
+LEFT JOIN counts c ON c.folder_id = f.id
+ORDER BY f.name, f.id
+`
+
+type ListStitchLibraryFoldersParams struct {
+	OwnerIds        []pgtype.UUID `db:"owner_ids" json:"OwnerIds"`
+	IncludeArchived bool          `db:"include_archived" json:"IncludeArchived"`
+	ViewerID        pgtype.UUID   `db:"viewer_id" json:"ViewerID"`
+}
+
+type ListStitchLibraryFoldersRow struct {
+	ID           pgtype.UUID        `db:"id" json:"ID"`
+	CreatedBy    pgtype.UUID        `db:"created_by" json:"CreatedBy"`
+	ParentID     pgtype.UUID        `db:"parent_id" json:"ParentID"`
+	Name         string             `db:"name" json:"Name"`
+	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"CreatedAt"`
+	UpdatedAt    pgtype.Timestamptz `db:"updated_at" json:"UpdatedAt"`
+	ProjectCount int64              `db:"project_count" json:"ProjectCount"`
+}
+
+// ListStitchLibraryFolders
+//
+//	WITH folders AS (
+//	    SELECT id, created_by, parent_id, name, created_at, updated_at
+//	    FROM stitch_folders
+//	    WHERE created_by = ANY($1::uuid[])
+//	), placements AS (
+//	    SELECT f.id AS folder_id
+//	    FROM folders f
+//	    JOIN stitch_projects p ON p.folder_id = f.id AND p.created_by = f.created_by
+//	    WHERE $2::bool OR p.archived_at IS NULL
+//	    UNION ALL
+//	    SELECT f.id AS folder_id
+//	    FROM folders f
+//	    JOIN stitch_project_placements pl ON pl.folder_id = f.id AND pl.user_id = f.created_by
+//	    JOIN stitch_project_grants g ON g.project_id = pl.project_id AND g.user_id = pl.user_id AND g.role = 'editor'
+//	    JOIN stitch_projects p ON p.id = pl.project_id AND p.created_by <> pl.user_id
+//	    WHERE pl.user_id = $3::uuid
+//	      AND ($2::bool OR p.archived_at IS NULL)
+//	), counts AS (
+//	    SELECT folder_id, count(*) AS n FROM placements GROUP BY folder_id
+//	)
+//	SELECT f.id, f.created_by, f.parent_id, f.name, f.created_at, f.updated_at,
+//	       COALESCE(c.n, 0)::bigint AS project_count
+//	FROM folders f
+//	LEFT JOIN counts c ON c.folder_id = f.id
+//	ORDER BY f.name, f.id
+func (q *Queries) ListStitchLibraryFolders(ctx context.Context, arg *ListStitchLibraryFoldersParams) ([]*ListStitchLibraryFoldersRow, error) {
+	rows, err := q.db.Query(ctx, listStitchLibraryFolders, arg.OwnerIds, arg.IncludeArchived, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListStitchLibraryFoldersRow
+	for rows.Next() {
+		var i ListStitchLibraryFoldersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedBy,
+			&i.ParentID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ProjectCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStitchProjectOwners = `-- name: ListStitchProjectOwners :many
 SELECT u.id, u.user_name, COUNT(*)::bigint AS project_count
 FROM stitch_projects p
@@ -1005,7 +1449,10 @@ func (q *Queries) ListStitchProjectOwners(ctx context.Context) ([]*ListStitchPro
 
 const listStitchProjects = `-- name: ListStitchProjects :many
 
-SELECT p.id, p.title, p.format, p.quality, p.segments, p.created_at, p.updated_at,
+SELECT p.id, p.title, p.format, p.quality,
+       (CASE WHEN jsonb_typeof(p.document->'segments') = 'array'
+             THEN p.document->'segments' ELSE p.segments END)::jsonb AS segments,
+       p.created_at, p.updated_at,
        p.created_by, p.folder_id, u.user_name AS created_by_name,
        COALESCE(f.name, '') AS folder_name, p.description, p.tags
 FROM stitch_projects p
@@ -1018,14 +1465,19 @@ WHERE ($1::uuid IS NULL OR p.created_by = $1)
     OR ($2::text = 'folder' AND p.folder_id = $3)
   )
   AND ($4::text IS NULL OR $4 = '' OR p.title ILIKE '%' || $4 || '%' OR p.description ILIKE '%' || $4 || '%')
-ORDER BY p.updated_at DESC
+  AND ($5::bool OR p.archived_at IS NULL)
+ORDER BY p.updated_at DESC, p.id
+LIMIT $7 OFFSET $6
 `
 
 type ListStitchProjectsParams struct {
-	UserID     pgtype.UUID `db:"user_id" json:"UserID"`
-	FolderMode string      `db:"folder_mode" json:"FolderMode"`
-	FolderID   pgtype.UUID `db:"folder_id" json:"FolderID"`
-	Query      *string     `db:"query" json:"Query"`
+	UserID          pgtype.UUID `db:"user_id" json:"UserID"`
+	FolderMode      string      `db:"folder_mode" json:"FolderMode"`
+	FolderID        pgtype.UUID `db:"folder_id" json:"FolderID"`
+	Query           *string     `db:"query" json:"Query"`
+	IncludeArchived bool        `db:"include_archived" json:"IncludeArchived"`
+	PageOffset      int32       `db:"page_offset" json:"PageOffset"`
+	PageLimit       int32       `db:"page_limit" json:"PageLimit"`
 }
 
 type ListStitchProjectsRow struct {
@@ -1054,7 +1506,10 @@ type ListStitchProjectsRow struct {
 //	 folder  folder_id = folder_id arg
 //
 //
-//	SELECT p.id, p.title, p.format, p.quality, p.segments, p.created_at, p.updated_at,
+//	SELECT p.id, p.title, p.format, p.quality,
+//	       (CASE WHEN jsonb_typeof(p.document->'segments') = 'array'
+//	             THEN p.document->'segments' ELSE p.segments END)::jsonb AS segments,
+//	       p.created_at, p.updated_at,
 //	       p.created_by, p.folder_id, u.user_name AS created_by_name,
 //	       COALESCE(f.name, '') AS folder_name, p.description, p.tags
 //	FROM stitch_projects p
@@ -1067,13 +1522,18 @@ type ListStitchProjectsRow struct {
 //	    OR ($2::text = 'folder' AND p.folder_id = $3)
 //	  )
 //	  AND ($4::text IS NULL OR $4 = '' OR p.title ILIKE '%' || $4 || '%' OR p.description ILIKE '%' || $4 || '%')
-//	ORDER BY p.updated_at DESC
+//	  AND ($5::bool OR p.archived_at IS NULL)
+//	ORDER BY p.updated_at DESC, p.id
+//	LIMIT $7 OFFSET $6
 func (q *Queries) ListStitchProjects(ctx context.Context, arg *ListStitchProjectsParams) ([]*ListStitchProjectsRow, error) {
 	rows, err := q.db.Query(ctx, listStitchProjects,
 		arg.UserID,
 		arg.FolderMode,
 		arg.FolderID,
 		arg.Query,
+		arg.IncludeArchived,
+		arg.PageOffset,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
@@ -1187,6 +1647,7 @@ SET status     = 'queued',
     progress_pct = 0,
     updated_at = NOW()
 WHERE status = 'processing'
+  AND status <> 'cancelled'
 `
 
 // Startup recovery: this process died, so every processing row is orphaned.
@@ -1198,6 +1659,7 @@ WHERE status = 'processing'
 //	    progress_pct = 0,
 //	    updated_at = NOW()
 //	WHERE status = 'processing'
+//	  AND status <> 'cancelled'
 func (q *Queries) RequeueAllProcessingStitchJobs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, requeueAllProcessingStitchJobs)
 	return err
@@ -1245,11 +1707,18 @@ SET status     = 'queued',
     progress_pct = 0,
     updated_at = NOW()
 WHERE status = 'processing'
-  AND updated_at < NOW() - INTERVAL '30 minutes'
+  AND status <> 'cancelled'
+  AND cancel_requested_at IS NULL AND superseded_at IS NULL
+  AND COALESCE(hold_reason,'') = '' AND depends_on IS NULL
+  AND (updated_at < NOW() - INTERVAL '30 minutes'
+       OR (stage = 'preparing' AND COALESCE(render_kind,'export') = 'export'
+           AND updated_at < NOW() - INTERVAL '3 minutes'))
 `
 
-// Periodic recovery for jobs whose progress heartbeat (updated_at) went stale.
-// Long chapter encodes can run 40–55 minutes; progress updates refresh updated_at.
+// Periodic recovery for a processing row whose owner stopped refreshing updated_at.
+// A live worker touches updated_at about every 15s while it still holds locked_by.
+// A preflight has no render to protect. Resume after twelve missed touches,
+// keeping the attempt budget on a crash. Long renders keep the 30 min grace.
 //
 //	UPDATE stitch_jobs
 //	SET status     = 'queued',
@@ -1258,7 +1727,12 @@ WHERE status = 'processing'
 //	    progress_pct = 0,
 //	    updated_at = NOW()
 //	WHERE status = 'processing'
-//	  AND updated_at < NOW() - INTERVAL '30 minutes'
+//	  AND status <> 'cancelled'
+//	  AND cancel_requested_at IS NULL AND superseded_at IS NULL
+//	  AND COALESCE(hold_reason,'') = '' AND depends_on IS NULL
+//	  AND (updated_at < NOW() - INTERVAL '30 minutes'
+//	       OR (stage = 'preparing' AND COALESCE(render_kind,'export') = 'export'
+//	           AND updated_at < NOW() - INTERVAL '3 minutes'))
 func (q *Queries) ResetStuckStitchJobs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, resetStuckStitchJobs)
 	return err
@@ -1373,9 +1847,9 @@ SELECT source_type, source_id, video_id, title, parent_title, duration, start_ts
            v.id AS video_id,
            v.title,
            v.uploader AS parent_title,
-           COALESCE(v.duration_seconds, 0)::float8 AS duration,
+           COALESCE(CASE WHEN v.ingest_open THEN v.playable_through ELSE v.duration_seconds END, 0)::float8 AS duration,
            0::float8 AS start_ts,
-           COALESCE(v.duration_seconds, 0)::float8 AS end_ts,
+           COALESCE(CASE WHEN v.ingest_open THEN v.playable_through ELSE v.duration_seconds END, 0)::float8 AS end_ts,
            ''::text AS color,
            v.created_at,
            ''::text AS file_path
@@ -1426,7 +1900,7 @@ SELECT source_type, source_id, video_id, title, parent_title, duration, start_ts
            sj.created_at,
            sj.file_path
     FROM stitch_jobs sj
-    WHERE sj.created_by = $1::uuid AND sj.status = 'ready' AND sj.file_path != ''
+    WHERE sj.created_by = $1::uuid AND sj.status = 'ready' AND sj.file_path != '' AND sj.superseded_at IS NULL
       AND ($2::text = '' OR $2::text = 'all' OR $2::text = 'stitch')
       AND ($3::text = '' OR sj.title ILIKE '%' || $3 || '%')
 ) AS combined
@@ -1493,9 +1967,9 @@ type SearchSourcesForStitchRow struct {
 //	           v.id AS video_id,
 //	           v.title,
 //	           v.uploader AS parent_title,
-//	           COALESCE(v.duration_seconds, 0)::float8 AS duration,
+//	           COALESCE(CASE WHEN v.ingest_open THEN v.playable_through ELSE v.duration_seconds END, 0)::float8 AS duration,
 //	           0::float8 AS start_ts,
-//	           COALESCE(v.duration_seconds, 0)::float8 AS end_ts,
+//	           COALESCE(CASE WHEN v.ingest_open THEN v.playable_through ELSE v.duration_seconds END, 0)::float8 AS end_ts,
 //	           ''::text AS color,
 //	           v.created_at,
 //	           ''::text AS file_path
@@ -1546,7 +2020,7 @@ type SearchSourcesForStitchRow struct {
 //	           sj.created_at,
 //	           sj.file_path
 //	    FROM stitch_jobs sj
-//	    WHERE sj.created_by = $1::uuid AND sj.status = 'ready' AND sj.file_path != ''
+//	    WHERE sj.created_by = $1::uuid AND sj.status = 'ready' AND sj.file_path != '' AND sj.superseded_at IS NULL
 //	      AND ($2::text = '' OR $2::text = 'all' OR $2::text = 'stitch')
 //	      AND ($3::text = '' OR sj.title ILIKE '%' || $3 || '%')
 //	) AS combined
@@ -1595,6 +2069,27 @@ func (q *Queries) SearchSourcesForStitch(ctx context.Context, arg *SearchSources
 	return items, nil
 }
 
+const setStitchForkedFrom = `-- name: SetStitchForkedFrom :exec
+UPDATE stitch_projects
+SET forked_from = $1
+WHERE id = $2
+`
+
+type SetStitchForkedFromParams struct {
+	ForkedFrom pgtype.UUID `db:"forked_from" json:"ForkedFrom"`
+	ID         pgtype.UUID `db:"id" json:"ID"`
+}
+
+// forked_from links a copied project to the project it was forked from.
+//
+//	UPDATE stitch_projects
+//	SET forked_from = $1
+//	WHERE id = $2
+func (q *Queries) SetStitchForkedFrom(ctx context.Context, arg *SetStitchForkedFromParams) error {
+	_, err := q.db.Exec(ctx, setStitchForkedFrom, arg.ForkedFrom, arg.ID)
+	return err
+}
+
 const updateStitchJobLastAccessed = `-- name: UpdateStitchJobLastAccessed :exec
 UPDATE stitch_jobs
 SET last_accessed_at = NOW(), updated_at = NOW()
@@ -1608,6 +2103,23 @@ WHERE id = $1
 //	WHERE id = $1
 func (q *Queries) UpdateStitchJobLastAccessed(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, updateStitchJobLastAccessed, id)
+	return err
+}
+
+const updateStitchJobLogTail = `-- name: UpdateStitchJobLogTail :exec
+UPDATE stitch_jobs SET log_tail=$1, updated_at=NOW() WHERE id=$2 AND status='processing'
+`
+
+type UpdateStitchJobLogTailParams struct {
+	LogTail *string     `db:"log_tail" json:"LogTail"`
+	ID      pgtype.UUID `db:"id" json:"ID"`
+}
+
+// UpdateStitchJobLogTail
+//
+//	UPDATE stitch_jobs SET log_tail=$1, updated_at=NOW() WHERE id=$2 AND status='processing'
+func (q *Queries) UpdateStitchJobLogTail(ctx context.Context, arg *UpdateStitchJobLogTailParams) error {
+	_, err := q.db.Exec(ctx, updateStitchJobLogTail, arg.LogTail, arg.ID)
 	return err
 }
 
@@ -1632,24 +2144,52 @@ func (q *Queries) UpdateStitchJobPID(ctx context.Context, arg *UpdateStitchJobPI
 	return err
 }
 
+const updateStitchJobPosterPath = `-- name: UpdateStitchJobPosterPath :exec
+UPDATE stitch_jobs SET poster_path=$1, updated_at=NOW() WHERE id=$2 AND status IN ('processing','ready')
+`
+
+type UpdateStitchJobPosterPathParams struct {
+	PosterPath *string     `db:"poster_path" json:"PosterPath"`
+	ID         pgtype.UUID `db:"id" json:"ID"`
+}
+
+// UpdateStitchJobPosterPath
+//
+//	UPDATE stitch_jobs SET poster_path=$1, updated_at=NOW() WHERE id=$2 AND status IN ('processing','ready')
+func (q *Queries) UpdateStitchJobPosterPath(ctx context.Context, arg *UpdateStitchJobPosterPathParams) error {
+	_, err := q.db.Exec(ctx, updateStitchJobPosterPath, arg.PosterPath, arg.ID)
+	return err
+}
+
 const updateStitchJobProgress = `-- name: UpdateStitchJobProgress :exec
 UPDATE stitch_jobs
-SET progress_pct = $1, updated_at = NOW()
-WHERE id = $2
+SET progress_pct = LEAST(99,GREATEST(progress_pct, $1)), stage=COALESCE($2,stage), progress_out_us=COALESCE($3,progress_out_us), progress_speed=COALESCE($4,progress_speed), last_progress_at=COALESCE($5,last_progress_at), updated_at=NOW()
+WHERE id = $6 AND status='processing'
 `
 
 type UpdateStitchJobProgressParams struct {
-	ProgressPct int32       `db:"progress_pct" json:"ProgressPct"`
-	ID          pgtype.UUID `db:"id" json:"ID"`
+	ProgressPct    int32              `db:"progress_pct" json:"ProgressPct"`
+	Stage          *string            `db:"stage" json:"Stage"`
+	ProgressOutUs  *int64             `db:"progress_out_us" json:"ProgressOutUs"`
+	ProgressSpeed  *float32           `db:"progress_speed" json:"ProgressSpeed"`
+	LastProgressAt pgtype.Timestamptz `db:"last_progress_at" json:"LastProgressAt"`
+	ID             pgtype.UUID        `db:"id" json:"ID"`
 }
 
 // UpdateStitchJobProgress
 //
 //	UPDATE stitch_jobs
-//	SET progress_pct = $1, updated_at = NOW()
-//	WHERE id = $2
+//	SET progress_pct = LEAST(99,GREATEST(progress_pct, $1)), stage=COALESCE($2,stage), progress_out_us=COALESCE($3,progress_out_us), progress_speed=COALESCE($4,progress_speed), last_progress_at=COALESCE($5,last_progress_at), updated_at=NOW()
+//	WHERE id = $6 AND status='processing'
 func (q *Queries) UpdateStitchJobProgress(ctx context.Context, arg *UpdateStitchJobProgressParams) error {
-	_, err := q.db.Exec(ctx, updateStitchJobProgress, arg.ProgressPct, arg.ID)
+	_, err := q.db.Exec(ctx, updateStitchJobProgress,
+		arg.ProgressPct,
+		arg.Stage,
+		arg.ProgressOutUs,
+		arg.ProgressSpeed,
+		arg.LastProgressAt,
+		arg.ID,
+	)
 	return err
 }
 

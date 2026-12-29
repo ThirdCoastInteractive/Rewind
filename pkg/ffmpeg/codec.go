@@ -63,6 +63,7 @@ func PresetExportAAC() []Option {
 	return []Option{
 		AudioCodec("aac"),
 		AudioBitrate("192k"),
+		AudioSampleRate(48000),
 		AudioChannels(2),
 	}
 }
@@ -101,29 +102,51 @@ func PresetExportGIF() []Option {
 	}
 }
 
-// ExportPresetForFormat returns (video codec options, audio options, file extension)
-// for the given format string. Returns (h264, aac, ".mp4") as default.
+// ExportPresetForFormat returns video options, audio options, and the file extension
+// for format. preview uses a fast encoder and the cheap scaler. The caller fits the
+// preview frame with PreviewCanvasSize. Returns h264, aac, and .mp4 by default.
 func ExportPresetForFormat(format, quality string) (video []Option, audio []Option, ext string) {
-	// Determine CRF override for "max" quality
 	switch format {
 	case "webm":
+		ext = ".webm"
+		if quality == "preview" {
+			video = []Option{
+				VideoCodec("libvpx-vp9"),
+				CRF(36),
+				OptionFunc(func(cmd *Command) {
+					cmd.postInput = append(cmd.postInput, "-b:v", "0", "-row-mt", "1", "-deadline", "realtime", "-cpu-used", "8")
+				}),
+				PixelFormat("yuv420p"),
+				FastScale(),
+			}
+			audio = []Option{AudioCodec("libopus"), AudioBitrate("64k"), AudioChannels(2)}
+			return
+		}
 		video = PresetExportWebM()
 		audio = PresetExportOpus()
-		ext = ".webm"
 		if quality == "max" {
-			// Override CRF to 18 for max quality VP9
 			video = append(video, CRF(18))
 		}
 	case "gif":
 		video = PresetExportGIF()
-		audio = nil // No audio in GIF
+		audio = nil
 		ext = ".gif"
-	default: // "mp4"
+	default:
+		ext = ".mp4"
+		if quality == "preview" {
+			video = []Option{
+				VideoCodec("libx264"),
+				CRF(30),
+				Preset("ultrafast"),
+				PixelFormat("yuv420p"),
+				FastScale(),
+			}
+			audio = []Option{AudioCodec("aac"), AudioBitrate("96k"), AudioSampleRate(48000), AudioChannels(2)}
+			return
+		}
 		video = PresetExportHQ()
 		audio = PresetExportAAC()
-		ext = ".mp4"
 		if quality == "max" {
-			// Override CRF to 17 for max quality h264
 			video = append(video, CRF(17), Preset("slow"))
 		}
 	}

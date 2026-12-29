@@ -6,19 +6,29 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"thirdcoast.systems/rewind/internal/automarkers"
-	rewindcomments "thirdcoast.systems/rewind/internal/comments"
+	"thirdcoast.systems/rewind/internal/clipjudge"
+	"thirdcoast.systems/rewind/internal/clipready"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/diarize"
+	"thirdcoast.systems/rewind/internal/livedvr"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
+	"thirdcoast.systems/rewind/internal/storage"
+	"thirdcoast.systems/rewind/internal/transcription"
 	"thirdcoast.systems/rewind/internal/videoid"
+	"thirdcoast.systems/rewind/internal/vision"
 	"thirdcoast.systems/rewind/pkg/ffmpeg"
 	"thirdcoast.systems/rewind/pkg/plugin"
+	"thirdcoast.systems/rewind/pkg/utils/format"
 	"thirdcoast.systems/rewind/pkg/videoinfo"
 )
 
@@ -69,6 +79,17 @@ func processAssetRegenerationJob(ctx context.Context, q *db.Queries, job *db.Deq
 			}
 		}
 	}
+	if strings.TrimSpace(videoPath) != "" && segmentCaptureNeedsRebase(videoRow.AssetsStatus, videoPath, videoRow.FileHash) {
+		receipt := filepath.Join(filepath.Dir(videoPath), videoID+".segment-capture.json")
+		if _, statErr := os.Lstat(receipt); statErr == nil {
+			marker := segmentCaptureQueuedStatus(time.Now(), videoPath)
+			if err := updateVideoAssetsStatus(ctx, q, videoID, map[string]any{segmentCaptureStatusKey: marker}); err != nil {
+				slog.Warn("failed to queue segment capture rebase", "video_id", videoID, "error", err)
+			}
+		} else if !os.IsNotExist(statErr) {
+			slog.Warn("failed to inspect segment capture receipt", "video_id", videoID, "error", statErr)
+		}
+	}
 
 	work, err := prepareAssetWork(ctx, videoID, videoPath)
 	if err != nil {
@@ -81,7 +102,17 @@ func processAssetRegenerationJob(ctx context.Context, q *db.Queries, job *db.Deq
 	_ = json.Unmarshal(videoRow.Info.RawJSON(), &info)
 	norm := normalizeInfo(videoRow.Info.RawJSON())
 
-	slog.Info("regenerating assets", "video_id", videoID, "ffmpeg_src", work.Src, "out_dir", work.Dir, "duration", norm.DurationSeconds)
+	slog.Info("regenerating assets", "video_id", videoID, "ffmpeg_src", work.Src, "out_dir", work.Dir, "duration", loggedInt32(norm.DurationSeconds))
+
+	// Catchup reads duration_seconds. Prefer that over info JSON so both checks
+	// use one known length and a 2ms cue-end gap cannot pass only one of them.
+	seekDur := videoRow.DurationSeconds
+	if seekCheckDuration(seekDur) == 0 {
+		seekDur = norm.DurationSeconds
+	}
+	attemptState := map[string]any{}
+	copyAttemptKeys(attemptState, videoRow.AssetsStatus)
+	assetHash := fileHashString(videoRow.FileHash)
 
 	// Determine which assets to regenerate
 	scope := "all"
@@ -90,64 +121,92 @@ func processAssetRegenerationJob(ctx context.Context, q *db.Queries, job *db.Deq
 	}
 	slog.Info("asset regeneration scope", "video_id", videoID, "scope", scope)
 
-	// Fast assets first. Seek decodes the whole master, so a full job queues it
-	// and returns. The claim order then lets other videos finish posters before
-	// any seek sheet starts.
-	if scope == "all" || scope == "thumbnail" {
-		if p, genErr := generateVideoThumbnail(ctx, work.Src, work.Dir, videoID, true); genErr != nil {
-			slog.Warn("failed to generate thumbnail", "video_id", videoID, "error", genErr)
-		} else {
-			slog.Info("regenerated thumbnail", "video_id", videoID, "path", *p)
-			if err := q.UpdateVideoThumbnailPath(ctx, &db.UpdateVideoThumbnailPathParams{ID: videoRow.ID, ThumbnailPath: p}); err != nil {
-				slog.Warn("failed to update thumbnail path", "video_id", videoID, "error", err)
+	// Streams first so the manifest exists before thumbnails and the long
+	// decodes. Seek still runs last: a full job queues it and returns.
+	dur := ingestDuration(norm.DurationSeconds)
+	for _, step := range assetRegenSteps(scope) {
+		switch step {
+		case "streams":
+			setIngestStep(ctx, "streams", 0)
+			if st, err := os.Stat(work.Src); err == nil && st.Mode().IsRegular() {
+				writeStreamsManifest(ctx, work.Src)
 			}
-			if err := persistDirToBlob(ctx, videoID, work.Dir); err != nil {
-				slog.Warn("persist thumbnail to blob failed", "video_id", videoID, "error", err)
+			setIngestPercent(ctx, 100)
+		case "thumbnail":
+			setIngestStep(ctx, "thumbnail", 0)
+			if p, genErr := generateVideoThumbnail(ctx, work.Src, work.Dir, videoID, true); genErr != nil {
+				slog.Warn("failed to generate thumbnail", "video_id", videoID, "error", genErr)
+			} else {
+				slog.Info("regenerated thumbnail", "video_id", videoID, "path", *p)
+				if err := q.UpdateVideoThumbnailPath(ctx, &db.UpdateVideoThumbnailPathParams{ID: videoRow.ID, ThumbnailPath: p}); err != nil {
+					slog.Warn("failed to update thumbnail path", "video_id", videoID, "error", err)
+				}
+				if err := persistDirToBlob(ctx, videoID, work.Dir); err != nil {
+					slog.Warn("persist thumbnail to blob failed", "video_id", videoID, "error", err)
+				}
 			}
-		}
-	}
-
-	if scope == "all" || scope == "preview" {
-		if genErr := generateVideoPreview(ctx, work.Src, work.Dir, videoID, true); genErr != nil {
-			slog.Warn("failed to generate preview", "video_id", videoID, "error", genErr)
-		} else {
-			slog.Info("regenerated preview", "video_id", videoID)
-		}
-	}
-
-	if scope == "all" || scope == "waveform" {
-		if ok, genErr := generateVideoWaveform(ctx, work.Src, work.Dir, videoID, norm.DurationSeconds, true); genErr != nil {
-			slog.Warn("failed to generate waveform assets", "video_id", videoID, "error", genErr)
-		} else if ok {
-			slog.Info("regenerated waveform", "video_id", videoID)
-		}
-	}
-
-	// Regenerate captions via rewind-ml transcribe job (whisper.cpp).
-	if scope == "all" || scope == "captions" {
-		if err := enqueueInteractiveTranscribeJob(ctx, q, videoRow.ID); err != nil {
-			slog.Warn("enqueue transcribe ml job failed", "video_id", videoID, "error", err)
-		} else {
-			slog.Info("enqueued transcribe ml job", "video_id", videoID)
-		}
-	}
-
-	// Refresh the alternate-quality streams manifest. (HLS has been removed —
-	// playback is a direct stream of the normalized MP4, and quality variants are
-	// offered as direct alternate <source> files.)
-	if scope == "all" || scope == "streams" {
-		if st, err := os.Stat(work.Src); err == nil && st.Mode().IsRegular() {
-			writeStreamsManifest(ctx, work.Src)
-		}
-	}
-
-	switch scheduleSeek(scope) {
-	case seekNow:
-		generateSeekAssets(ctx, work.Src, work.Dir, videoID, norm.DurationSeconds)
-	case seekAfter:
-		if err := enqueueDeferredSeek(ctx, q, videoRow.ID); err != nil {
-			slog.Warn("enqueue seek after fast assets failed", "video_id", videoID, "error", err)
-			generateSeekAssets(ctx, work.Src, work.Dir, videoID, norm.DurationSeconds)
+			setIngestPercent(ctx, 100)
+		case "preview":
+			setIngestStep(ctx, "preview", previewStepSeconds)
+			if genErr := generateVideoPreview(ctx, work.Src, work.Dir, videoID, true); genErr != nil {
+				slog.Warn("failed to generate preview", "video_id", videoID, "error", genErr)
+			} else {
+				slog.Info("regenerated preview", "video_id", videoID)
+			}
+			setIngestPercent(ctx, 100)
+		case "waveform":
+			setIngestStep(ctx, "waveform", dur)
+			if ok, genErr := generateVideoWaveform(ctx, work.Src, work.Dir, videoID, norm.DurationSeconds, true); genErr != nil {
+				slog.Warn("failed to generate waveform assets", "video_id", videoID, "error", genErr)
+			} else if ok {
+				slog.Info("regenerated waveform", "video_id", videoID)
+			}
+			setIngestPercent(ctx, 100)
+		case "captions":
+			// All-assets regen continues a missing or partial transcript. It does not
+			// replace captions that already cover the file. The Captions button does.
+			setIngestStep(ctx, "captions", 0)
+			if scope == "captions" {
+				if err := enqueueCaptionReplace(ctx, q, videoRow.ID); err != nil {
+					slog.Warn("enqueue caption replacement failed", "video_id", videoID, "error", err)
+				} else {
+					slog.Info("enqueued caption replacement", "video_id", videoID)
+				}
+			} else if err := enqueueTranscriptIfMissing(ctx, q, videoRow.ID, work.Src); err != nil {
+				slog.Warn("enqueue transcribe ml job failed", "video_id", videoID, "error", err)
+				rememberAssetFailure(attemptState, "transcribe", assetHash, err)
+				if uErr := updateVideoAssetsStatus(ctx, q, videoID, attemptState); uErr != nil {
+					slog.Warn("record transcribe failure", "video_id", videoID, "error", uErr)
+				}
+			}
+			setIngestPercent(ctx, 100)
+		case "seek":
+			setIngestStep(ctx, "seek", dur)
+			var seekErr error
+			switch scheduleSeek(scope) {
+			case seekNow:
+				seekErr = generateSeekAssets(ctx, work.Src, work.Dir, videoID, seekDur)
+			case seekAfter:
+				if err := enqueueDeferredSeek(ctx, q, videoRow.ID); err != nil {
+					slog.Warn("enqueue seek after fast assets failed", "video_id", videoID, "error", err)
+					seekErr = generateSeekAssets(ctx, work.Src, work.Dir, videoID, seekDur)
+				}
+			}
+			if seekErr != nil {
+				rememberAssetFailure(attemptState, "seek", assetHash, seekErr)
+				// A failed rebuild may have invalidated an earlier successful verification.
+				levels, verifyErr := verifySeekAssetsDetailed(filepath.Join(work.Dir, videoID+".video.mp4"), seekCheckDuration(seekDur), ctx)
+				if verifyErr == nil {
+					attemptState["seek"] = levels
+				} else {
+					attemptState["seek"] = false
+				}
+				if uErr := updateVideoAssetsStatus(ctx, q, videoID, attemptState); uErr != nil {
+					slog.Warn("record seek failure", "video_id", videoID, "error", uErr)
+				}
+				return seekErr
+			}
+			setIngestPercent(ctx, 100)
 		}
 	}
 
@@ -161,7 +220,8 @@ func processAssetRegenerationJob(ctx context.Context, q *db.Queries, job *db.Deq
 	if st, err := os.Stat(work.Src); err != nil || !st.Mode().IsRegular() {
 		statusPath = filepath.Join(work.Dir, videoID+".video.mp4")
 	}
-	status := verifyAllAssetStatus(statusPath, videoID, videoRow.FileHash)
+	status := verifyAllAssetStatusFor(statusPath, videoID, videoRow.FileHash, storedPrimaryTranscript(ctx, q, videoRow.ID), seekCheckDuration(seekDur))
+	applyAttemptState(status, attemptState, assetHash)
 	if videoRow.VideoPath != nil && isPrivateMasterKey(*videoRow.VideoPath) {
 		omitRemoteSourceStatus(status)
 	}
@@ -170,7 +230,7 @@ func processAssetRegenerationJob(ctx context.Context, q *db.Queries, job *db.Deq
 	}
 
 	// Link the download job to the video
-	if err := q.LinkDownloadJobVideo(ctx, &db.LinkDownloadJobVideoParams{ID: job.DownloadJobID, VideoID: videoRow.ID}); err != nil {
+	if err := linkIngestVideo(ctx, q, job.DownloadJobID, job.IngestJobID, videoRow.ID); err != nil {
 		slog.Warn("failed to link download job video", "error", err)
 	}
 
@@ -196,13 +256,24 @@ func scheduleSeek(scope string) string {
 	}
 }
 
-func generateSeekAssets(ctx context.Context, src, dir, videoID string, duration *int32) {
-	if ok, genErr := generateVideoSeekAssets(ctx, src, dir, videoID, duration, true); genErr != nil {
+func generateSeekAssets(ctx context.Context, src, dir, videoID string, duration *int32) error {
+	succeeded, genErr := finishSeekAssets(ctx, src, dir, duration, runFFmpegSeekSheets)
+	if genErr != nil || !succeeded {
+		if genErr == nil {
+			genErr = errors.New("seek assets incomplete")
+		}
 		slog.Warn("failed to generate seek assets", "video_id", videoID, "error", genErr)
-		return
-	} else if ok {
-		slog.Info("regenerated seek assets", "video_id", videoID)
+		return genErr
 	}
+	slog.Info("regenerated seek assets", "video_id", videoID)
+	return nil
+}
+
+func linkIngestVideo(ctx context.Context, q *db.Queries, downloadID, ingestID, videoID pgtype.UUID) error {
+	if err := q.LinkDownloadJobVideo(ctx, &db.LinkDownloadJobVideoParams{ID: downloadID, VideoID: videoID}); err != nil {
+		return err
+	}
+	return q.SetIngestJobVideo(ctx, &db.SetIngestJobVideoParams{ID: ingestID, VideoID: videoID})
 }
 
 func enqueueDeferredSeek(ctx context.Context, q *db.Queries, videoID pgtype.UUID) error {
@@ -251,7 +322,7 @@ func ingestMediaKind(jobKind string, videoPath *string) string {
 	return "file"
 }
 
-func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJobRow) error {
+func processIngestJob(ctx context.Context, dbc *db.DatabaseConnection, q *db.Queries, job *db.DequeueIngestJobRow) error {
 	// This handles normal ingest from a download job with info.json
 	if job.InfoJsonPath == nil || strings.TrimSpace(*job.InfoJsonPath) == "" {
 		return errors.New("missing info_json_path on download job")
@@ -260,8 +331,14 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 
 	b, err := os.ReadFile(infoPath)
 	if err != nil {
-		// Recovery: If spool is gone but video_id exists, convert to asset regeneration job
+		// A previous ingest may have moved only the metadata. A retained
+		// closed recording takes priority over rebuilding the shorter prefix.
 		if job.VideoID.Valid && os.IsNotExist(err) {
+			if job.Kind == "video" && !job.Refresh && job.SpoolDir != nil {
+				if handled, recoverErr := recoverKickSpool(ctx, q, job); handled || recoverErr != nil {
+					return recoverErr
+				}
+			}
 			slog.Warn("spool cleaned up but video exists - converting to asset regeneration",
 				"ingest_job_id", job.IngestJobID, "video_id", job.VideoID)
 			return processAssetRegenerationJob(ctx, q, job)
@@ -321,6 +398,7 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		WebpageURL:      strings.TrimSpace(info.WebpageURL),
 		OriginalURL:     strings.TrimSpace(info.OriginalURL),
 		InfoID:          strings.TrimSpace(info.ID),
+		CaptureID:       strings.TrimSpace(info.CaptureID),
 		CanonicalDomain: canonicalDomain,
 		LiveStatus:      info.LiveStatus,
 		IsLive:          info.IsLive,
@@ -335,22 +413,22 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		src = filepath.Base(infoPath)
 	}
 
-	title := strings.TrimSpace(info.Title)
+	title := format.PlainTitle(info.Title)
 	if title == "" {
 		title = src
 	}
 
-	var existing *db.Video
-	{
-		for _, cand := range candidates {
-			v, selErr := q.SelectVideoBySrc(ctx, &db.SelectVideoBySrcParams{Src: cand, TenantID: db.OSSTenant()})
-			if selErr == nil {
-				existing = v
-				break
+	existing, err := selectIngestVideo(ctx, q, job.VideoID, candidates)
+	if err != nil {
+		return fmt.Errorf("select existing video: %w", err)
+	}
+
+	if existing != nil && existing.DeletedAt.Valid {
+		if err := storage.RestoreVideoForRearchive(ctx, dbc, existing.ID, job.DownloadJobID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errors.New("this video is scheduled for deletion and this download cannot restore it")
 			}
-			if !errors.Is(selErr, pgx.ErrNoRows) {
-				return fmt.Errorf("select existing video: %w", selErr)
-			}
+			return fmt.Errorf("restore video for re-archive: %w", err)
 		}
 	}
 
@@ -461,24 +539,8 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		}
 	}
 
-	// Comment ingest (best-effort). Extract from info.json "comments" array.
-	commentSource := canonicalDomain
-	if commentSource == "" {
-		commentSource = "unknown"
-	}
-	if err := ingestCommentsFromInfoJSON(ctx, q, video.ID, commentSource, b); err != nil {
-		slog.Warn("failed to ingest comments", "video_id", video.ID, "error", err)
-	}
-	if job.SpoolDir != nil && strings.TrimSpace(*job.SpoolDir) != "" {
-		if chatPath := findLiveChatFile(*job.SpoolDir); chatPath != "" {
-			raw, rerr := os.ReadFile(chatPath)
-			if rerr != nil {
-				slog.Warn("read live chat json", "path", chatPath, "error", rerr)
-			} else if err := rewindcomments.IngestLiveChatJSON(ctx, q, video.ID, raw); err != nil {
-				slog.Warn("failed to ingest live chat", "video_id", video.ID, "error", err)
-			}
-		}
-	}
+	// Comments and live chat are imported only through explicit manual actions.
+	// Ordinary media/metadata ingest leaves existing sidecars and saved rows alone.
 
 	// Asset generation/regeneration logic
 	var videoPath *string
@@ -486,10 +548,13 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 	var fileHash *string
 	var fileSize *int64
 
+	preview := filepath.Join(downloadsDir(), video.ID.String(), livedvr.Name(video.ID.String(), job.DownloadJobID.String()))
+	finishDVR := strings.TrimSpace(job.Kind) != "metadata" && existing != nil && existing.IngestOpen && preservedVideoPath != nil && filepath.Clean(*preservedVideoPath) == preview
+
 	// FORMAT-SPECIFIC DOWNLOAD: When extra_args contains -f, this is a supplementary
 	// format download (e.g. a specific quality chip). Don't overwrite the main video.
 	// Instead, store the downloaded file alongside it and regenerate HLS.
-	if isFormatSpecificDownload(job.ExtraArgs) && existing != nil && preservedVideoPath != nil && *preservedVideoPath != "" {
+	if !finishDVR && isFormatSpecificDownload(job.ExtraArgs) && existing != nil && preservedVideoPath != nil && *preservedVideoPath != "" {
 		slog.Info("format-specific download detected, merging without overwrite",
 			"video_id", video.ID, "extra_args", job.ExtraArgs)
 
@@ -500,23 +565,65 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		}
 
 		// Link the download job to the video
-		if err := q.LinkDownloadJobVideo(ctx, &db.LinkDownloadJobVideoParams{ID: job.DownloadJobID, VideoID: video.ID}); err != nil {
+		if err := linkIngestVideo(ctx, q, job.DownloadJobID, job.IngestJobID, video.ID); err != nil {
 			return fmt.Errorf("link download job video: %w", err)
 		}
 		return q.MarkIngestJobSucceeded(ctx, job.IngestJobID)
 	}
 
 	// Keep retries attached to this row even if the spool move is interrupted.
-	if err := q.LinkDownloadJobVideo(ctx, &db.LinkDownloadJobVideoParams{ID: job.DownloadJobID, VideoID: video.ID}); err != nil {
+	if err := linkIngestVideo(ctx, q, job.DownloadJobID, job.IngestJobID, video.ID); err != nil {
 		return fmt.Errorf("link download job before moving media: %w", err)
 	}
 
-	// Move files from spool to permanent storage
+	// Move files from spool to permanent storage. The remux reports percent
+	// from ffmpeg -progress against the known duration.
 	if job.SpoolDir != nil && *job.SpoolDir != "" {
-		videoPath, thumbPath, fileHash, fileSize, err = moveVideoToPermanentStorage(ctx, video.ID.String(), *job.SpoolDir)
+		setIngestStep(ctx, "normalize", ingestDuration(norm.DurationSeconds))
+		videoPath, thumbPath, fileHash, fileSize, err = moveVideoToPermanentStorage(ctx, video.ID.String(), *job.SpoolDir, func(path string) error {
+			if strings.TrimSpace(job.Kind) == "metadata" {
+				return nil
+			}
+			if finishDVR {
+				probe, err := ffmpeg.Probe(ctx, path)
+				if err != nil {
+					return err
+				}
+				if !ffmpeg.IsStreamableMP4(probe) || probe.VideoStreams == 0 || !(probe.Duration > 0) || probe.Duration > math.MaxInt32 ||
+					(existing.PlayableThrough != nil && probe.Duration+1 < *existing.PlayableThrough) {
+					return fmt.Errorf("final archive does not cover the published live recording")
+				}
+				seconds := int32(math.Round(probe.Duration))
+				tq, tx, err := dbc.NewWithTX(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(ctx)
+				if err := publishIngestMedia(ctx, tq, video.ID, path, nil, nil); err != nil {
+					return err
+				}
+				if err := tq.CloseVideoIngest(ctx, &db.CloseVideoIngestParams{ID: video.ID, DurationSeconds: &seconds}); err != nil {
+					return err
+				}
+				if err := diarize.BindFinal(ctx, tq, video.ID, preview, path); err != nil {
+					return fmt.Errorf("bind live speakers to archive: %w", err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					return err
+				}
+				norm.DurationSeconds = &seconds
+				video.IngestOpen = false
+				return nil
+			}
+			return publishIngestMedia(ctx, q, video.ID, path, nil, nil)
+		})
 		if err != nil {
 			return fmt.Errorf("move video to permanent storage: %w", err)
 		}
+	}
+
+	if finishDVR && (videoPath == nil || video.IngestOpen) {
+		return errors.New("live recording has no completed archive to publish")
 	}
 
 	// Metadata-only jobs must never write a video_path (thumbnails/info.json are fine).
@@ -541,20 +648,35 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		if err := publishIngestMedia(ctx, q, video.ID, *videoPath, thumbPath, fileHash); err != nil {
 			return fmt.Errorf("publish stored media: %w", err)
 		}
+		if finishDVR && !video.IngestOpen && *videoPath != preview && fileHash != nil {
+			// Only remove this job's derived copy after a durable handoff.
+			for _, name := range []string{preview + ".m3u8", preview} {
+				if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+					slog.Warn("clean live preview", "path", name, "error", err)
+				}
+			}
+		}
+		// Alternate qualities are optional. The manifest is a short probe and
+		// the player streams the source file when it is absent.
+		setIngestStep(ctx, "streams", 0)
+		writeStreamsManifest(ctx, *videoPath)
+		setIngestPercent(ctx, 100)
 	} else if strings.TrimSpace(job.Kind) != "metadata" {
 		return fmt.Errorf("download has no source video in permanent storage")
 	}
-	if err := q.LinkDownloadJobVideo(ctx, &db.LinkDownloadJobVideoParams{ID: job.DownloadJobID, VideoID: video.ID}); err != nil {
+	if err := linkIngestVideo(ctx, q, job.DownloadJobID, job.IngestJobID, video.ID); err != nil {
 		return fmt.Errorf("link download job before publish: %w", err)
 	}
 
 	// If we have a video path, finish cheap ingest work and hand derived assets
 	// (preview/seek/waveform) to the asset worker pool so this job can return.
+	needTranscript := false
 	if videoPath != nil && *videoPath != "" {
 		videoID := video.ID.String()
 		slog.Info("publishing ingest media", "video_id", videoID, "video_path", *videoPath)
 
 		// Library cards need a thumbnail; a single JPEG is not long-tail generation.
+		setIngestStep(ctx, "thumbnail", 0)
 		if p, genErr := generateVideoThumbnail(ctx, *videoPath, filepath.Dir(*videoPath), videoID, false); genErr != nil {
 			slog.Warn("failed to generate thumbnail", "video_id", videoID, "error", genErr)
 		} else {
@@ -562,27 +684,31 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		}
 
 		// Captions already on disk are cheap to ingest. Whisper is an ML job.
+		// A sidecar that is only "[no audio]" is not a transcript.
 		dir := filepath.Dir(*videoPath)
-		capPath, lang, ok := findCanonicalCaptionFilePath(dir, video.ID.String())
-		if ok {
-			if err := ingestTranscriptFile(ctx, q, video.ID, lang, capPath); err != nil {
-				slog.Warn("failed to ingest transcript", "video_id", video.ID, "path", capPath, "error", err)
-			} else {
-				slog.Info("Transcript ingested", "video_id", video.ID, "lang", lang)
+		stored, missing, capErr := ingestCanonicalCaptions(ctx, q, video.ID, dir, video.ID.String())
+		if capErr != nil {
+			slog.Warn("failed to ingest transcript", "video_id", video.ID, "error", capErr)
+		} else if stored {
+			slog.Info("Transcript ingested", "video_id", video.ID)
+			if transcriptNeedsWordTimes(ctx, q, video.ID) {
+				needTranscript = true
 			}
-		} else if p, l, restored := materializeStoredTranscript(ctx, q, video.ID, dir, video.ID.String()); restored {
-			slog.Info("restored captions from stored transcript", "video_id", video.ID, "lang", l, "path", p)
-		} else if err := enqueueTranscribeJob(ctx, q, video.ID); err != nil {
-			slog.Warn("enqueue transcribe ml job failed", "video_id", video.ID, "error", err)
-		} else {
-			slog.Info("enqueued transcribe ml job", "video_id", video.ID)
+		} else if missing {
+			if p, l, restored := materializeStoredTranscript(ctx, q, video.ID, dir, video.ID.String()); restored {
+				slog.Info("restored captions from stored transcript", "video_id", video.ID, "lang", l, "path", p)
+			} else {
+				needTranscript = true
+			}
 		}
 
 		// Run ffprobe to capture real stream metadata (best-effort).
 		var probeInfo *videoinfo.ProbeInfo
+		var measuredSeconds float64
 		if probeResult, probeErr := ffmpeg.Probe(ctx, *videoPath); probeErr != nil {
 			slog.Warn("failed to probe video", "video_id", videoID, "error", probeErr)
 		} else {
+			measuredSeconds = probeResult.Duration
 			if pj, marshalErr := json.Marshal(probeResult.RawJSON); marshalErr == nil {
 				probeInfo = videoinfo.NewProbeInfo(pj)
 				slog.Info("ffprobe data captured",
@@ -625,10 +751,40 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		if err != nil {
 			return fmt.Errorf("update video with permanent paths: %w", err)
 		} else {
+			// A full VOD can replace a shorter live prefix. Reconcile the saved
+			// playback cursor only for this exact published, probed file.
+			if video.PlayableThrough != nil && !video.IngestOpen && fileHash != nil && *fileHash != "" &&
+				measuredSeconds > 0 && measuredSeconds < math.MaxInt32 {
+				if _, err := q.UpdateRecoveredVideoPlayback(ctx, &db.UpdateRecoveredVideoPlaybackParams{
+					ID: video.ID, ExpectedPath: *videoPath, ExpectedHash: *fileHash, MeasuredSeconds: measuredSeconds,
+				}); err != nil {
+					return fmt.Errorf("update recovered video playback: %w", err)
+				}
+			}
 			attachChannel(ctx, q, video, src, infoVI)
+			// New completed media opts into bounded face discovery. A video-level
+			// explicit choice wins later; ON CONFLICT DO NOTHING preserves it.
+			newlyCompletedMedia := existing == nil || existing.Media != "file" || existing.IngestOpen
+			if newlyCompletedMedia {
+				if err := vision.AutoSelectCompletedMedia(ctx, q, video, newlyCompletedMedia); err != nil {
+					slog.Warn("failed to select newly archived media for face indexing", "video_id", videoID, "error", err)
+				}
+			}
+		}
+		if videoPath != nil && strings.TrimSpace(*videoPath) != "" {
+			receipt := filepath.Join(filepath.Dir(*videoPath), video.ID.String()+".segment-capture.json")
+			if _, statErr := os.Lstat(receipt); statErr == nil {
+				marker := segmentCaptureQueuedStatus(time.Now(), *videoPath)
+				if err := updateVideoAssetsStatus(ctx, q, video.ID.String(), map[string]any{segmentCaptureStatusKey: marker}); err != nil {
+					slog.Warn("failed to queue segment capture compaction", "video_id", video.ID, "error", err)
+				}
+			} else if !os.IsNotExist(statErr) {
+				slog.Warn("failed to inspect segment capture receipt", "video_id", video.ID, "error", statErr)
+			}
 		}
 
-		if err := updateVideoAssetsStatus(ctx, q, video.ID.String(), verifyAllAssetStatus(*videoPath, video.ID.String(), fileHash)); err != nil {
+		assetStatus := verifyAllAssetStatusFor(*videoPath, video.ID.String(), fileHash, storedPrimaryTranscript(ctx, q, video.ID), seekCheckDuration(norm.DurationSeconds))
+		if err := updateVideoAssetsStatus(ctx, q, video.ID.String(), assetStatus); err != nil {
 			slog.Warn("failed to update assets_status after ingest", "video_id", video.ID, "error", err)
 		}
 	} else if thumbPath != nil && strings.TrimSpace(*thumbPath) != "" {
@@ -669,15 +825,73 @@ func processIngestJob(ctx context.Context, q *db.Queries, job *db.DequeueIngestJ
 		}
 	}
 
-	if err := q.LinkDownloadJobVideo(ctx, &db.LinkDownloadJobVideoParams{ID: job.DownloadJobID, VideoID: video.ID}); err != nil {
+	if err := linkIngestVideo(ctx, q, job.DownloadJobID, job.IngestJobID, video.ID); err != nil {
 		return fmt.Errorf("link download job video: %w", err)
 	}
 
 	if strings.TrimSpace(job.Kind) != "metadata" && videoPath != nil && strings.TrimSpace(*videoPath) != "" {
+		mediaPath := strings.TrimSpace(*videoPath)
+		if !needTranscript && !video.IngestOpen {
+			if err := transcription.QueueMissingWordTimes(ctx, q, video.ID); err != nil {
+				return fmt.Errorf("queue missing word times: %w", err)
+			}
+		}
+		liveCapture := finishDVR || liveTranscribePriority(info.IsLive, info.WasLive, info.LiveStatus) == LiveTranscribePriority
+		if !runtimecfg.Bool(ctx, "ml.paused") && needTranscript && liveCapture {
+			if err := enqueueTranscribe(ctx, q, video.ID, LiveTranscribePriority, ""); err != nil {
+				slog.Warn("enqueue live transcribe", "video_id", video.ID, "error", err)
+			} else {
+				needTranscript = false
+			}
+		}
+		clipready.OnArchived(ctx, q, video.ID, mediaPath, needTranscript, existing == nil)
+		if liveCapture {
+			enqueueLiveCaptureFollowOn(ctx, q, video.ID, mediaPath)
+		}
 		enqueuePostIngestAssets(ctx, q, video.ID, job.DownloadJobID, job.IngestJobID)
 	}
 
 	return q.MarkIngestJobSucceeded(ctx, job.IngestJobID)
+}
+
+// enqueueLiveCaptureFollowOn queues diarize and clip judgment when OnArchived
+// did not. Priority stays in the fresh band, behind live transcribe.
+// Context waits until speakers and sound events are stored.
+func enqueueLiveCaptureFollowOn(ctx context.Context, q *db.Queries, videoID pgtype.UUID, mediaPath string) {
+	if q == nil || !videoID.Valid || runtimecfg.Bool(ctx, "ml.paused") {
+		return
+	}
+	have := map[string]bool{}
+	if rows, err := q.ListMLJobsForVideo(ctx, videoID); err != nil {
+		slog.Warn("list live follow-on jobs", "video_id", videoID, "error", err)
+	} else {
+		for _, row := range rows {
+			if row != nil {
+				have[row.Kind] = true
+			}
+		}
+	}
+	if !have[plugin.KindDiarize] {
+		if err := diarize.EnqueueIfMissing(ctx, q, videoID, mediaPath); err != nil {
+			slog.Warn("enqueue live diarize", "video_id", videoID, "error", err)
+		}
+	}
+	if !have[plugin.KindClipJudgment] {
+		if err := plugin.Enqueue(ctx, plugin.Job{
+			VideoID:       videoID.String(),
+			Kind:          plugin.KindClipJudgment,
+			Priority:      plugin.PriorityFresh,
+			PromptVersion: clipjudge.RubricVersion,
+		}); err != nil {
+			slog.Warn("enqueue live clip judgment", "video_id", videoID, "error", err)
+		}
+	}
+	if err := q.PromoteArchivedVideoJobs(ctx, &db.PromoteArchivedVideoJobsParams{
+		VideoID:  videoID,
+		Priority: plugin.PriorityFresh,
+	}); err != nil {
+		slog.Warn("promote live follow-on", "video_id", videoID, "error", err)
+	}
 }
 
 func shouldEnqueuePostIngestAssets(active []*db.GetActiveAssetJobsForVideoRow, current pgtype.UUID) bool {

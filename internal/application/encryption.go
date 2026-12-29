@@ -1,7 +1,6 @@
 package application
 
 import (
-	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -13,20 +12,9 @@ import (
 // The encryption key should be a 64-character hex string (32 bytes).
 // The cipher type can be "chacha20-poly1305" (default), "xchacha20-poly1305", or "aes-256-gcm".
 func InitEncryptionManager() (*encryption.Manager, error) {
-	// Get encryption key from environment
-	keyHex := os.Getenv("ENCRYPTION_KEY")
-	if keyHex == "" {
-		return nil, fmt.Errorf("ENCRYPTION_KEY environment variable not set")
-	}
-
-	// Decode hex key
-	key, err := hex.DecodeString(keyHex)
+	key, err := DecodeEncryptionKey(os.Getenv("ENCRYPTION_KEY"))
 	if err != nil {
-		return nil, fmt.Errorf("invalid ENCRYPTION_KEY format (must be 64-char hex string): %w", err)
-	}
-
-	if len(key) != 32 {
-		return nil, fmt.Errorf("ENCRYPTION_KEY must be exactly 32 bytes (64 hex chars), got %d bytes", len(key))
+		return nil, err
 	}
 
 	// Get cipher type from environment (default: chacha20-poly1305)

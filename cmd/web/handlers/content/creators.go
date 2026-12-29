@@ -2,24 +2,29 @@ package content
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
+	"github.com/starfederation/datastar-go/datastar"
 	"thirdcoast.systems/rewind/cmd/web/auth"
 	"thirdcoast.systems/rewind/cmd/web/handlers/common"
 	"thirdcoast.systems/rewind/cmd/web/templates"
-	"thirdcoast.systems/rewind/internal/analyze"
 	"thirdcoast.systems/rewind/internal/catalog"
-	"thirdcoast.systems/rewind/internal/channelid"
 	"thirdcoast.systems/rewind/internal/creatorlink"
+	"thirdcoast.systems/rewind/internal/creators"
 	"thirdcoast.systems/rewind/internal/db"
+	"thirdcoast.systems/rewind/internal/runtimecfg"
 )
 
-// HandleCreatorsPage serves GET /creators, listing creators and pending grouping suggestions.
+// HandleCreatorsPage serves GET /creators, listing standalone channels and grouped identities.
 func HandleCreatorsPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		_, username, err := common.RequireSessionUser(c, sm)
@@ -27,24 +32,63 @@ func HandleCreatorsPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) ech
 			return c.Redirect(302, "/login")
 		}
 		ctx := c.Request().Context()
-		q := dbc.Queries(ctx)
-		list, err := q.ListCreators(ctx)
-		if err != nil {
-			slog.Error("failed to list creators", "error", err)
-			list = nil
+		options := creators.ListOptions{Query: c.QueryParam("q"), Kind: c.QueryParam("kind"), Sort: c.QueryParam("sort"), Page: 1}
+		if options.Kind == "" {
+			options.Kind = "all"
 		}
-		suggestions, err := q.ListPendingCreatorSuggestions(ctx)
+		if options.Sort == "" {
+			options.Sort = "videos"
+		}
+		if n, parseErr := strconv.Atoi(c.QueryParam("page")); parseErr == nil && n > 0 {
+			options.Page = n
+		}
+		// The directory loads its rows through scoped SSE patches. Candidate
+		// deep links retain eager snapshots for their initial review state.
+		if c.QueryParam("candidate") == "" {
+			page := creators.Page{Options: options, Page: options.Page}
+			return templates.CreatorsManagement(page, username, nil, nil, "", "", "", false, c.QueryParam("tab")).Render(ctx, c.Response())
+		}
+		page, err := creators.New(dbc).List(ctx, options)
 		if err != nil {
-			slog.Error("failed to list creator suggestions", "error", err)
+			slog.Error("failed to list creator management entries", "error", err)
+			return echo.NewHTTPError(500, "could not load creator management")
+		}
+		suggestions, err := creatorlink.ListFromChannels(ctx, dbc, page.Channels)
+		if err != nil {
+			slog.Error("failed to list exact creator suggestions", "error", err)
 			suggestions = nil
 		}
-		bundles, err := q.ListCreatorBundles(ctx)
-		if err != nil {
-			slog.Error("failed to list creator bundles", "error", err)
-			bundles = nil
+		var candidate *creatorlink.Candidate
+		candidateKey := c.QueryParam("candidate")
+		var selected []creators.Selection
+		targetID, targetUpdatedAt, creatorName := "", "", ""
+		if candidateKey != "" {
+			for i := range suggestions {
+				if suggestions[i].Key == candidateKey {
+					candidate = &suggestions[i]
+					break
+				}
+			}
+			if candidate != nil {
+				creatorName = candidate.Name
+				for _, channel := range candidate.Channels {
+					selected = append(selected, creators.Selection{ID: channel.ID, CreatorID: channel.CreatorID, UpdatedAt: channel.UpdatedAt})
+				}
+				for _, group := range page.Groups {
+					if group.ID == candidate.CreatorID {
+						targetID, targetUpdatedAt = group.ID, group.UpdatedAt
+						break
+					}
+				}
+			}
 		}
-		return templates.Creators(list, bundles, suggestions, username).Render(ctx, c.Response())
+		return templates.CreatorsManagement(page, username, suggestions, selected, targetID, targetUpdatedAt, creatorName, candidate != nil, c.QueryParam("tab")).Render(ctx, c.Response())
 	}
+}
+
+// HandleCreatorLegacyRedirect sends retired creator wizards and bundle URLs to management.
+func HandleCreatorLegacyRedirect() echo.HandlerFunc {
+	return func(c echo.Context) error { return c.Redirect(302, "/creators") }
 }
 
 // HandleCreatorCatalog starts or refreshes catalogs for every linked channel.
@@ -66,47 +110,15 @@ func HandleCreatorCatalog(sm *auth.SessionManager, dbc *db.DatabaseConnection) e
 	}
 }
 
-// HandleCreatorCreate serves POST /creators, creating a named creator.
+// HandleCreatorCreate is retired; grouping changes use the shared creators service.
 func HandleCreatorCreate(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
-			return c.Redirect(302, "/login")
-		}
-		name := strings.TrimSpace(c.FormValue("name"))
-		if name == "" {
-			return c.Redirect(302, "/creators/new")
-		}
-		notes := strings.TrimSpace(c.FormValue("notes"))
-		var notesArg *string
-		if notes != "" {
-			notesArg = &notes
-		}
-		ctx := c.Request().Context()
-		q := dbc.Queries(ctx)
-		created, err := q.CreateCreator(ctx, &db.CreateCreatorParams{
-			Name:  name,
-			Notes: notesArg,
-		})
-		if err != nil {
-			slog.Error("failed to create creator", "error", err)
-			return c.Redirect(302, "/creators")
-		}
-		if ids := parseChannelIDList(c.FormValue("channel_ids")); len(ids) > 0 {
-			if err := q.LinkChannelsToCreator(ctx, &db.LinkChannelsToCreatorParams{
-				CreatorID: created.ID,
-				Ids:       ids,
-			}); err != nil {
-				slog.Error("failed to link wizard channels", "error", err, "creator_id", created.ID)
-			}
-		}
-		return c.Redirect(302, "/creators/"+created.ID.String())
-	}
+	return HandleCreatorLegacyRedirect()
 }
 
 // HandleCreatorViewPage serves GET /creators/:id, showing member channels and autopsy signals.
 func HandleCreatorViewPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		_, username, err := common.RequireSessionUser(c, sm)
+		userID, username, err := common.RequireSessionUser(c, sm)
 		if err != nil {
 			return c.Redirect(302, "/login")
 		}
@@ -120,10 +132,65 @@ func HandleCreatorViewPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		if err != nil {
 			return c.Redirect(302, "/creators")
 		}
+		episodePage := creatorEpisodePage(c.QueryParam("episodes_page"))
+		tenantID := creatorRequestTenant(c)
+		episodes, episodeMore, episodeErr := loadCreatorEpisodes(ctx, q, id, tenantID, episodePage)
+		if episodeErr != nil {
+			slog.Warn("list creator show episodes", "error", episodeErr, "creator_id", id)
+			episodes, episodeMore = nil, false
+		}
 		channels, err := q.ListChannelsByCreator(ctx, id)
 		if err != nil {
 			slog.Error("failed to list creator channels", "error", err, "creator_id", id)
 			channels = nil
+		}
+		if c.Request().Header.Get("X-Rewind-Creator-Desk") == "true" {
+			if err != nil {
+				common.SetSSEHeaders(c)
+				sse := datastar.NewSSE(c.Response().Writer, c.Request())
+				return sse.ExecuteScript("window.RewindCreatorDesk?.failed(\"Channels could not load. Try the filter again.\")")
+			}
+			desk, _ := loadCreatorDesk(c, dbc, creator, channels)
+			sse := datastar.NewSSE(c.Response().Writer, c.Request())
+			common.SetSSEHeaders(c)
+			if desk.LoadError != "" {
+				message, _ := json.Marshal(desk.LoadError)
+				return sse.ExecuteScript(fmt.Sprintf("window.RewindCreatorDesk?.failed(%s)", message))
+			}
+			if err := sse.PatchElementTempl(templates.CreatorDeskTabs(desk), datastar.WithSelectorID("creator-desk-tabs")); err != nil {
+				return err
+			}
+			if c.Request().Header.Get("X-Rewind-Creator-Tab") != desk.Tab || (desk.Tab != "search" && desk.Tab != "decline") {
+				if err := sse.PatchElementTempl(templates.CreatorDeskPanel(desk), datastar.WithSelectorID("creator-desk-panel")); err != nil {
+					return err
+				}
+			} else if desk.Tab == "search" {
+				if err := sse.PatchElementTempl(templates.CreatorDeskSearchForm(desk), datastar.WithSelectorID("creator-desk-search-form")); err != nil {
+					return err
+				}
+			}
+			if c.Request().Header.Get("X-Rewind-Creator-Tab") == desk.Tab && (desk.Tab == "search" || desk.Tab == "decline") {
+				if desk.Tab == "decline" {
+					if err := sse.PatchElementTempl(templates.CreatorDeskDeclineResults(desk), datastar.WithSelectorID("creator-desk-results")); err != nil {
+						return err
+					}
+				} else {
+					if err := sse.PatchElementTempl(templates.CreatorDeskSearchResults(desk), datastar.WithSelectorID("creator-desk-results")); err != nil {
+						return err
+					}
+				}
+			}
+			if err := sse.PatchElementTempl(templates.CreatorDeskTotals(desk), datastar.WithSelectorID("creator-desk-totals")); err != nil {
+				return err
+			}
+			query := c.Request().URL.Query()
+			query.Del("datastar")
+			href := c.Request().URL.Path
+			if encoded := query.Encode(); encoded != "" {
+				href += "?" + encoded
+			}
+			path, _ := json.Marshal(href)
+			return sse.ExecuteScript(fmt.Sprintf("window.RewindCreatorDesk?.applied(%s)", path))
 		}
 		var edges []*db.ListChannelEdgesForCreatorRow
 		if elist, err := q.ListChannelEdgesForCreator(ctx, id); err != nil {
@@ -131,7 +198,7 @@ func HandleCreatorViewPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		} else {
 			edges = elist
 		}
-		report := buildCreatorReport(ctx, q, channels)
+		desk, report := loadCreatorDesk(c, dbc, creator, channels)
 		crawls, err := q.ListCatalogCrawlsForCreator(ctx, id)
 		if err != nil {
 			slog.Error("failed to list creator catalog crawls", "error", err, "creator_id", id)
@@ -144,8 +211,270 @@ func HandleCreatorViewPage(sm *auth.SessionManager, dbc *db.DatabaseConnection) 
 		}
 		vaultPages, _ := wikiStore(dbc).PagesForCreator(ctx, id)
 		vaultPages = decorateWikiPages(vaultPages, wikiClipLookup(ctx, dbc))
-		return templates.CreatorView(creator, channels, edges, report, crawls, bundles, vaultPages, username).Render(ctx, c.Response())
+		hosts := loadCreatorHosts(ctx, dbc, id)
+		admin := runtimecfg.RequireAdmin(ctx, dbc, userID) == nil
+		link := templates.CreatorEpisodeLink{Page: episodePage}
+		link.SourceChannels, err = showTitleSourceChannels(c, q, tenantID)
+		if err != nil {
+			slog.Warn("list title match source channels", "error", err)
+			link.Notice, link.Error = "Could not load source channels.", true
+		} else if len(channels) == 1 && containsChannel(link.SourceChannels, channels[0].ID) {
+			link.ChannelID = channels[0].ID.String()
+		}
+		return templates.CreatorView(creator, channels, edges, report, crawls, bundles, vaultPages, desk, hosts, episodes, episodePage, episodeMore, username, link, admin).Render(ctx, c.Response())
 	}
+}
+
+const creatorEpisodePageSize = 20
+
+func creatorEpisodePage(raw string) int {
+	page := 1
+	if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {
+		page = parsed
+	}
+	if page > 100000 {
+		return 100000
+	}
+	return page
+}
+
+func creatorRequestTenant(c echo.Context) pgtype.UUID {
+	var scope db.ListVideosPaginatedParams
+	common.WithActorTenant(c, &scope)
+	return scope.TenantID
+}
+
+func loadCreatorEpisodes(ctx context.Context, q *db.Queries, showID, tenantID pgtype.UUID, page int) ([]templates.CreatorEpisode, bool, error) {
+	if q == nil {
+		return nil, false, fmt.Errorf("database is required")
+	}
+	page = creatorEpisodePage(strconv.Itoa(page))
+	rows, err := q.ListShowVideos(ctx, &db.ListShowVideosParams{
+		ShowCreatorID:  showID,
+		IncludeChannel: true,
+		TenantID:       tenantID,
+		PageOffset:     int32((page - 1) * creatorEpisodePageSize),
+		PageLimit:      creatorEpisodePageSize + 1,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	more := len(rows) > creatorEpisodePageSize
+	if more {
+		rows = rows[:creatorEpisodePageSize]
+	}
+	episodes := make([]templates.CreatorEpisode, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		item := templates.CreatorEpisode{VideoID: row.ID.String(), Title: row.Title, Link: row.Link}
+		if row.ChannelName != nil {
+			item.Channel = *row.ChannelName
+		}
+		if row.EpisodeNumber != nil {
+			item.EpisodeNumber = strconv.Itoa(int(*row.EpisodeNumber))
+		}
+		if row.EpisodeDate.Valid {
+			item.EpisodeDate = row.EpisodeDate.Time.Format("2006-01-02")
+		}
+		episodes = append(episodes, item)
+	}
+	return episodes, more, nil
+}
+
+// HandleCreatorHostSave serves POST /creators/:id/hosts.
+func HandleCreatorHostSave(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+			return c.Redirect(302, "/login")
+		}
+		creatorID, err := common.RequireUUIDParam(c, "id")
+		if err != nil {
+			return c.Redirect(302, "/creators")
+		}
+		var personID pgtype.UUID
+		if err := personID.Scan(strings.TrimSpace(c.FormValue("person_id"))); err != nil || !personID.Valid {
+			return echo.NewHTTPError(400, "select a person")
+		}
+		role := strings.TrimSpace(c.FormValue("role"))
+		if role == "regular" {
+			role = "guest"
+		}
+		if role != "host" && role != "co-host" && role != "guest" && role != "subject" {
+			return echo.NewHTTPError(400, "role must be host, co-host, guest, or subject")
+		}
+		if dbc == nil || dbc.Pool == nil {
+			return echo.NewHTTPError(500, "could not save host")
+		}
+		ctx := c.Request().Context()
+		var personCreator bool
+		if err := func() error {
+			v, err := sqlcQueries(dbc.Pool).CreatorsHandleCreatorHostSaveArgs(ctx, creatorID)
+			if err != nil {
+				return err
+			}
+			if err = sqlcAssign(&personCreator, v); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			slog.Error("failed to check creator person", "error", err, "creator_id", creatorID)
+			return echo.NewHTTPError(500, "could not save host")
+		}
+		if personCreator {
+			return echo.NewHTTPError(400, "a person cannot have hosts")
+		}
+		if err := sqlcQueries(dbc.Pool).CreatorsHandleCreatorHostSave2Args(ctx, creatorID, personID, role); err != nil {
+			slog.Error("failed to save creator host", "error", err, "creator_id", creatorID)
+			return echo.NewHTTPError(500, "could not save host")
+		}
+		return c.Redirect(302, "/creators/"+creatorID.String())
+	}
+}
+
+// HandleCreatorHostRemove serves POST /creators/:id/hosts/remove.
+func HandleCreatorHostRemove(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
+			return c.Redirect(302, "/login")
+		}
+		creatorID, err := common.RequireUUIDParam(c, "id")
+		if err != nil {
+			return c.Redirect(302, "/creators")
+		}
+		var personID pgtype.UUID
+		if err := personID.Scan(strings.TrimSpace(c.FormValue("person_id"))); err != nil || !personID.Valid {
+			return echo.NewHTTPError(400, "select a person")
+		}
+		if dbc == nil || dbc.Pool == nil {
+			return echo.NewHTTPError(500, "could not remove host")
+		}
+		ctx := c.Request().Context()
+		if err := sqlcQueries(dbc.Pool).CreatorsHandleCreatorHostRemoveArgs(ctx, creatorID, personID); err != nil {
+			slog.Error("failed to remove creator host", "error", err, "creator_id", creatorID)
+			return echo.NewHTTPError(500, "could not remove host")
+		}
+		return c.Redirect(302, "/creators/"+creatorID.String())
+	}
+}
+
+func loadCreatorHosts(ctx context.Context, dbc *db.DatabaseConnection, creatorID pgtype.UUID) templates.CreatorHosts {
+	var view templates.CreatorHosts
+	if dbc == nil || dbc.Pool == nil {
+		return view
+	}
+	var id pgtype.UUID
+	var name string
+	err := func() error {
+		v, err := sqlcQueries(dbc.Pool).CreatorsLoadCreatorHostsArgs(ctx, creatorID)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return err
+		}
+		if err = sqlcAssign(&id, v.ID); err != nil {
+			return err
+		}
+		if err = sqlcAssign(&name, v.Name); err != nil {
+			return err
+		}
+		return nil
+	}()
+	if err == nil && id.Valid {
+		view.Person = templates.CreatorHostPerson{ID: id.String(), Name: name}
+		return view
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		slog.Error("failed to load creator person", "error", err, "creator_id", creatorID)
+	}
+	hosts, subjects := splitCreatorRoles(listCreatorHostRows(ctx, dbc, creatorID))
+	view.Hosts = hosts
+	view.Subjects = subjects
+	view.People = listCreatorHostPeople(ctx, dbc)
+	return view
+}
+
+func splitCreatorRoles(rows []templates.CreatorHost) (hosts, subjects []templates.CreatorHost) {
+	for _, row := range rows {
+		if row.Role == "subject" {
+			subjects = append(subjects, row)
+			continue
+		}
+		hosts = append(hosts, row)
+	}
+	return hosts, subjects
+}
+
+func listCreatorHostRows(ctx context.Context, dbc *db.DatabaseConnection, creatorID pgtype.UUID) []templates.CreatorHost {
+	rows, err := sqlcQueries(dbc.Pool).CreatorsListCreatorHostRowsArgs(ctx, creatorID)
+	if err != nil {
+		slog.Error("failed to list creator hosts", "error", err, "creator_id", creatorID)
+		return nil
+	}
+	var out []templates.CreatorHost
+	for _, sqlcRow := range rows {
+		var personID pgtype.UUID
+		var row templates.CreatorHost
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&personID, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&row.Name, sqlcRow.Name); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&row.Role, sqlcRow.Role); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			slog.Error("failed to scan creator host", "error", err, "creator_id", creatorID)
+			continue
+		}
+		row.PersonID = personID.String()
+		out = append(out, row)
+	}
+	if err != nil {
+		slog.Error("failed to list creator hosts", "error", err, "creator_id", creatorID)
+	}
+	return out
+}
+
+func listCreatorHostPeople(ctx context.Context, dbc *db.DatabaseConnection) []templates.CreatorHostPerson {
+	rows, err := sqlcQueries(dbc.Pool).CreatorsListCreatorHostPeople(ctx)
+	if err != nil {
+		slog.Error("failed to list people for creator hosts", "error", err)
+		return nil
+	}
+	var out []templates.CreatorHostPerson
+	for _, sqlcRow := range rows {
+		var id pgtype.UUID
+		var name string
+		if err := func() error {
+			if sqlcRow == nil {
+				return nil
+			}
+			if err := sqlcAssign(&id, sqlcRow.ID); err != nil {
+				return err
+			}
+			if err := sqlcAssign(&name, sqlcRow.Name); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			slog.Error("failed to scan host person", "error", err)
+			continue
+		}
+		out = append(out, templates.CreatorHostPerson{ID: id.String(), Name: name})
+	}
+	if err != nil {
+		slog.Error("failed to list people for creator hosts", "error", err)
+	}
+	return out
 }
 
 // HandleCreatorBundleWizardPage serves GET /creators/bundles/new.
@@ -288,64 +617,14 @@ func HandleCreatorWizardPage(sm *auth.SessionManager) echo.HandlerFunc {
 	}
 }
 
-// HandleCreatorLinkChannel serves POST /creators/:id/link, assigning a channel to the creator.
+// HandleCreatorLinkChannel is retired; use the Creators management screen.
 func HandleCreatorLinkChannel(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
-			return c.Redirect(302, "/login")
-		}
-		creatorID, err := common.RequireUUIDParam(c, "id")
-		if err != nil {
-			return err
-		}
-		ids := parseChannelIDList(c.FormValue("channel_ids"))
-		if len(ids) == 0 {
-			var one pgtype.UUID
-			if err := one.Scan(strings.TrimSpace(c.FormValue("channel_id"))); err == nil && one.Valid {
-				ids = []pgtype.UUID{one}
-			}
-		}
-		if len(ids) == 0 {
-			return echo.NewHTTPError(400, "select at least one channel")
-		}
-		ctx := c.Request().Context()
-		q := dbc.Queries(ctx)
-		if _, err := q.GetCreator(ctx, creatorID); err != nil {
-			return c.Redirect(302, "/creators")
-		}
-		if err := q.LinkChannelsToCreator(ctx, &db.LinkChannelsToCreatorParams{
-			CreatorID: creatorID,
-			Ids:       ids,
-		}); err != nil {
-			slog.Error("failed to link channels to creator", "error", err, "creator_id", creatorID)
-		}
-		return c.Redirect(302, "/creators/"+creatorID.String())
-	}
+	return HandleCreatorLegacyRedirect()
 }
 
-// HandleCreatorUnlinkChannel serves POST /creators/:id/unlink.
+// HandleCreatorUnlinkChannel is retired; use the Creators management screen.
 func HandleCreatorUnlinkChannel(sm *auth.SessionManager, dbc *db.DatabaseConnection) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if _, _, err := common.RequireSessionUser(c, sm); err != nil {
-			return c.Redirect(302, "/login")
-		}
-		creatorID, err := common.RequireUUIDParam(c, "id")
-		if err != nil {
-			return c.Redirect(302, "/creators")
-		}
-		var channelID pgtype.UUID
-		if err := channelID.Scan(strings.TrimSpace(c.FormValue("channel_id"))); err != nil || !channelID.Valid {
-			return echo.NewHTTPError(400, "invalid channel_id")
-		}
-		ctx := c.Request().Context()
-		if err := dbc.Queries(ctx).UnlinkChannelFromCreator(ctx, &db.UnlinkChannelFromCreatorParams{
-			ID:        channelID,
-			CreatorID: creatorID,
-		}); err != nil {
-			slog.Error("failed to unlink channel", "error", err, "channel_id", channelID, "creator_id", creatorID)
-		}
-		return c.Redirect(302, "/creators/"+creatorID.String())
-	}
+	return HandleCreatorLegacyRedirect()
 }
 
 // HandleCreatorSuggestionAccept serves POST /creators/suggestions/:id/accept.
@@ -399,57 +678,4 @@ func parseChannelIDList(raw string) []pgtype.UUID {
 		}
 	}
 	return out
-}
-
-func buildCreatorReport(ctx context.Context, q *db.Queries, channels []*db.Channel) analyze.Report {
-	ids := make([]pgtype.UUID, 0, len(channels))
-	for _, ch := range channels {
-		if ch != nil && ch.ID.Valid {
-			ids = append(ids, ch.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return analyze.Analyze(nil, time.Now())
-	}
-	rows, err := q.ListVideosForAnalyze(ctx, ids)
-	if err != nil {
-		slog.Error("failed to list videos for analyze", "error", err)
-		return analyze.Analyze(nil, time.Now())
-	}
-	videos := make([]analyze.Video, 0, len(rows))
-	for _, row := range rows {
-		v, ok := analyzeVideoFromRow(row)
-		if ok {
-			videos = append(videos, v)
-		}
-	}
-	return analyze.Analyze(videos, time.Now())
-}
-
-func analyzeVideoFromRow(row *db.ListVideosForAnalyzeRow) (analyze.Video, bool) {
-	if row == nil || !row.UploadDate.Valid {
-		return analyze.Video{}, false
-	}
-	format := row.Format
-	if format == "" {
-		format = "video"
-	}
-	v := analyze.Video{
-		ID:         row.ID.String(),
-		Platform:   channelid.PlatformFromSrc(row.Src),
-		Format:     format,
-		Title:      row.Title,
-		UploadDate: row.UploadDate.Time,
-	}
-	if row.DurationSeconds != nil {
-		v.DurationSeconds = int(*row.DurationSeconds)
-	}
-	if row.ViewCount != nil {
-		v.ViewCount = *row.ViewCount
-	}
-	if row.LikeCount != nil {
-		v.LikeCount = *row.LikeCount
-	}
-	v.CommentCount = row.CommentCount
-	return v, true
 }

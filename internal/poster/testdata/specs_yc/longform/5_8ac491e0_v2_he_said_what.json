@@ -1,0 +1,87 @@
+{
+ "style": "kino.jer",
+ "out": "/workspace/rewind/thumbs/8ac491e0-5129-5b1e-b186-2cd5bd136e3d/v2_he_said_what.jpg",
+ "layers": [
+  {
+   "type": "frame",
+   "t": 11442,
+   "crop": [
+    0,
+    140,
+    1435,
+    960
+   ],
+   "box": [
+    0,
+    0,
+    1280,
+    720
+   ],
+   "focus": [
+    0.2,
+    0.35
+   ]
+  },
+  {
+   "type": "frame",
+   "t": 13582,
+   "crop": [
+    960,
+    250,
+    1920,
+    790
+   ],
+   "box": [
+    30,
+    410,
+    390,
+    280
+   ],
+   "border": "#FFFFFF",
+   "border_w": 8,
+   "rotate": -3
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "HE",
+     null
+    ],
+    [
+     "SAID",
+     "fill2"
+    ]
+   ],
+   "xy": [
+    20,
+    10
+   ],
+   "size": 140,
+   "maxw": 520,
+   "effect": {
+    "rotate": -5
+   }
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "WHAT?!",
+     "box"
+    ]
+   ],
+   "xy": [
+    30,
+    165
+   ],
+   "size": 150,
+   "maxw": 480,
+   "effect": {
+    "gradient": null,
+    "fill": "#FFFFFF",
+    "rotate": -5
+   }
+  }
+ ]
+}

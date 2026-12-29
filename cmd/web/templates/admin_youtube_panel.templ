@@ -1,0 +1,270 @@
+package templates
+
+import (
+	"fmt"
+
+	"thirdcoast.systems/rewind/cmd/web/templates/components"
+)
+
+templ YouTubeDesk(username, panel, notice string, accounts []AdminYouTubeRow, exports []AdminYouTubeExportOption, page int, hasMore bool, selected, redirectURI string) {
+	@Layout("YouTube", username) {
+		@Container("wide") {
+			@components.AdminPageHeader("YouTube", "/admin")
+			<div id="youtube-alerts"></div>
+			if notice != "" {
+				<p class="mb-3 text-sm text-white/70">{ notice }</p>
+			}
+			@YouTubePanel(panel, accounts, exports, page, hasMore, selected, redirectURI)
+		}
+	}
+}
+
+templ YouTubePanel(panel string, accounts []AdminYouTubeRow, exports []AdminYouTubeExportOption, page int, hasMore bool, selected, redirectURI string) {
+	<div id="youtube-panel" class="approved-gallery">
+		<div class="approved-gallery-bars">
+			<nav aria-label="YouTube">
+				<a
+					href="/admin/youtube?panel=uploads"
+					class={ "approved-chip", templ.KV("is-current", panel == "uploads") }
+					data-on:click__prevent="@get('/admin/youtube/panel?panel=uploads', {filterSignals:{include:/^$/}})"
+					if panel == "uploads" {
+						aria-current="page"
+					}
+				>Not uploaded</a>
+				<a
+					href="/admin/youtube?panel=uploaded"
+					class={ "approved-chip", templ.KV("is-current", panel == "uploaded") }
+					data-on:click__prevent="@get('/admin/youtube/panel?panel=uploaded', {filterSignals:{include:/^$/}})"
+					if panel == "uploaded" {
+						aria-current="page"
+					}
+				>On YouTube</a>
+				<a
+					href="/admin/youtube?panel=account"
+					class={ "approved-chip", templ.KV("is-current", panel == "account") }
+					data-on:click__prevent="@get('/admin/youtube/panel?panel=account', {filterSignals:{include:/^$/}})"
+					if panel == "account" {
+						aria-current="page"
+					}
+				>Account</a>
+			</nav>
+		</div>
+		if panel == "account" {
+			@youtubeAccountFragment(accounts, redirectURI)
+		} else if panel == "uploaded" {
+			@youtubeUploadedFragment(accounts)
+		} else {
+			@youtubeNotUploadedFragment(accounts, exports, page, hasMore, selected)
+		}
+	</div>
+}
+
+templ youtubeNotUploadedFragment(accounts []AdminYouTubeRow, exports []AdminYouTubeExportOption, page int, hasMore bool, selected string) {
+	<div>
+		for _, export := range exports {
+			if selected == export.ID {
+				<section class={ "approved-player", "mb-5", templ.KV("is-portrait", export.Portrait) } aria-label="Upload">
+					<div class="approved-player-bar">
+						<h2 id="youtube-upload-title">{ export.Title }</h2>
+						<button type="button" data-on:click={ "@get('/admin/youtube/panel?panel=uploads&page=" + fmt.Sprint(page) + "', {filterSignals:{include:/^$/}})" }>Close</button>
+					</div>
+					<form class="grid gap-3 p-4 md:grid-cols-2" data-on:submit__prevent="@post('/admin/youtube/publish', {contentType:'form', selector:'#youtube-upload-form', filterSignals:{include:/^$/}})">
+						<div id="youtube-upload-form" class="contents">
+							<input type="hidden" name="export_id" value={ export.ID }/>
+							<input type="hidden" name="patch_panel" value="1"/>
+							<label class="text-xs">
+								Account
+								<select class="form-input" name="account_id">
+									for _, account := range accounts {
+										if account.Active && account.Connected {
+											<option value={ account.ID }>{ youtubeAccountDisplayName(account) }</option>
+										}
+									}
+								</select>
+							</label>
+							<label class="text-xs">Title<input class="form-input" name="title" maxlength="100" autocomplete="off" placeholder={ export.Title }/></label>
+							<label class="text-xs">
+								Visibility
+								<select class="form-input" name="privacy">
+									<option value="private">Private</option>
+									<option value="unlisted">Unlisted</option>
+									<option value="public">Public</option>
+									<option value="scheduled">Scheduled</option>
+								</select>
+							</label>
+							<label class="text-xs">Publish time<input class="form-input" name="publish_at" placeholder="2030-01-02T15:04:05Z"/></label>
+							<label class="text-xs">Playlist<input class="form-input" name="playlist" autocomplete="off"/><span class="text-white/50">Uses a matching playlist or creates one.</span></label>
+							<label class="text-xs md:col-span-2">Description (required)<textarea class="form-input" name="description" rows="3" required></textarea></label>
+							<label class="text-xs">Tags (required)<input class="form-input" name="tags" autocomplete="off" placeholder="comma separated" required/></label>
+							<label class="text-xs">Thumbnail path<input class="form-input" name="thumbnail" autocomplete="off" placeholder="Leave blank to use the project cover"/></label>
+							<label class="text-xs flex items-center gap-2"><input type="checkbox" name="shorts" value="true"/> Shorts</label>
+							<label class="text-xs flex items-center gap-2"><input type="checkbox" name="notify_subscribers" value="true"/> Notify subscribers</label>
+							<label class="text-xs flex items-center gap-2 md:col-span-2"><input type="checkbox" name="confirm" value="true"/> Upload again even if the current video is still public</label>
+							<p class="text-xs text-white/50 md:col-span-2">Notify subscribers stays off unless you check it. A scheduled video needs a future time.</p>
+							<button type="submit" class="btn-primary btn-sm">Upload</button>
+						</div>
+					</form>
+				</section>
+			}
+		}
+		if len(exports) == 0 {
+			<p class="studio-empty">No finished export is waiting for upload.</p>
+		} else {
+			@youtubeExportShelf("Videos", "videos", youtubeShelfExports(exports, false), page)
+			@youtubeExportShelf("Shorts", "shorts", youtubeShelfExports(exports, true), page)
+		}
+		if page > 1 || hasMore {
+			<nav class="approved-gallery-bars" aria-label="Pages">
+				if page > 1 {
+					<a class="approved-chip" href={ templ.SafeURL("/admin/youtube?panel=uploads&page=" + fmt.Sprint(page-1)) } data-on:click__prevent={ "@get('/admin/youtube/panel?panel=uploads&page=" + fmt.Sprint(page-1) + "', {filterSignals:{include:/^$/}})" }>Previous</a>
+				}
+				<a class="approved-chip" href={ templ.SafeURL("/admin/youtube?panel=uploads&page=" + fmt.Sprint(page)) }>Page { fmt.Sprint(page) }</a>
+				if hasMore {
+					<a class="approved-chip" href={ templ.SafeURL("/admin/youtube?panel=uploads&page=" + fmt.Sprint(page+1)) } data-on:click__prevent={ "@get('/admin/youtube/panel?panel=uploads&page=" + fmt.Sprint(page+1) + "', {filterSignals:{include:/^$/}})" }>Next</a>
+				}
+			</nav>
+		}
+		<div id="youtube-publish-result"></div>
+	</div>
+}
+
+templ youtubeExportShelf(label, kind string, exports []AdminYouTubeExportOption, page int) {
+	if len(exports) > 0 {
+		<section class={ "approved-shelf", "is-" + kind } aria-label={ label }>
+			<h2>{ label } <span>{ fmt.Sprint(len(exports)) }</span></h2>
+			<div class="approved-grid">
+				for _, export := range exports {
+					<button id={ "youtube-card-" + export.ID } type="button" class="approved-card" data-on:click={ "@get('/admin/youtube/panel?panel=uploads&export=" + export.ID + "&page=" + fmt.Sprint(page) + "', {filterSignals:{include:/^$/}})" }>
+						<span class="approved-thumb">
+							if export.Thumb != "" {
+								<img src={ templ.SafeURL(export.Thumb) } alt="" loading="lazy" decoding="async"/>
+							} else {
+								<i class="fa-sharp fa-solid fa-film" aria-hidden="true"></i>
+							}
+						</span>
+						<span class="approved-title">{ export.Title }</span>
+						<span class="approved-meta">{ export.Kind }</span>
+					</button>
+				}
+			</div>
+		</section>
+	}
+}
+
+templ youtubeAccountFragment(accounts []AdminYouTubeRow, redirectURI string) {
+	<div class="grid gap-3">
+		@AdminYouTubeAccounts(accounts)
+		@AdminYouTubeForm(redirectURI)
+		<p class="text-sm text-white/60">Analytics runs only after you ask for it.</p>
+		<form class="flex flex-wrap items-end gap-2" data-on:submit__prevent="@post('/admin/youtube/panel/analytics', {contentType:'form', selector:'#youtube-analytics-form', filterSignals:{include:/^$/}})">
+			<div id="youtube-analytics-form" class="contents">
+				<label class="text-xs">
+					Account
+					<select class="form-input" name="account_id">
+						for _, account := range accounts {
+							if account.Active && account.Connected {
+								<option value={ account.ID }>{ youtubeAccountDisplayName(account) }</option>
+							}
+						}
+					</select>
+				</label>
+				<label class="text-xs">From<input class="form-input" name="from" placeholder="2026-01-01"/></label>
+				<label class="text-xs">To<input class="form-input" name="to" placeholder="2026-01-07"/></label>
+				<button type="submit" class="btn-secondary btn-sm">Load analytics</button>
+			</div>
+		</form>
+		<div id="youtube-analytics-result"></div>
+	</div>
+}
+
+templ youtubeUploadedFragment(accounts []AdminYouTubeRow) {
+	<form id="youtube-uploaded-form" class="grid gap-3 max-w-xl" data-on:submit__prevent="@post('/admin/youtube/panel/video', {contentType:'form', selector:'#youtube-uploaded-form', filterSignals:{include:/^$/}})">
+		<p class="text-sm text-white/60">One video at a time. A blank field stays as it is on YouTube. Delete asks for a second post before it removes the video.</p>
+		<label class="text-xs">
+			Account
+			<select class="form-input" name="account_id">
+				for _, account := range accounts {
+					if account.Active && account.Connected {
+						<option value={ account.ID }>{ youtubeAccountDisplayName(account) }</option>
+					}
+				}
+			</select>
+		</label>
+		<label class="text-xs">YouTube video id<input class="form-input" name="video_id" autocomplete="off"/></label>
+		<label class="text-xs">Title<input class="form-input" name="title" maxlength="100" autocomplete="off"/></label>
+		<label class="text-xs">Description<textarea class="form-input" name="description" rows="3"></textarea></label>
+		<label class="text-xs">Tags<input class="form-input" name="tags" autocomplete="off" placeholder="comma separated"/></label>
+		<label class="text-xs">
+			Visibility
+			<select class="form-input" name="privacy">
+				<option value="">Leave unchanged</option>
+				<option value="private">Private</option>
+				<option value="unlisted">Unlisted</option>
+				<option value="public">Public</option>
+			</select>
+		</label>
+		<label class="text-xs">Playlist id<input class="form-input" name="playlist_id" autocomplete="off"/></label>
+		<label class="text-xs">Thumbnail path<input class="form-input" name="thumbnail" autocomplete="off" placeholder="JPEG or PNG, at most 2 MiB"/></label>
+		<label class="text-xs">Rewind video id for captions<input class="form-input" name="rewind_video_id" autocomplete="off" placeholder="UUID of the stored transcript"/></label>
+		<label class="text-xs">Caption language<input class="form-input" name="language" autocomplete="off" placeholder="Blank uses the stored language"/></label>
+		<label class="text-xs">Comment<input class="form-input" name="comment" autocomplete="off"/></label>
+		<input type="hidden" name="action" id="youtube-video-action" value="save"/>
+		<div class="flex flex-wrap gap-2">
+			<button type="button" class="btn-primary btn-sm" data-on:click="document.getElementById('youtube-video-action').value='save'; @post('/admin/youtube/panel/video', {contentType:'form', selector:'#youtube-uploaded-form', filterSignals:{include:/^$/}})">Save</button>
+			<button type="button" class="btn-secondary btn-sm" data-on:click="document.getElementById('youtube-video-action').value='captions'; @post('/admin/youtube/panel/video', {contentType:'form', selector:'#youtube-uploaded-form', filterSignals:{include:/^$/}})">Upload captions</button>
+			<button type="button" class="ghost-btn-sm" data-on:click="document.getElementById('youtube-video-action').value='delete'; @post('/admin/youtube/panel/video', {contentType:'form', selector:'#youtube-uploaded-form', filterSignals:{include:/^$/}})">Delete preview</button>
+		</div>
+		<div id="youtube-uploaded-result"></div>
+	</form>
+}
+
+templ YouTubePanelNotice(message string) {
+	<div id="youtube-publish-result" class="text-sm text-white/80">{ message }</div>
+}
+
+templ YouTubeUploadedResult(message, accountID, videoID string, confirm bool) {
+	<div id="youtube-uploaded-result" class="text-sm text-white/80">
+		<p>{ message }</p>
+		if confirm {
+			<form class="mt-2" data-on:submit__prevent="@post('/admin/youtube/panel/video', {contentType:'form', selector:'#youtube-delete-confirm', filterSignals:{include:/^$/}})">
+				<div id="youtube-delete-confirm" class="contents">
+					<input type="hidden" name="account_id" value={ accountID }/>
+					<input type="hidden" name="video_id" value={ videoID }/>
+					<input type="hidden" name="action" value="delete"/>
+					<input type="hidden" name="confirm" value="1"/>
+					<button type="submit" class="btn-secondary btn-sm">Delete this video from YouTube</button>
+				</div>
+			</form>
+		}
+	</div>
+}
+
+templ YouTubeAnalyticsResult(message string, headers []string, rows []AdminYouTubeAnalyticsRow) {
+	<div id="youtube-analytics-result" class="text-sm">
+		if message != "" {
+			<p class="text-white/70">{ message }</p>
+		}
+		if len(rows) > 0 {
+			<div class="overflow-x-auto">
+				<table class="w-full text-sm">
+					<thead>
+						<tr class="text-left text-white/60">
+							for _, header := range headers {
+								<th class="p-2">{ header }</th>
+							}
+						</tr>
+					</thead>
+					<tbody>
+						for _, row := range rows {
+							<tr class="border-t border-white/10">
+								for _, value := range row.Values {
+									<td class="p-2">{ value }</td>
+								}
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	</div>
+}

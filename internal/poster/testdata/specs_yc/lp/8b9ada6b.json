@@ -1,0 +1,174 @@
+{
+ "style": "kino",
+ "size": [
+  1080,
+  1920
+ ],
+ "quality": 90,
+ "out": "/workspace/yungclippuh/upload/8b9ada6b/thumb_916.jpg",
+ "video": "6c4880cd-cfe1-5e75-bf46-67cef408f651",
+ "override": {
+  "glow": null,
+  "shadow": null,
+  "rotate": 0,
+  "gradient": null,
+  "outline": [
+   [
+    "#000000",
+    20
+   ]
+  ],
+  "highlight_box": {
+   "color": "#D63BC0",
+   "pad": [
+    20,
+    4
+   ]
+  },
+  "accent": "#D63BC0"
+ },
+ "layers": [
+  {
+   "type": "frame",
+   "t": 2555.1,
+   "crop": [
+    1110.0,
+    0.0,
+    1920.0,
+    1080.0
+   ],
+   "box": [
+    0,
+    0,
+    1080,
+    1440
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06
+  },
+  {
+   "type": "frame",
+   "t": 2555.1,
+   "crop": [
+    422.4,
+    602.1,
+    1497.6,
+    1080.0
+   ],
+   "box": [
+    0,
+    1440,
+    1080,
+    480
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.0,
+   "contrast": 1.0
+  },
+  {
+   "type": "frame",
+   "t": 2563.8,
+   "crop": [
+    0.0,
+    255.9,
+    864.0,
+    603.5
+   ],
+   "box": [
+    40,
+    1080,
+    870,
+    350
+   ],
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "shadow": false,
+   "sat": 1.1,
+   "contrast": 1.06,
+   "border": "#D63BC0",
+   "border_w": 10
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "AIR MAXES",
+     "#FF4FD8"
+    ]
+   ],
+   "xy": [
+    485,
+    170
+   ],
+   "size": 186,
+   "anchor": "center"
+  },
+  {
+   "type": "text",
+   "words": [
+    [
+     "FOR THE HOUTHIS?!",
+     "#FFFFFF"
+    ]
+   ],
+   "xy": [
+    485,
+    360
+   ],
+   "size": 113,
+   "anchor": "center",
+   "effect": {}
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    1080,
+    12
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    1908,
+    1080,
+    12
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    0,
+    0,
+    12,
+    1920
+   ],
+   "color": "#D63BC0"
+  },
+  {
+   "type": "bar",
+   "box": [
+    1068,
+    0,
+    12,
+    1920
+   ],
+   "color": "#D63BC0"
+  }
+ ]
+}

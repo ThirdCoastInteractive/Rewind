@@ -98,6 +98,7 @@ type Job struct {
 	Kind           string
 	Priority       int32
 	TranscriptHash string
+	InputHash      string // fingerprint of all analysis evidence used by the job
 	ModelDigest    string
 	PromptVersion  string
 	RequestKey     string // transcribe range reuse key; empty is full-video
@@ -113,12 +114,26 @@ const (
 	KindSpeechTone = "speech_tone"
 	KindRefine     = "refine_boundaries"
 	KindDiarize    = "diarize"
+	// KindVoiceMatch identifies explicit-gallery speaker matching work.
+	KindVoiceMatch   = "voice_match"
+	KindAudioEvents  = "audio_events"
+	KindClipJudgment = "clip_judgment"
+	// KindAlignWords timestamps existing cue text. It does not run a new ASR pass.
+	KindAlignWords = "align_words"
+	KindFaceIndex  = "face_index"
+	KindImageGen   = "image_gen"
 )
 
 // ML is the only enqueue path for transcription, embedding, and classification.
 // OSS LocalML writes ml_jobs; a private plugin may call a remote worker instead.
 type ML interface {
 	Enqueue(ctx context.Context, job Job) (jobID string, err error)
+}
+
+// MLRequeuer is implemented by ML plugins that support an explicit retry or
+// regeneration request for an existing job identity.
+type MLRequeuer interface {
+	Requeue(ctx context.Context, job Job) (jobID string, err error)
 }
 
 // LiveInput is a restream ingest endpoint shown to the creator.
@@ -239,6 +254,14 @@ func Enqueue(ctx context.Context, job Job) error {
 	return err
 }
 
+type explicitEnqueueKey struct{}
+
+// WithExplicitEnqueue makes missing-stage enqueue requests explicit retries for one caller scope.
+// Artifact helpers still skip stages whose current outputs already exist.
+func WithExplicitEnqueue(ctx context.Context) context.Context {
+	return context.WithValue(ctx, explicitEnqueueKey{}, true)
+}
+
 // EnqueueID is Enqueue and returns the durable job id.
 func EnqueueID(ctx context.Context, job Job) (string, error) {
 	m := Jobs()
@@ -254,7 +277,37 @@ func EnqueueID(ctx context.Context, job Job) (string, error) {
 	if job.Priority == 0 {
 		job.Priority = 160
 	}
+	if explicit, _ := ctx.Value(explicitEnqueueKey{}).(bool); explicit {
+		requeuer, ok := m.(MLRequeuer)
+		if !ok {
+			return "", errors.New("ml plugin does not support explicit requeue")
+		}
+		return requeuer.Requeue(ctx, job)
+	}
 	return m.Enqueue(ctx, job)
+}
+
+// Requeue explicitly retries or regenerates a job with the same identity.
+func Requeue(ctx context.Context, job Job) error {
+	m := Jobs()
+	if m == nil {
+		return errors.New("ml plugin not registered")
+	}
+	if strings.TrimSpace(job.VideoID) == "" {
+		return errors.New("ml job video_id required")
+	}
+	if strings.TrimSpace(job.Kind) == "" {
+		return errors.New("ml job kind required")
+	}
+	if job.Priority == 0 {
+		job.Priority = 160
+	}
+	requeuer, ok := m.(MLRequeuer)
+	if !ok {
+		return errors.New("ml plugin does not support explicit requeue")
+	}
+	_, err := requeuer.Requeue(ctx, job)
+	return err
 }
 
 // Transcribe queues speech-to-text for a video.

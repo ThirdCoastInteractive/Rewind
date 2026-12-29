@@ -10,8 +10,7 @@
     "e2e:headed": "playwright test --headed",
     "extensions:sync": "node scripts/sync-extension-common.js",
     "screenshots:readme": "node scripts/capture-readme-screenshots.js",
-    "video:readme": "node scripts/record-readme-video.js",
-    "video:stitch": "node scripts/stitch-readme-video.js"
+    "video:readme": "node scripts/capture-tweet-media.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
@@ -28,6 +27,7 @@
     "@fortawesome/fontawesome-free": "^7.2.0",
     "codemirror": "6.0.2",
     "d3": "^7.9.0",
+    "hls.js": "^1.7.5",
     "mediabunny": "^1.45.2",
     "puppeteer": "^25.11.0",
     "three": "^0.184.0",

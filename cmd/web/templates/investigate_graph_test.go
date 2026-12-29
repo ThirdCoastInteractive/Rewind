@@ -51,6 +51,42 @@ func TestBuildInvestigateGraphKeepsLabelsFromSeed(t *testing.T) {
 	}
 }
 
+func TestBuildInvestigateGraphNormalizesKickEmotes(t *testing.T) {
+	raw := "[emote:6039839:kinocasinogamingmilomugshot][emote:6039839:kinocasinogamingmilomugshot]"
+	g := BuildInvestigateGraph(
+		[]InvestigateWatchItem{{CommenterID: "aa", DisplayName: raw}},
+		nil,
+		[]InvestigateCampaignItem{{ID: "cc", Kind: "copypaste", NormalizedText: raw}},
+		nil,
+	)
+	labels := map[string]string{}
+	for _, n := range g.Nodes {
+		labels[n.ID] = n.Label
+	}
+	want := "kinocasinogamingmilomugshot x2"
+	if labels["commenter:aa"] != want || labels["campaign:cc"] != want {
+		t.Fatalf("labels %#v", labels)
+	}
+}
+
+func TestCommenterCountPhraseSeparatesVideos(t *testing.T) {
+	if got := commenterCountPhrase(142, 6); got != "142 comments on 6 videos" {
+		t.Fatalf("phrase %q", got)
+	}
+	if got := commenterCountPhrase(3, 0); got != "3 comments" {
+		t.Fatalf("no videos %q", got)
+	}
+	if got := commenterCountPhrase(1, 1); got != "1 comment on 1 video" {
+		t.Fatalf("singular %q", got)
+	}
+	if got := commenterCountPhrase(1, 0); got != "1 comment" {
+		t.Fatalf("one comment %q", got)
+	}
+	if activityBarStyle(0, 4) == activityBarStyle(4, 4) {
+		t.Fatal("empty day matches a counted day")
+	}
+}
+
 func TestEdgesFromFlagEvidenceSockSuggest(t *testing.T) {
 	extra := EdgesFromFlagEvidence([]InvestigateFlagItem{{
 		Kind: "sock_suggest", CommenterName: "Pat", CommenterID: "aa", PeerID: "bb",

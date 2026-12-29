@@ -17,6 +17,7 @@ INSERT INTO context_window_sets (
     transcript_hash,
     model_digest,
     prompt_version,
+    input_hash,
     status,
     metrics
 )
@@ -26,14 +27,15 @@ VALUES (
     $3,
     $4,
     $5,
-    COALESCE($6::jsonb, '{}'::jsonb)
+    $6,
+    COALESCE($7::jsonb, '{}'::jsonb)
 )
-ON CONFLICT (video_id, transcript_hash, model_digest, prompt_version)
+ON CONFLICT (video_id, transcript_hash, model_digest, prompt_version, input_hash)
 DO UPDATE SET
     status = CASE WHEN context_window_sets.status = 'succeeded' THEN context_window_sets.status ELSE EXCLUDED.status END,
     metrics = CASE WHEN context_window_sets.status = 'succeeded' THEN context_window_sets.metrics ELSE EXCLUDED.metrics END,
     updated_at = NOW()
-RETURNING id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at
+RETURNING id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash
 `
 
 type CreateContextWindowSetParams struct {
@@ -41,6 +43,7 @@ type CreateContextWindowSetParams struct {
 	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
 	ModelDigest    string      `db:"model_digest" json:"ModelDigest"`
 	PromptVersion  string      `db:"prompt_version" json:"PromptVersion"`
+	InputHash      string      `db:"input_hash" json:"InputHash"`
 	Status         string      `db:"status" json:"Status"`
 	Metrics        []byte      `db:"metrics" json:"Metrics"`
 }
@@ -54,6 +57,7 @@ type CreateContextWindowSetParams struct {
 //	    transcript_hash,
 //	    model_digest,
 //	    prompt_version,
+//	    input_hash,
 //	    status,
 //	    metrics
 //	)
@@ -63,20 +67,22 @@ type CreateContextWindowSetParams struct {
 //	    $3,
 //	    $4,
 //	    $5,
-//	    COALESCE($6::jsonb, '{}'::jsonb)
+//	    $6,
+//	    COALESCE($7::jsonb, '{}'::jsonb)
 //	)
-//	ON CONFLICT (video_id, transcript_hash, model_digest, prompt_version)
+//	ON CONFLICT (video_id, transcript_hash, model_digest, prompt_version, input_hash)
 //	DO UPDATE SET
 //	    status = CASE WHEN context_window_sets.status = 'succeeded' THEN context_window_sets.status ELSE EXCLUDED.status END,
 //	    metrics = CASE WHEN context_window_sets.status = 'succeeded' THEN context_window_sets.metrics ELSE EXCLUDED.metrics END,
 //	    updated_at = NOW()
-//	RETURNING id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at
+//	RETURNING id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash
 func (q *Queries) CreateContextWindowSet(ctx context.Context, arg *CreateContextWindowSetParams) (*ContextWindowSet, error) {
 	row := q.db.QueryRow(ctx, createContextWindowSet,
 		arg.VideoID,
 		arg.TranscriptHash,
 		arg.ModelDigest,
 		arg.PromptVersion,
+		arg.InputHash,
 		arg.Status,
 		arg.Metrics,
 	)
@@ -91,17 +97,18 @@ func (q *Queries) CreateContextWindowSet(ctx context.Context, arg *CreateContext
 		&i.Metrics,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.InputHash,
 	)
 	return &i, err
 }
 
 const getContextWindowSet = `-- name: GetContextWindowSet :one
-SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at FROM context_window_sets WHERE id = $1
+SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash FROM context_window_sets WHERE id = $1
 `
 
 // GetContextWindowSet
 //
-//	SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at FROM context_window_sets WHERE id = $1
+//	SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash FROM context_window_sets WHERE id = $1
 func (q *Queries) GetContextWindowSet(ctx context.Context, id pgtype.UUID) (*ContextWindowSet, error) {
 	row := q.db.QueryRow(ctx, getContextWindowSet, id)
 	var i ContextWindowSet
@@ -115,16 +122,18 @@ func (q *Queries) GetContextWindowSet(ctx context.Context, id pgtype.UUID) (*Con
 		&i.Metrics,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.InputHash,
 	)
 	return &i, err
 }
 
 const getContextWindowSetByKey = `-- name: GetContextWindowSetByKey :one
-SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at FROM context_window_sets
+SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash FROM context_window_sets
 WHERE video_id = $1
   AND transcript_hash = $2
   AND model_digest = $3
   AND prompt_version = $4
+  AND input_hash = $5
 `
 
 type GetContextWindowSetByKeyParams struct {
@@ -132,21 +141,24 @@ type GetContextWindowSetByKeyParams struct {
 	TranscriptHash string      `db:"transcript_hash" json:"TranscriptHash"`
 	ModelDigest    string      `db:"model_digest" json:"ModelDigest"`
 	PromptVersion  string      `db:"prompt_version" json:"PromptVersion"`
+	InputHash      string      `db:"input_hash" json:"InputHash"`
 }
 
 // GetContextWindowSetByKey
 //
-//	SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at FROM context_window_sets
+//	SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash FROM context_window_sets
 //	WHERE video_id = $1
 //	  AND transcript_hash = $2
 //	  AND model_digest = $3
 //	  AND prompt_version = $4
+//	  AND input_hash = $5
 func (q *Queries) GetContextWindowSetByKey(ctx context.Context, arg *GetContextWindowSetByKeyParams) (*ContextWindowSet, error) {
 	row := q.db.QueryRow(ctx, getContextWindowSetByKey,
 		arg.VideoID,
 		arg.TranscriptHash,
 		arg.ModelDigest,
 		arg.PromptVersion,
+		arg.InputHash,
 	)
 	var i ContextWindowSet
 	err := row.Scan(
@@ -159,6 +171,7 @@ func (q *Queries) GetContextWindowSetByKey(ctx context.Context, arg *GetContextW
 		&i.Metrics,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.InputHash,
 	)
 	return &i, err
 }
@@ -188,8 +201,9 @@ ON CONFLICT (set_id,ordinal) DO UPDATE SET start_ts=EXCLUDED.start_ts,end_ts=EXC
  topics=EXCLUDED.topics,entities=EXCLUDED.entities,search=EXCLUDED.search,transcript_version=EXCLUDED.transcript_version,
  cue_start=EXCLUDED.cue_start,cue_end=EXCLUDED.cue_end,transcript_cue_evidence=EXCLUDED.transcript_cue_evidence,generated_start_ts=EXCLUDED.generated_start_ts,generated_end_ts=EXCLUDED.generated_end_ts,confidence=EXCLUDED.confidence,boundary_quality=EXCLUDED.boundary_quality,source_query=EXCLUDED.source_query,
  override_title=EXCLUDED.override_title,override_summary=EXCLUDED.override_summary,override_bounds=EXCLUDED.override_bounds,stale=false,updated_at=now(),
- kind=EXCLUDED.kind,parent_id=EXCLUDED.parent_id,hook=EXCLUDED.hook
-RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at
+ kind=EXCLUDED.kind,parent_id=EXCLUDED.parent_id,hook=EXCLUDED.hook,
+ topic_resolved_at=NULL
+RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason
 `
 
 type InsertGeneratedContextWindowParams struct {
@@ -245,8 +259,9 @@ type InsertGeneratedContextWindowParams struct {
 //	 topics=EXCLUDED.topics,entities=EXCLUDED.entities,search=EXCLUDED.search,transcript_version=EXCLUDED.transcript_version,
 //	 cue_start=EXCLUDED.cue_start,cue_end=EXCLUDED.cue_end,transcript_cue_evidence=EXCLUDED.transcript_cue_evidence,generated_start_ts=EXCLUDED.generated_start_ts,generated_end_ts=EXCLUDED.generated_end_ts,confidence=EXCLUDED.confidence,boundary_quality=EXCLUDED.boundary_quality,source_query=EXCLUDED.source_query,
 //	 override_title=EXCLUDED.override_title,override_summary=EXCLUDED.override_summary,override_bounds=EXCLUDED.override_bounds,stale=false,updated_at=now(),
-//	 kind=EXCLUDED.kind,parent_id=EXCLUDED.parent_id,hook=EXCLUDED.hook
-//	RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at
+//	 kind=EXCLUDED.kind,parent_id=EXCLUDED.parent_id,hook=EXCLUDED.hook,
+//	 topic_resolved_at=NULL
+//	RETURNING id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason
 func (q *Queries) InsertGeneratedContextWindow(ctx context.Context, arg *InsertGeneratedContextWindowParams) (*ContextWindow, error) {
 	row := q.db.QueryRow(ctx, insertGeneratedContextWindow,
 		arg.VideoID,
@@ -307,19 +322,20 @@ func (q *Queries) InsertGeneratedContextWindow(ctx context.Context, arg *InsertG
 		&i.ParentID,
 		&i.Hook,
 		&i.TopicResolvedAt,
+		&i.BoundaryReason,
 	)
 	return &i, err
 }
 
 const listContextWindowSetsForVideo = `-- name: ListContextWindowSetsForVideo :many
-SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at FROM context_window_sets
+SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash FROM context_window_sets
 WHERE video_id = $1
 ORDER BY created_at DESC
 `
 
 // ListContextWindowSetsForVideo
 //
-//	SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at FROM context_window_sets
+//	SELECT id, video_id, transcript_hash, model_digest, prompt_version, status, metrics, created_at, updated_at, input_hash FROM context_window_sets
 //	WHERE video_id = $1
 //	ORDER BY created_at DESC
 func (q *Queries) ListContextWindowSetsForVideo(ctx context.Context, videoID pgtype.UUID) ([]*ContextWindowSet, error) {
@@ -341,6 +357,7 @@ func (q *Queries) ListContextWindowSetsForVideo(ctx context.Context, videoID pgt
 			&i.Metrics,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.InputHash,
 		); err != nil {
 			return nil, err
 		}
@@ -353,7 +370,7 @@ func (q *Queries) ListContextWindowSetsForVideo(ctx context.Context, videoID pgt
 }
 
 const listContextWindowsByVideo = `-- name: ListContextWindowsByVideo :many
-SELECT id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at FROM context_windows
+SELECT id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason FROM context_windows
 WHERE video_id = $1
   AND stale = FALSE
 ORDER BY start_ts, ordinal, created_at
@@ -361,7 +378,7 @@ ORDER BY start_ts, ordinal, created_at
 
 // ListContextWindowsByVideo is the raw row set used by reconcile/override copy.
 //
-//	SELECT id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at FROM context_windows
+//	SELECT id, video_id, start_ts, end_ts, title, summary, topics, entities, search, origin, source_query, transcript_cue_evidence, transcript_version, boundary_quality, created_by, created_at, updated_at, set_id, ordinal, cue_start, cue_end, generated_start_ts, generated_end_ts, confidence, override_title, override_summary, override_bounds, stale, kind, parent_id, hook, topic_resolved_at, boundary_reason FROM context_windows
 //	WHERE video_id = $1
 //	  AND stale = FALSE
 //	ORDER BY start_ts, ordinal, created_at
@@ -407,6 +424,7 @@ func (q *Queries) ListContextWindowsByVideo(ctx context.Context, videoID pgtype.
 			&i.ParentID,
 			&i.Hook,
 			&i.TopicResolvedAt,
+			&i.BoundaryReason,
 		); err != nil {
 			return nil, err
 		}
@@ -468,6 +486,30 @@ WHERE video_id = $1
 func (q *Queries) MarkOverrideWindowsStale(ctx context.Context, videoID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, markOverrideWindowsStale, videoID)
 	return err
+}
+
+const setShortRefinementReason = `-- name: SetShortRefinementReason :execrows
+UPDATE context_windows
+SET boundary_reason=$1, updated_at=now()
+WHERE id=$2 AND kind='short' AND origin='generated' AND stale=FALSE AND override_bounds=FALSE
+`
+
+type SetShortRefinementReasonParams struct {
+	BoundaryReason string      `db:"boundary_reason" json:"BoundaryReason"`
+	ID             pgtype.UUID `db:"id" json:"ID"`
+}
+
+// SetShortRefinementReason records a rejected edge proposal without changing bounds.
+//
+//	UPDATE context_windows
+//	SET boundary_reason=$1, updated_at=now()
+//	WHERE id=$2 AND kind='short' AND origin='generated' AND stale=FALSE AND override_bounds=FALSE
+func (q *Queries) SetShortRefinementReason(ctx context.Context, arg *SetShortRefinementReasonParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setShortRefinementReason, arg.BoundaryReason, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateContextWindowBounds = `-- name: UpdateContextWindowBounds :exec
@@ -536,4 +578,48 @@ type UpdateContextWindowSetParams struct {
 func (q *Queries) UpdateContextWindowSet(ctx context.Context, arg *UpdateContextWindowSetParams) error {
 	_, err := q.db.Exec(ctx, updateContextWindowSet, arg.Status, arg.Metrics, arg.ID)
 	return err
+}
+
+const updateRefinedShortBounds = `-- name: UpdateRefinedShortBounds :execrows
+UPDATE context_windows s
+SET start_ts=$1, end_ts=$2,
+    boundary_quality=$3, boundary_reason=$4, updated_at=now()
+FROM context_windows p
+WHERE s.id=$5 AND s.kind='short' AND s.origin='generated' AND s.stale=FALSE
+  AND s.override_bounds=FALSE AND s.parent_id=p.id
+  AND $1>=p.start_ts AND $2<=p.end_ts
+  AND $2>$1
+`
+
+type UpdateRefinedShortBoundsParams struct {
+	StartTs         float64     `db:"start_ts" json:"StartTs"`
+	EndTs           float64     `db:"end_ts" json:"EndTs"`
+	BoundaryQuality string      `db:"boundary_quality" json:"BoundaryQuality"`
+	BoundaryReason  string      `db:"boundary_reason" json:"BoundaryReason"`
+	ID              pgtype.UUID `db:"id" json:"ID"`
+}
+
+// UpdateRefinedShortBounds publishes a validated generated short refinement.
+// Parent containment is checked again in SQL at the publication boundary.
+//
+//	UPDATE context_windows s
+//	SET start_ts=$1, end_ts=$2,
+//	    boundary_quality=$3, boundary_reason=$4, updated_at=now()
+//	FROM context_windows p
+//	WHERE s.id=$5 AND s.kind='short' AND s.origin='generated' AND s.stale=FALSE
+//	  AND s.override_bounds=FALSE AND s.parent_id=p.id
+//	  AND $1>=p.start_ts AND $2<=p.end_ts
+//	  AND $2>$1
+func (q *Queries) UpdateRefinedShortBounds(ctx context.Context, arg *UpdateRefinedShortBoundsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRefinedShortBounds,
+		arg.StartTs,
+		arg.EndTs,
+		arg.BoundaryQuality,
+		arg.BoundaryReason,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -1,0 +1,38 @@
+package components
+
+// RecordingVideo is the shared media element for Watch and Cut. The caller owns
+// its transport and any page-specific source or player attributes.
+templ RecordingVideo(videoID, playerID, sourceMIME, captionsQuery string, attrs templ.Attributes) {
+	{{ preload := "metadata" }}
+	if sourceMIME == "application/vnd.apple.mpegurl" {
+		{{ preload = "none" }}
+	}
+	{{ liveCaptions := playerID == "videoPlayer" && sourceMIME == "application/vnd.apple.mpegurl" }}
+	<video
+		id={ playerID }
+		preload={ preload }
+		playsinline
+		if liveCaptions {
+			data-live-captions
+		}
+		{ attrs... }
+	>
+		<source
+			src={ "/api/videos/" + videoID + "/stream" }
+			if sourceMIME != "" {
+				type={ sourceMIME }
+			}
+		/>
+		if !liveCaptions {
+			<track kind="subtitles" src={ "/api/videos/" + videoID + "/captions.vtt" + captionsQuery } srclang="en" label="English" default/>
+		}
+		Your browser does not support the video tag.
+	</video>
+}
+
+templ VideoFilterPreview() {
+	<div class="filter-preview-overlays" data-filter-preview-overlays style="position:absolute;inset:0;pointer-events:none;z-index:5;display:none;">
+		<div data-overlay-vignette style="position:absolute;inset:0;display:none;"></div>
+		<div data-overlay-text style="position:absolute;padding:0.5em;color:white;font-family:monospace;text-shadow:0 1px 3px rgba(0,0,0,0.8);display:none;"></div>
+	</div>
+}

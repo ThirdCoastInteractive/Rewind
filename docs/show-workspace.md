@@ -11,8 +11,9 @@ make show-notes-migrate
 make show-notes-preflight
 ```
 
-The targets run inside the migrator container, so they use the same database
-configuration and network as the application. Legacy block rows remain
+`make show-notes-migrate` is a contributor command that runs the rewind image
+(`docker-compose.dev.yml`), not a separate migrator. Normal boot migrates in
+the rewind container. Legacy block rows remain
 read-only for recovery. The migration and preflight are idempotent and never
 delete video or download content.
 

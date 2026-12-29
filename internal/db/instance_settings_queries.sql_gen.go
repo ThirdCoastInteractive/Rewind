@@ -46,7 +46,7 @@ func (q *Queries) GetMaxDownloadHeight(ctx context.Context) (int32, error) {
 
 const upsertAdminEmails = `-- name: UpsertAdminEmails :exec
 INSERT INTO instance_settings (id, registration_enabled, admin_emails, updated_at)
-VALUES (1, TRUE, $1, NOW())
+VALUES (1, FALSE, $1, NOW())
 ON CONFLICT (id) DO UPDATE
 SET admin_emails = EXCLUDED.admin_emails,
     updated_at = NOW()
@@ -55,7 +55,7 @@ SET admin_emails = EXCLUDED.admin_emails,
 // UpsertAdminEmails sets admin emails (creates row if missing)
 //
 //	INSERT INTO instance_settings (id, registration_enabled, admin_emails, updated_at)
-//	VALUES (1, TRUE, $1, NOW())
+//	VALUES (1, FALSE, $1, NOW())
 //	ON CONFLICT (id) DO UPDATE
 //	SET admin_emails = EXCLUDED.admin_emails,
 //	    updated_at = NOW()
@@ -66,7 +66,7 @@ func (q *Queries) UpsertAdminEmails(ctx context.Context, adminEmails []string) e
 
 const upsertClipExportStorageLimit = `-- name: UpsertClipExportStorageLimit :exec
 INSERT INTO instance_settings (id, registration_enabled, admin_emails, clip_export_storage_limit_bytes, updated_at)
-VALUES (1, TRUE, ARRAY[]::text[], $1, NOW())
+VALUES (1, FALSE, ARRAY[]::text[], $1, NOW())
 ON CONFLICT (id) DO UPDATE
 SET clip_export_storage_limit_bytes = EXCLUDED.clip_export_storage_limit_bytes,
     updated_at = NOW()
@@ -75,7 +75,7 @@ SET clip_export_storage_limit_bytes = EXCLUDED.clip_export_storage_limit_bytes,
 // UpsertClipExportStorageLimit sets clip export storage limit (creates row if missing)
 //
 //	INSERT INTO instance_settings (id, registration_enabled, admin_emails, clip_export_storage_limit_bytes, updated_at)
-//	VALUES (1, TRUE, ARRAY[]::text[], $1, NOW())
+//	VALUES (1, FALSE, ARRAY[]::text[], $1, NOW())
 //	ON CONFLICT (id) DO UPDATE
 //	SET clip_export_storage_limit_bytes = EXCLUDED.clip_export_storage_limit_bytes,
 //	    updated_at = NOW()
@@ -86,7 +86,7 @@ func (q *Queries) UpsertClipExportStorageLimit(ctx context.Context, limitBytes i
 
 const upsertMaxDownloadHeight = `-- name: UpsertMaxDownloadHeight :exec
 INSERT INTO instance_settings (id, registration_enabled, admin_emails, max_download_height, updated_at)
-VALUES (1, TRUE, ARRAY[]::text[], $1, NOW())
+VALUES (1, FALSE, ARRAY[]::text[], $1, NOW())
 ON CONFLICT (id) DO UPDATE
 SET max_download_height = EXCLUDED.max_download_height,
     updated_at = NOW()
@@ -95,7 +95,7 @@ SET max_download_height = EXCLUDED.max_download_height,
 // UpsertMaxDownloadHeight sets the global download quality cap in pixels (0 = no cap)
 //
 //	INSERT INTO instance_settings (id, registration_enabled, admin_emails, max_download_height, updated_at)
-//	VALUES (1, TRUE, ARRAY[]::text[], $1, NOW())
+//	VALUES (1, FALSE, ARRAY[]::text[], $1, NOW())
 //	ON CONFLICT (id) DO UPDATE
 //	SET max_download_height = EXCLUDED.max_download_height,
 //	    updated_at = NOW()

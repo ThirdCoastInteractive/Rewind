@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSpriteSelectionAndBounds(t *testing.T) {
@@ -51,6 +52,19 @@ func TestSpriteSelectionAndBounds(t *testing.T) {
 	}
 	if _, e := json.Marshal(fs); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestCachedReferenceReturnsOnlyRememberedFrames(t *testing.T) {
+	service := New()
+	if _, ok := service.CachedReference("rewind://video/00000000-0000-0000-0000-000000000001/frame?t=1.000000&quality=detail&asset=fingerprint"); ok {
+		t.Fatal("uncached reference unexpectedly returned an image")
+	}
+	frame := Frame{Reference: "rewind://video/00000000-0000-0000-0000-000000000001/frame?t=1.000000&quality=detail&asset=fingerprint", JPEG: []byte("cached bytes")}
+	service.rememberReference(frame)
+	got, ok := service.CachedReference(frame.Reference)
+	if !ok || string(got.JPEG) != "cached bytes" {
+		t.Fatalf("cached frame = %#v, ok=%v", got, ok)
 	}
 }
 
@@ -129,6 +143,16 @@ func TestDetailVFRRotatedOffsetAndSequential(t *testing.T) {
 			t.Fatalf("wrong player PTS: %+v", f)
 		}
 	}
+	times := []float64{5.15, 0, 3.15, 2, 0.25}
+	shots, err := s.SampleShots(context.Background(), a, times)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range shots {
+		if f.Requested != times[i] || f.Actual == nil || *f.Actual < times[i] || *f.Actual-times[i] > .301 || f.Width != 120 || f.Height != 240 {
+			t.Fatalf("wrong shot order or geometry at %d", i)
+		}
+	}
 	samples, err := s.Sample(context.Background(), a, 2, 1, 5)
 	if err != nil {
 		t.Fatal(err)
@@ -170,5 +194,61 @@ func TestDetailZeroAndPortrait(t *testing.T) {
 		if i == 1 && (*f.Actual < 1.15 || *f.Actual > 1.21) {
 			t.Fatalf("timestamp %v", *f.Actual)
 		}
+	}
+}
+
+func TestFingerprintIgnoresInProgressSpriteSheets(t *testing.T) {
+	dir := t.TempDir()
+	video := filepath.Join(dir, "video.mp4")
+	if err := os.WriteFile(video, []byte("video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sheet := filepath.Join(dir, "seek", "levels", "fine", "seek-000.jpg")
+	if err := os.MkdirAll(filepath.Dir(sheet), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sheet, []byte("sheet-a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vtt := filepath.Join(dir, "seek", "levels", "fine", "seek.vtt")
+	if err := os.WriteFile(vtt, []byte("WEBVTT\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	asset := Asset{ID: "vid", Directory: dir, File: video}
+	stable := Fingerprint(asset)
+	future := time.Now().Add(3 * time.Hour)
+	if err := os.Chtimes(video, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(vtt, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if Fingerprint(asset) != stable {
+		t.Fatal("mtime change should not change the fingerprint")
+	}
+	legacy := fingerprint(asset, true)
+	if stable == legacy {
+		t.Fatal("sprite sheet should change the legacy fingerprint")
+	}
+	if !Describes(asset, stable) || !Describes(asset, legacy) {
+		t.Fatal("stored index should still describe this asset")
+	}
+	if err := os.WriteFile(sheet, []byte("sheet-ab"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if Fingerprint(asset) != stable {
+		t.Fatal("a new sprite sheet changed the fingerprint")
+	}
+	if fingerprint(asset, true) == legacy {
+		t.Fatal("legacy fingerprint should track sprite sheets")
+	}
+	if !Describes(asset, stable) {
+		t.Fatal("stable index should survive sprite generation")
+	}
+	if err := os.WriteFile(vtt, []byte("WEBVTT\n\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if Fingerprint(asset) == stable {
+		t.Fatal("replacing the seek manifest should change the fingerprint")
 	}
 }

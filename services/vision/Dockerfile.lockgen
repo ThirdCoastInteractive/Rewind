@@ -1,0 +1,6 @@
+FROM python:3.10-slim-bookworm
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential libglib2.0-0 libgl1 && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt onnxruntime==1.20.1
+RUN python -c "import insightface; from insightface.model_zoo.scrfd import SCRFD; from insightface.model_zoo.arcface_onnx import ArcFaceONNX; from insightface.app.common import Face"

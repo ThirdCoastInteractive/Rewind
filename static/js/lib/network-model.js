@@ -41,6 +41,8 @@ export function visibleNetwork(graph, query, kinds, focus, hops = 1) {
     return !q || [n.label, ...n.members.map(m => `${m.label} ${m.platform} ${m.search || ""}`)].join(' ').toLowerCase().includes(q);
   }).map(n => n.id));
   const seeds = focus ? new Set([focus]) : new Set(ids);
+  let limited = false;
+  let total = ids.size;
   if (focus || q) {
     ids = seeds;
     for (let step = 0; step < (focus ? hops : 1); step++) {
@@ -48,7 +50,15 @@ export function visibleNetwork(graph, query, kinds, focus, hops = 1) {
       for (const l of links) if (ids.has(endpoint(l.source)) || ids.has(endpoint(l.target))) { next.add(endpoint(l.source)); next.add(endpoint(l.target)); }
       ids = next;
     }
+    total = ids.size;
+  } else {
+    const connected = graph.nodes.filter(n => ids.has(n.id) && ((n.degree || 0) > 0 || (n.evidenceCount || 0) > 0));
+    total = connected.length;
+    const ranked = [...connected].sort((a, b) => (b.evidenceCount || 0) - (a.evidenceCount || 0) || (b.degree || 0) - (a.degree || 0) || String(a.label).localeCompare(String(b.label)));
+    const cap = 60;
+    limited = ranked.length > cap;
+    ids = new Set((limited ? ranked.slice(0, cap) : ranked).map(n => n.id));
   }
   links = links.filter(l => ids.has(endpoint(l.source)) && ids.has(endpoint(l.target)));
-  return { nodes: graph.nodes.filter(n => ids.has(n.id)), links };
+  return { nodes: graph.nodes.filter(n => ids.has(n.id)), links, total, limited };
 }
